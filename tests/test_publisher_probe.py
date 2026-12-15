@@ -1,5 +1,8 @@
+import base64
+import json
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -35,9 +38,9 @@ def test_trusted_manual_only():
 
 
 @pytest.mark.parametrize(
-    "user", ["dub19", "", "../x", "other/image", "User", "bad:id", "test\n"]
+    "user", ["other", "", "../x", "other/image", "User", "bad:id", "test\n"]
 )
-def test_never_accept_owner_or_redirect(monkeypatch, user):
+def test_require_dub19(monkeypatch, user):
     monkeypatch.setattr(p, "hub", lambda *a, **k: pytest.fail("unexpected network"))
     with pytest.raises(ValueError):
         p.probe("private", user, "fixture")
@@ -54,16 +57,18 @@ def mock_hub(monkeypatch, **changes):
 
     def request(path, *, login=None, bearer=None):
         if path == "/v2/auth/token":
-            assert login == {"identifier": "fixture", "secret": "dummy"}
+            assert login == {"identifier": "dub19", "secret": "dummy"}
             return {"access_token": "example"}
         assert bearer == "example"
+        if path == "/v2/user/":
+            return {"username": "dub19"}
         owner, _, name = path.split("/")[-3:]
         calls.append((owner, name))
         return {
             "name": name,
             "namespace": owner,
-            "is_private": owner == "fixture",
-            "permissions": {"read": True, "write": True, "admin": owner == "fixture"},
+            "is_private": name == p.SCRATCH,
+            "permissions": {"read": True, "write": True, "admin": name == p.SCRATCH},
             **changes,
         }
 
@@ -76,41 +81,48 @@ def mock_hub(monkeypatch, **changes):
     [
         {"is_private": False},
         {"name": "not-scratch"},
-        {"namespace": "dub19"},
+        {"namespace": "other"},
         {"permissions": {"read": True, "write": False}},
     ],
 )
 def test_private_required_before_login(monkeypatch, change):
     mock_hub(monkeypatch, **change)
     monkeypatch.setattr(
-        p.subprocess, "run", lambda *a, **k: pytest.fail("unexpected write")
+        p, "scoped_token", lambda *a: pytest.fail("unexpected exchange")
     )
     with pytest.raises(ValueError):
-        p.probe("private", "fixture", "dummy")
+        p.probe("private", "dub19", "dummy")
 
 
 def test_only_scratch(monkeypatch, capsys):
     calls = mock_hub(monkeypatch)
     seen = []
 
-    def login(cmd, **kwargs):
-        assert cmd[1] == "login" and "dummy" not in cmd
-        assert kwargs["input"] == b"dummy" and kwargs["capture_output"]
-        assert set(kwargs["env"]) == {"PATH", "HOME"}
-
-    def copy(root, ref, auth):
-        assert ref.startswith("fixture/aio-fleet-rehearsal:probe-")
-        assert auth.parent == root
+    def copy(root, ref, grant):
+        assert ref.startswith("dub19/aio-fleet-rehearsal:probe-")
+        assert grant == "limited"
         seen.append(root)
         return "sha256:example"
 
-    monkeypatch.setattr(p.subprocess, "run", login)
+    def issue(repo, token):
+        assert repo == p.SCRATCH and token == "dummy"
+        return "limited"
+
+    monkeypatch.setattr(p, "scoped_token", issue)
     monkeypatch.setattr(p, "copy_check", copy)
-    p.probe("private", "fixture", "dummy")
+    p.probe("private", "dub19", "dummy")
     assert len(seen) == 1 and not seen[0].exists()
-    assert calls == [("fixture", p.SCRATCH)] * 3
+    assert calls == [("dub19", p.SCRATCH)] * 3
     output = capsys.readouterr().out
-    assert "dummy" not in output and "fixture" not in output
+    assert "dummy" not in output and "limited" not in output
+
+
+def test_mismatched_identity(monkeypatch):
+    monkeypatch.setattr(
+        p, "hub", lambda *a, **k: {"access_token": "session", "username": "other"}
+    )
+    with pytest.raises(ValueError, match="identity"):
+        p.probe("private", "dub19", "dummy")
 
 
 @pytest.mark.parametrize("admin", [True, False])
@@ -118,24 +130,122 @@ def test_grants_never_write(monkeypatch, admin):
     calls = mock_hub(
         monkeypatch, permissions={"read": True, "write": True, "admin": admin}
     )
-    monkeypatch.setattr(
-        p.subprocess, "run", lambda *a, **k: pytest.fail("unexpected command")
-    )
-    if admin:
+    issued = []
+    monkeypatch.setattr(p, "scoped_token", lambda repo, token: issued.append(repo))
+    monkeypatch.setattr(p, "copy_check", lambda *a: pytest.fail("unexpected write"))
+    p.probe("grants", "dub19", "dummy")
+    assert issued == ["aio-base", "fastcrw-aio", "gbrain-aio", "honcho-aio"]
+    assert calls == [("dub19", repo) for repo in issued]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "delete",
+        "short",
+        "old",
+        "long",
+        "repo",
+        "multi",
+        "issuer",
+        "audience",
+        "missing",
+        "anonymous",
+        "bad",
+        None,
+    ],
+)
+def test_grant(monkeypatch, fault):
+    repo = "dub19/aio-fleet-rehearsal"
+    allowed = {"type": "repository", "name": repo, "actions": ["push", "pull"]}
+    claims = {
+        "iss": "auth.docker.io",
+        "aud": "registry.docker.io",
+        "sub": "fixture",
+        "iat": 1000,
+        "exp": 1300,
+        "access": [allowed],
+    }
+    monkeypatch.setattr(p.time, "time", lambda: 1000)
+    if fault == "delete":
+        allowed["actions"].append("delete")
+    if fault == "short":
+        claims["exp"] = 1010
+    if fault == "old":
+        claims["iat"] = 100
+    if fault == "long":
+        claims["exp"] = 9000
+    if fault == "repo":
+        allowed["name"] = "dub19/aio-base"
+    if fault == "multi":
+        claims["access"].append(allowed)
+    if fault == "issuer":
+        claims["iss"] = "other"
+    if fault == "audience":
+        claims["aud"] = "other"
+    if fault == "missing":
+        allowed["actions"] = ["pull"]
+    if fault == "anonymous":
+        claims["sub"] = ""
+    encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    jwt = "broken" if fault == "bad" else "header." + encoded + ".sig"
+
+    class Mock:
+        status = 200
+
+        def __init__(self, host, timeout):
+            assert host == "auth.docker.io"
+
+        def request(self, method, path, headers):
+            assert method == "GET" and urlsplit(path).path == "/token"
+            assert parse_qs(urlsplit(path).query) == {
+                "service": ["registry.docker.io"],
+                "scope": [f"repository:{repo}:pull,push"],
+            }
+            assert headers["Authorization"].startswith("Basic ")
+
+        def getresponse(self):
+            return self
+
+        def read(self, n):
+            return json.dumps({"token": jwt}).encode()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(p.http.client, "HTTPSConnection", Mock)
+    if fault:
         with pytest.raises(ValueError):
-            p.probe("grants", "fixture", "dummy")
+            p.scoped_token(p.SCRATCH, "dummy")
     else:
-        p.probe("grants", "fixture", "dummy")
-        assert calls == [
-            ("dub19", repo)
-            for repo in ("aio-base", "fastcrw-aio", "gbrain-aio", "honcho-aio")
-        ]
+        assert p.scoped_token(p.SCRATCH, "dummy") == jwt
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://other.example/upload",
+        "/v2/dub19/aio-base/blobs/uploads/abc",
+        "/v2/dub19/aio-fleet-rehearsal/blobs/uploads/abc?digest=123",
+        "http://registry-1.docker.io/v2/dub19/aio-fleet-rehearsal/blobs/uploads/abc",
+    ],
+)
+def test_upload_location_restricted(monkeypatch, tmp_path, location):
+    def request(conn, method, path, headers, *args):
+        assert method == "POST" and headers == {"Authorization": "Bearer grant"}
+        return 202, location, b""
+
+    monkeypatch.setattr(p, "exchange", request)
+    with pytest.raises(ValueError, match="location"):
+        p.copy_check(tmp_path, "dub19/aio-fleet-rehearsal:probe-" + "a" * 32, "grant")
 
 
 @pytest.mark.parametrize(
     "ref",
     [
-        "dub19/aio-fleet-rehearsal:probe-" + "a" * 32,
+        "other/aio-fleet-rehearsal:probe-" + "a" * 32,
+        "dub19/aio-base:probe-" + "a" * 32,
+        "dub19/aio-fleet-rehearsal:latest",
         "test/fastcrw-aio:probe-" + "a" * 32,
         "test/aio-fleet-rehearsal:latest",
     ],
@@ -143,17 +253,15 @@ def test_grants_never_write(monkeypatch, admin):
 def test_no_other_destination(tmp_path, ref):
     for local in [False, True]:
         with pytest.raises(ValueError):
-            p.copy_check(tmp_path, ref, tmp_path / "auth", loopback=local)
+            p.copy_check(tmp_path, ref, "limited", loopback=local)
 
 
 if os.getenv("AIO_LOOPBACK_REGISTRIES") == "1":
 
     def test_copy_real_manifest(tmp_path):
-        auth = tmp_path / "auth.json"
-        auth.write_text('{"auths":{}}')
         digest = p.copy_check(
-            tmp_path, "127.0.0.1:5111/factory/identity:trial", auth, loopback=True
+            tmp_path, "127.0.0.1:5111/factory/identity:trial", None, loopback=True
         )
         assert digest == "sha256:" + p.sha(
-            (tmp_path / "download" / "manifest.json").read_bytes()
+            (tmp_path / "source" / "manifest.json").read_bytes()
         )
