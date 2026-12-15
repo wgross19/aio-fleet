@@ -1,7 +1,10 @@
 """Offline amd64 rehearsal. No registry credentials and no public tag writes."""
 
 import json
+import os
 import secrets
+import subprocess
+import tempfile
 import threading
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,7 +112,57 @@ def verify(name, url):
                 raise RuntimeError("Missing fixture result " + marker)
 
 
-def exercise(candidate, version, ref):
+def check_volumes(mounts):
+    volumes = [m for m in mounts if m["Destination"] in ("/config", "/data")]
+    if (
+        len(volumes) != 2
+        or {m["Destination"] for m in volumes} != {"/config", "/data"}
+        or any(m["Type"] != "volume" or not m.get("Name") for m in volumes)
+        or len({m["Name"] for m in volumes}) != 2
+    ):
+        raise RuntimeError("Expected separate Docker volumes at both paths")
+
+
+def restore_fixture(source, candidate):
+    # Only this disposable runner creates bind targets. Never accept user paths.
+    if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("DOCKER_HOST"):
+        raise RuntimeError("Local hosted runner required")
+    check_volumes(json.loads(docker("inspect", "-f", "{{json .Mounts}}", source)))
+    root = tempfile.mkdtemp(prefix="legacy-", dir=os.environ["RUNNER_TEMP"])
+    # Preserve the original stopped container for a separate rollback check.
+    # The ephemeral runner discards the root-owned copy with the VM.
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--read-only",
+        "--volumes-from",
+        source + ":ro",
+        "--mount",
+        f"type=bind,src={root},dst=/restore",
+        "--entrypoint",
+        "/bin/sh",
+        candidate,
+        "-ec",
+        """
+        test -z "$(ls -A /restore)"
+        cp -a /config /data /restore/
+        for p in config data; do
+            test "$(cat /restore/$p/.probe)" = "$p-original"
+            test "$(stat -c '%u:%g:%a' /$p/.probe)" = "$(stat -c '%u:%g:%a' /restore/$p/.probe)"
+        done
+        """,
+    )
+    return [
+        "--mount",
+        f"type=bind,src={root}/config,dst=/config",
+        "--mount",
+        f"type=bind,src={root}/data,dst=/data",
+    ]
+
+
+def exercise(candidate, version, ref, *, legacy=False):
     with ExitStack() as stack:
         key = "trial-" + secrets.token_hex(8)
         docker("network", "create", "--internal", key)
@@ -139,11 +192,31 @@ def exercise(candidate, version, ref):
             "-e",
             "CRW_ALLOW_LOOPBACK_FOR_TESTS=1",
         ]
-        for path in ("/config", "/data"):
-            volume = docker("volume", "create", key + path[1:])
-            stack.callback(docker, "volume", "rm", volume)
-            args.extend(["-v", volume + ":" + path])
-        if ref:
+        if not legacy:
+            for path in ("/config", "/data"):
+                volume = docker("volume", "create", key + path[1:])
+                stack.callback(docker, "volume", "rm", volume)
+                args.extend(["-v", volume + ":" + path])
+        if legacy:
+            old_name = key + "-old"
+            docker("pull", ref, timeout=600)
+            docker("run", "-d", "--name", old_name, *args, ref)
+            stack.callback(docker, "rm", "-fv", old_name)
+            print(version, "unmapped", sample(old_name, APP), flush=True)
+            docker(
+                "exec",
+                old_name,
+                "sh",
+                "-ec",
+                """umask 077
+                for p in config data; do
+                    echo "$p-original" > /$p/.probe
+                    echo before > /$p/proof
+                done""",
+            )
+            docker("stop", old_name)
+            args.extend(restore_fixture(old_name, candidate))
+        elif ref:
             docker("pull", ref, timeout=600)
             with ExitStack() as old:
                 docker("run", "-d", "--name", key, *args, ref)
@@ -162,6 +235,16 @@ def exercise(candidate, version, ref):
                 docker("run", "-d", "--name", key, *args, candidate)
                 current.callback(docker, "rm", "-fv", key)
                 print(version, phase, sample(key, APP), flush=True)
+                if legacy:
+                    docker(
+                        "exec",
+                        key,
+                        "sh",
+                        "-ec",
+                        """for p in config data; do
+                            test "$(cat /$p/.probe)" = "$p-original"
+                        done""",
+                    )
                 if phase != "install":
                     expected = "after" if phase == "recreate" else "before"
                     for path in ("/config/proof", "/data/proof"):
@@ -178,18 +261,47 @@ def exercise(candidate, version, ref):
                     "echo after >/config/proof; echo after >/data/proof",
                 )
                 docker("stop", key)
+        if legacy:
+            docker("start", old_name)
+            print(version, "rollback", sample(old_name, APP), flush=True)
+            docker(
+                "exec",
+                old_name,
+                "sh",
+                "-ec",
+                """for p in config data; do
+                    test "$(cat /$p/.probe)" = "$p-original"
+                    test "$(cat /$p/proof)" = before
+                done""",
+            )
+            print(
+                "Verified anonymous volume recovery and rollback", version, flush=True
+            )
 
 
 def main():
     candidate = docker("image", "inspect", "-f", "{{.Id}}", "rehearsal:local")
     print("Local image config ID", candidate, flush=True)
     failures = []
-    for version, digest in [("clean", None), *PRIOR.items()]:
+    cases = [("clean", None, False)]
+    cases.extend((v, d, legacy) for v, d in PRIOR.items() for legacy in (False, True))
+    for version, digest, legacy in cases:
+        if legacy:
+            version += " (anonymous)"
         try:
             exercise(
-                candidate, version, "dub19/fastcrw-aio@" + digest if digest else None
+                candidate,
+                version,
+                "dub19/fastcrw-aio@" + digest if digest else None,
+                legacy=legacy,
             )
-        except Exception as exc:
+        except (
+            RuntimeError,
+            OSError,
+            ValueError,
+            KeyError,
+            subprocess.TimeoutExpired,
+        ) as exc:
             print(
                 version,
                 type(exc).__name__,

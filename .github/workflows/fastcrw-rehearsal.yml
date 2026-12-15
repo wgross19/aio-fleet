@@ -22,19 +22,19 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: wgross19/fastcrw-aio
-          ref: 89dea8e1d57a100b2541d9cbc428be0bb958dc11
+          ref: 831cdc482279f42e6bebb883c396e6967a43dc29
           path: app
           persist-credentials: false
       - name: Verify source and build once for the entire exercise
         run: |
           set -euo pipefail
-          test "$(git -C app rev-parse HEAD)" = '89dea8e1d57a100b2541d9cbc428be0bb958dc11'
+          test "$(git -C app rev-parse HEAD)" = '831cdc482279f42e6bebb883c396e6967a43dc29'
           tag=v0.56.2
           rev=4e624aaf972db2d467256a01da4a3d31b17bbd38
           curl -fsSL --retry 3 -o /tmp/source.tar.gz "https://github.com/fastcrw/crw/archive/refs/tags/$tag.tar.gz"
           test "$(gzip -dc /tmp/source.tar.gz > /tmp/source.tar; git get-tar-commit-id < /tmp/source.tar)" = "$rev"
-          digest="$(sha256sum /tmp/source.tar.gz | cut -d' ' -f1)"
-          echo "Rehearsal $tag $rev $digest"
-          docker build --build-arg "CRW_VERSION=$tag" --build-arg "CRW_TARBALL_SHA256=$digest" -t rehearsal:local app
+          echo "8482fb344c8f2e4a5d8c223e61cd6181aacf5c2c1865ccb1e5695b55d9989119  /tmp/source.tar.gz" | sha256sum -c -
+          echo "5662f88acf9bdf0b73acc78ca941ea7202a88bb8077cccbaf1c9d7a4fb77817c  app/Dockerfile" | sha256sum -c -
+          docker build -t rehearsal:local app
       - name: Exercise API, upgrade and persistence without internet access
         run: python -m aio_fleet.fastcrw_probe

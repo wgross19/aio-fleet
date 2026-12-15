@@ -31,3 +31,23 @@ layout with /my-brain and /data/aio but no AIO_APPDATA. Check retained records
 and new writes after a second recreation. Test the prior two stable images,
 custom host mappings, credential preservation and recovery independently.
 Hold the stable tag if migration needs manual intervention or proof is missing.
+
+## FastCRW anonymous storage rehearsal
+
+The five historical FastCRW v2 templates have no effective path fields.
+The three tested public images declare Docker volumes at `/config` and `/data`.
+Inspect the actual mounts before replacing any container. Do not assume an
+empty host directory contains the old data or remove the original volumes.
+
+[The hosted rehearsal](../.github/workflows/fastcrw-rehearsal.yml) starts
+each digest without explicit mounts and requires two distinct volumes. It
+stops the old container, copies both read-only sources to fresh temporary
+bind directories, and checks hidden markers and file ownership and modes.
+It exercises search, rendered scrape and writes on the replacement and
+checks persistence after recreation. Finally it restarts the original to
+verify that the old data is independent of writes on the copy.
+
+This exercises synthetic data on a disposable Linux runner. It cannot
+identify a user's mounts, verify a live Unraid backup or authorize migration.
+An original container can only recover the state before the copy. Preserve
+and reconcile subsequent writes separately before any rollback.
