@@ -198,3 +198,21 @@ A missing or inaccessible GHCR package is not evidence that an upload is
 safe. Rehearsal does not grant production access. Archive retention is one
 day, so an expired transfer needs a fresh reviewed build. Rerun all jobs
 together. The current publisher credentials remain unchanged until cutover.
+
+## Isolated application rehearsal
+
+[Native archive rehearsal](../.github/workflows/candidate-rehearsal.yml)
+uses the same pinned app revisions as the historical upgrade exercises.
+Each builder has read-only repository access, no registry login and no
+checkout of the deployment controller. A separate native runner imports a
+one-day archive into loopback, checks platform and statement subjects,
+matches the claimed source and build run, then pulls by platform digest.
+It requires the Docker image ID to match the manifest config digest before
+running the existing upgrade and recovery workload. Successful jobs keep
+a small observation for 30 days. Rerun the whole workflow after an expired
+artifact or a change of attempt.
+
+The archive and checksum travel together. They detect accidental changes,
+not a dishonest builder. The observations still require independent
+verification and durable storage. These fixtures confer no release
+authority. No application or registry credentials are supplied.
