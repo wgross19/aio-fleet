@@ -1,0 +1,37 @@
+name: Verify replacement publisher
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Private repository round trip or read-only public grant check
+        required: true
+        default: private
+        options:
+          - private
+          - grants
+permissions:
+  contents: read
+concurrency:
+  group: replacement-publisher-probe
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: registry-publish
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: src/aio_fleet/publisher_probe.py
+      - name: Verify isolated identity
+        env:
+          PROBE_MODE: ${{ inputs.mode }}
+          PUBLISHER_ID: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+          PUBLISHER_TOKEN: ${{ secrets.FLEET_DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B src/aio_fleet/publisher_probe.py
