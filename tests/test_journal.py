@@ -84,3 +84,27 @@ def test_untrusted_event_cannot_record(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     with pytest.raises(SystemExit, match="default branch"):
         j.main()
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_checkpoint_entry_points(monkeypatch, event):
+    monkeypatch.setattr("sys.argv", ["journal", "--record"])
+    env = {
+        "GITHUB_REPOSITORY": "wgross19/aio-fleet",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_WORKFLOW_REF": "wgross19/aio-fleet/.github/workflows/stable-checkpoint.yml@refs/heads/main",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    for key, value in env.items():
+        monkeypatch.setenv(key, "untrusted")
+        with pytest.raises(SystemExit, match="default branch"):
+            j.main()
+        monkeypatch.setenv(key, value)
+    writes = []
+    monkeypatch.setattr(j, "read", lambda: (None, j.initial()))
+    monkeypatch.setattr(j, "collect", lambda _, state, now: state.update(test=True))
+    monkeypatch.setattr(j, "write", lambda parent, state: writes.append(state))
+    assert j.main() == 0
+    assert writes == [{**j.initial(), "test": True}]

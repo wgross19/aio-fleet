@@ -66,3 +66,13 @@ midnight belongs to the new day. Other component policies remain separate.
 This affects new proposals only. It does not cancel prior branches, authorize
 merges or change publication approvals. The 00:37 cutoff is the earliest
 eligibility time. Hosted scheduler delays can move actual execution later.
+
+### Missed checkpoint
+
+If the scheduled checkpoint is absent, run **Daily stable checkpoint** on
+Fleet main. Manual recovery uses the same Eastern eligibility window,
+readback, frozen entries and concurrency group. There are no inputs. Inspect
+the run result and the isolated `factory-shadow-state` branch for the closed
+day and per-app entries. An unchanged journal does not need a new commit.
+A manual run verifies the recording path only. Check scheduled delivery
+separately. Neither event can authorize a build or advance the publication ledger.
