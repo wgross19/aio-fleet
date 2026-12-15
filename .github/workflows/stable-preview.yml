@@ -1,11 +1,10 @@
 name: Stable release preview
 on:
-  schedule:
-    - cron: "37 4,5,7 * * *"
   workflow_dispatch:
   pull_request:
     paths:
       - src/aio_fleet/nightly.py
+      - src/aio_fleet/journal.py
       - .github/workflows/stable-preview.yml
 permissions:
   contents: read
@@ -29,7 +28,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          python -m aio_fleet.nightly | tee daily.json
+          python -m aio_fleet.journal | tee daily.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

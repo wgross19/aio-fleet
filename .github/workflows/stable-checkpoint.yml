@@ -1,0 +1,34 @@
+name: Daily stable checkpoint
+on:
+  schedule:
+    - cron: "37 * * * *"
+permissions: {}
+concurrency:
+  group: factory-shadow-state
+  cancel-in-progress: false
+jobs:
+  record:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - name: Freeze the prior Eastern day in the isolated journal
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0='http.https://github.com/wgross19/aio-fleet.extraheader'
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          python -m aio_fleet.journal --record

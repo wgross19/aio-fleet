@@ -1,0 +1,180 @@
+"""Rehearse the daily release plan using an append-only Git commit history.
+
+This journal is isolated from publication. It grants no authority to build, merge
+or publish. Never execute anything from the state branch or an app checkout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from aio_fleet.daily_release import EASTERN
+from aio_fleet.manifest import load_manifest
+from aio_fleet.nightly import SHA, discover
+from aio_fleet.upstream import resolve_github_tarball_sha
+
+BRANCH = "refs/heads/factory-shadow-state"
+FILE = "journal.json"
+
+
+def initial():
+    return {"schema": 1, "mode": "shadow", "apps": {}}
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def transaction(plan):
+    return hashlib.sha256(canonical(plan).encode()).hexdigest()
+
+
+def git(*args, data=None, allowed=(0,)):
+    proc = subprocess.run(
+        ["git", *args],
+        text=True,
+        input=data,
+        capture_output=True,
+        timeout=90,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if proc.returncode not in allowed:
+        raise RuntimeError(
+            f"State operation {args[0]} failed. Re-read remote state before retrying."
+        )
+    return proc.stdout.strip()
+
+
+def read():
+    head = git("ls-remote", "--exit-code", "--refs", "origin", BRANCH, allowed=(0, 2))
+    if not head:
+        return None, initial()
+    git("fetch", "--no-tags", "--depth=1", "origin", BRANCH)
+    sha = git("rev-parse", "FETCH_HEAD")
+    if not SHA.fullmatch(sha) or git("ls-tree", "--name-only", sha) != FILE:
+        raise ValueError("Unexpected journal branch")
+    state = json.loads(git("show", f"{sha}:{FILE}"))
+    if (
+        state["schema"] != 1
+        or state["mode"] != "shadow"
+        or not isinstance(state["apps"], dict)
+    ):
+        raise ValueError("Unexpected journal format")
+    return sha, state
+
+
+def write(parent, state):
+    blob = git("hash-object", "-w", "--stdin", data=canonical(state) + "\n")
+    tree = git("mktree", data=f"100644 blob {blob}\t{FILE}\n")
+    ancestry = ["-p", parent] if parent else []
+    commit = git(
+        "-c",
+        "user.name=github-actions[bot]",
+        "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "commit-tree",
+        tree,
+        *ancestry,
+        "-m",
+        "chore: checkpoint daily shadow observations",
+    )
+    # Normal (never forced) push of a single-parent commit. A concurrent writer
+    # makes this a non-fast-forward. No build can depend on uncommitted output.
+    git("push", "origin", f"{commit}:{BRANCH}")
+    if git("ls-remote", "--refs", "origin", BRANCH).split()[0] != commit:
+        raise RuntimeError("Journal head moved, retry from remote")
+    return commit
+
+
+def advance(repo, entry, now):
+    today = now.astimezone(EASTERN).date()
+    yesterday = today - timedelta(days=1)
+    day = today.isoformat()
+    previous = date.fromisoformat(entry["closed"]) if entry else None
+    if previous and previous > yesterday:
+        raise ValueError("Journal time is ahead of the clock")
+    if previous == yesterday:
+        plan = entry["plan"]
+        if transaction(plan) != entry["id"] or plan["app"] != repo.name:
+            raise ValueError("Frozen observation failed validation")
+        return entry
+    local = now.astimezone(EASTERN)
+    if local.hour == 0 and local.minute < 37:
+        return None
+    plan = discover(repo, now, previous)
+    choice = plan["candidate"]
+    if choice:
+        if choice["slot"] != f"{repo.name}/stable/{day}":
+            raise ValueError("Unexpected slot")
+        if repo.name == "fastcrw-aio":
+            digest = resolve_github_tarball_sha(plan["upstream"], choice["tag"])
+            choice["tarball_sha256"] = digest
+        # Freeze the chosen tag once. Check for a withdrawn or moved source after
+        # retrieving archive bytes. No other tag may be substituted.
+        check = discover(repo, now, previous)
+        if (
+            not check["candidate"]
+            or any(
+                choice[k] != check["candidate"][k]
+                for k in ("tag", "upstream_sha", "included_tags")
+            )
+            or check["previous"] != plan["previous"]
+        ):
+            raise ValueError("Release changed during reservation")
+    plan["window_start"] = (
+        (previous + timedelta(days=1)) if previous else yesterday
+    ).isoformat()
+    plan["window_end"] = day
+    return {"closed": yesterday.isoformat(), "plan": plan, "id": transaction(plan)}
+
+
+def collect(manifest, state, now):
+    if now.tzinfo is None:
+        raise ValueError("Timezone-aware clock required")
+    failures = {}
+    for repo in manifest.repos.values():
+        if (
+            repo.raw.get("public") is not True
+            or repo.raw.get("catalog_published") is not True
+        ):
+            continue
+        try:
+            entry = advance(repo, state["apps"].get(repo.name), now)
+            if entry:
+                state["apps"][repo.name] = entry
+        except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
+            failures[repo.name] = type(exc).__name__
+    return failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--record", action="store_true")
+    args = parser.parse_args()
+    if args.record and not (
+        os.getenv("GITHUB_REPOSITORY") == "wgross19/aio-fleet"
+        and os.getenv("GITHUB_REF") == "refs/heads/main"
+        and os.getenv("GITHUB_EVENT_NAME") == "schedule"
+        and os.getenv("GITHUB_WORKFLOW_REF")
+        == "wgross19/aio-fleet/.github/workflows/stable-checkpoint.yml@refs/heads/main"
+    ):
+        raise SystemExit("Only the default branch schedule can store shadow state")
+    parent, state = read() if args.record else (None, initial())
+    original = canonical(state)
+    errors = collect(
+        load_manifest(Path("fleet.yml")), state, datetime.now(timezone.utc)
+    )
+    if args.record and canonical(state) != original:
+        parent = write(parent, state)
+    print(json.dumps({"checkpoint": parent, "errors": errors, **state}, indent=2))
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
