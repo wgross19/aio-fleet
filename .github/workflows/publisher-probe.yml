@@ -26,7 +26,11 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: src/aio_fleet/publisher_probe.py
+          sparse-checkout: |
+            src/aio_fleet/publisher_probe.py
+            .github/scripts/require-current-publisher.sh
+      - name: Require current Fleet main after review
+        run: bash .github/scripts/require-current-publisher.sh
       - name: Verify isolated identity
         env:
           PROBE_MODE: ${{ inputs.mode }}
