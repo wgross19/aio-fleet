@@ -42,6 +42,15 @@ runs:
         CONTROL_REPORT: ${{ inputs.control-report }}
       run: |
         set -euo pipefail
+        # Both protected callers publish floating tags. Recheck after the wait.
+        # These public app checkouts have no stored credentials.
+        local_sha="$(git -C "${TARGET_REPO_PATH}" rev-parse HEAD)"
+        remote_ref="$(GIT_TERMINAL_PROMPT=0 git -C "${TARGET_REPO_PATH}" ls-remote --exit-code origin refs/heads/main)"
+        if [[ ! "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ || "${local_sha}" != "${TARGET_SHA}" ||
+              "${remote_ref}" != "${TARGET_SHA}"$'\trefs/heads/main' ]]; then
+          echo "::error::Publish requires the reviewed SHA, checkout HEAD and current app main to match." >&2
+          exit 1
+        fi
         args=(
           control-check
           --repo "${TARGET_REPO}"
