@@ -382,12 +382,47 @@ def repo_policy_failures(repo: RepoConfig, manifest: FleetManifest) -> list[str]
         *template_metadata_failures(repo, manifest),
         *runtime_contract_failures(repo),
         *bootstrap_failures(repo.path),
+        *recovery_helper_failures(repo.name, repo.path),
         *publish_platform_failures(repo),
         *release_hardening_failures(repo),
         *repo_local_workflow_failures(repo),
         *pinned_action_failures(repo.path),
         *tracked_artifact_failures(repo.path),
     ]
+
+
+# Reviewed commit and byte pairs. App pull requests cannot pick the backup code.
+BACKUP_LEGACY = (
+    "16dedf7136b0679a5a3ab92052711e7d6119cb81",
+    "e86d4e87203bd6a890d3f010539f93b6fe5bb06e66ab7cc2ef292c24f81bd331",
+)
+BACKUP_SOCKET_AWARE = (
+    "524a4c2a9e55095d701167a012ab40aedd4a7c54",
+    "e88c3863fe1ef6502c530408d7d7a5f277d1a9b73bb64efd916fbfc6c0b4cc26",
+)
+
+
+def recovery_helper_failures(app: str, path: Path) -> list[str]:
+    """Catch mismatched helper pins and the legacy GBrain socket-copy failure."""
+    dockerfile = path / "Dockerfile"
+    if app not in {"honcho-aio", "gbrain-aio"} or not dockerfile.exists():
+        return []
+    text = dockerfile.read_text()
+    if "/build/backup.py" not in text and not (path / "rootfs/usr/local/lib/aio-credentials.sh").is_file():
+        return []
+    allowed = {BACKUP_SOCKET_AWARE}
+    if app == "honcho-aio":
+        allowed.add(BACKUP_LEGACY)
+    sources = re.findall(
+        r"https://raw\.githubusercontent\.com/wgross19/aio-fleet/([a-f0-9]{40})/infra/runtime/backup\.py(?=\s)",
+        text,
+    )
+    digests = re.findall(r"'([a-f0-9]{64})' '/build/backup\.py'", text)
+    if (len(sources) != 1 or len(digests) != 1 or
+            (sources[0], digests[0]) not in allowed or
+            "COPY --from=aio-diagnostics /build/backup.py /usr/local/lib/aio-backup.py" not in text):
+        return [f"{app}: package a reviewed recovery helper and matching checksum. GBrain requires support for live service sockets."]
+    return []
 
 
 def bootstrap_failures(path: Path) -> list[str]:
