@@ -1035,6 +1035,12 @@ jobs:
             ${{ runner.temp }}/central-control-report.json
 
   manual-registry-publish:
+    # Keep all revisions and component combinations for one app in the same
+    # group as scheduled publication. A queued approval must survive a newer job.
+    concurrency:
+      group: aio-fleet-publish-${{ inputs.repo }}
+      cancel-in-progress: false
+      queue: max
     name: manual-registry-publish (${{ inputs.repo }} / ${{ inputs.publish_component || 'all' }} / ${{ inputs.sha }})
     # Kept inline with poll-registry-publish because both jobs must bind their
     # own protected registry-publish environment and job-scoped package writer.
@@ -1949,8 +1955,9 @@ jobs:
       checks: write # complete the required aio-fleet check-run
       packages: write # publish GHCR images from the protected registry environment
     concurrency:
-      group: aio-fleet-publish-${{ matrix.target.repo }}-${{ matrix.target.sha }}-${{ join(matrix.target.publish_components, '-') || 'all' }}
+      group: aio-fleet-publish-${{ matrix.target.repo }}
       cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
       matrix:

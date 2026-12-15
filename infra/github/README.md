@@ -95,3 +95,12 @@ The `github_branch_protection` provider resource only supports name-based
 contexts, so app-bound required checks are enforced through the
 `github_repository_ruleset.trusted_required_checks` ruleset. Branch protection
 still owns the other branch controls such as signed commits and review policy.
+
+## Registry deployment policy
+
+The `registry-publish` environment requires the existing repository owner
+as reviewer, permits that reviewer to approve their own deployment, blocks
+administrator bypass and accepts protected branches only. Keep main
+protected. Review any proposed change to the set of protected branches for
+its effect on deployment eligibility. Verify the live reviewer before
+applying changes. Use a scoped plan and avoid unrelated repository changes.
