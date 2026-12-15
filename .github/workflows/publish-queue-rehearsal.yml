@@ -1,0 +1,35 @@
+name: Rehearse publisher queue
+on:
+  pull_request:
+    paths:
+      - .github/workflows/publish-queue-rehearsal.yml
+      - .github/workflows/control-plane.yml
+      - tests/test_control_plane_workflow.py
+permissions: {}
+jobs:
+  contender:
+    name: Queue rehearsal (${{ matrix.request }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        request: [manual, scheduled, newer]
+    # Isolate every rehearsal from real app queues and other PR runs.
+    concurrency:
+      group: queue-rehearsal-${{ github.run_id }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Occupy the shared group without credentials or checkout
+        run: sleep 12
+  verified:
+    if: always()
+    needs: contender
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all contenders to finish
+        env:
+          RESULT: ${{ needs.contender.result }}
+        run: test "$RESULT" = success

@@ -131,7 +131,7 @@ resource "github_repository_environment" "registry_publish" {
   repository          = github_repository.aio["aio-fleet"].name
   environment         = "registry-publish"
   can_admins_bypass   = false
-  prevent_self_review = true
+  prevent_self_review = false
 
   reviewers {
     users = var.registry_publish_environment_reviewers

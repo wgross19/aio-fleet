@@ -692,7 +692,7 @@ def test_github_prerelease_token_is_scoped_to_trusted_publish_step() -> None:
     assert poll_release["env"]["TARGET_SHA"] == "${{ matrix.target.sha }}"  # nosec B101
 
 
-def test_publish_workflow_concurrency_is_component_and_sha_scoped() -> None:
+def test_validation_stays_sha_scoped_but_publishers_share_one_app_queue() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text())
 
     top_level = workflow["concurrency"]
@@ -708,11 +708,49 @@ def test_publish_workflow_concurrency_is_component_and_sha_scoped() -> None:
     assert "matrix.target.source" in poll["group"]  # nosec B101
     assert "matrix.target.sha" in poll["group"]  # nosec B101
     assert "publish_components" not in poll["group"]  # nosec B101
-    assert poll_publish["cancel-in-progress"] is False  # nosec B101
-    assert "aio-fleet-publish" in poll_publish["group"]  # nosec B101
-    assert "matrix.target.repo" in poll_publish["group"]  # nosec B101
-    assert "matrix.target.sha" in poll_publish["group"]  # nosec B101
-    assert "matrix.target.publish_components" in poll_publish["group"]  # nosec B101
+    manual = workflow["jobs"]["manual-registry-publish"]["concurrency"]
+    assert manual == {
+        "group": "aio-fleet-publish-${{ inputs.repo }}",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+    assert poll_publish == {
+        **manual,
+        "group": manual["group"].replace("inputs.repo", "matrix.target.repo"),
+    }
+
+
+def test_validate_all_concurrency_queue_properties():
+    # actionlint v1.7.8 does not recognize this property yet.
+    for path in WORKFLOW.parent.glob("*.y*ml"):
+        doc = yaml.safe_load(path.read_text())
+        for scope in [doc, *doc["jobs"].values()]:
+            group = scope.get("concurrency")
+            if isinstance(group, dict) and "queue" in group:
+                assert group["queue"] in ("single", "max"), path
+                if group["queue"] == "max":
+                    assert group.get("cancel-in-progress", False) is False, path
+
+
+def test_protected_registry_environment_matches_owner_policy():
+    root = ROOT / "infra" / "github"
+    block = (root / "main.tf").read_text().split(
+        'resource "github_repository_environment" "registry_publish" {', 1
+    )[1].split("\n}", 1)[0]
+    fields = " ".join(block.split())
+    for expected in (
+        'environment = "registry-publish"',
+        "can_admins_bypass = false",
+        "prevent_self_review = false",
+        "users = var.registry_publish_environment_reviewers",
+        "protected_branches = true",
+        "custom_branch_policies = false",
+    ):
+        assert expected in fields
+    reviewer = (root / "variables.tf").read_text().split(
+        'variable "registry_publish_environment_reviewers" {', 1
+    )[1].split("\n}", 1)[0]
+    assert "default = [12946247]" in " ".join(reviewer.split())
 
 
 def test_publish_alert_steps_use_report_json_and_alert_secret() -> None:

@@ -49,8 +49,11 @@ jobs:
       - name: Run actionlint
         run: |
           set -euo pipefail
+          # v1.7.8 predates concurrency.queue. The workflow tests validate
+          # every occurrence, and the queue rehearsal runs on GitHub itself.
           "$(go env GOPATH)/bin/actionlint" \
             -ignore 'SC2129' \
+            -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of ' \
             .github/workflows/*.yml
 
   infra:

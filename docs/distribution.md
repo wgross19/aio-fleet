@@ -94,3 +94,27 @@ retry. A changed tree, base, PR check or main head needs fresh review.
 A successful check on the pre-merge commit cannot replace a push check.
 This read-only helper does not generate or validate a release diff, provide
 independent evidence storage, take the lock or perform any write.
+
+## Existing protected publishers
+
+Manual and poll publication share `aio-fleet-publish-<repo>` across revisions
+and component selections. The entire publish job holds the group. Validation
+continues in parallel. Both paths still require environment approval and
+recheck the app checkout against the live main SHA after waiting. Approval
+does not make a superseded commit eligible.
+
+GitHub's [concurrency queue](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+can retain up to 100 pending jobs with `queue: max`. A newer request should
+not replace a pending review under normal load. Duplicate suppression runs
+separately. Monitor the queue for superseded work and do not rely on order.
+
+The [queue rehearsal](../.github/workflows/publish-queue-rehearsal.yml)
+uses an isolated per-run group without registry permissions. Verify that all
+three jobs finish and their execution intervals do not overlap. The pinned
+actionlint parser predates the queue key. CI excludes only its unknown-key
+diagnostic for that key in concurrency sections. The workflow tests check
+queue values and reject cancellation on a multi-entry queue.
+
+This serializes these two Fleet jobs only. It cannot fence old workflow
+revisions, another repository or a direct credential holder. The production
+controller still needs exclusive credentials and a durable channel lock.
