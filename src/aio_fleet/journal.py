@@ -161,11 +161,11 @@ def main():
     if args.record and not (
         os.getenv("GITHUB_REPOSITORY") == "wgross19/aio-fleet"
         and os.getenv("GITHUB_REF") == "refs/heads/main"
-        and os.getenv("GITHUB_EVENT_NAME") == "schedule"
+        and os.getenv("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"}
         and os.getenv("GITHUB_WORKFLOW_REF")
         == "wgross19/aio-fleet/.github/workflows/stable-checkpoint.yml@refs/heads/main"
     ):
-        raise SystemExit("Only the default branch schedule can store shadow state")
+        raise SystemExit("Only the default branch checkpoint workflow can store shadow state")
     parent, state = read() if args.record else (None, initial())
     original = canonical(state)
     errors = collect(
