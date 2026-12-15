@@ -1,81 +1,135 @@
 name: Publish AIO Base Overlay
-
-# Builds and publishes the shared s6-overlay + hardening stage (infra/aio-base)
-# that the fleet's app images consume via `COPY --from=wgross19/aio-base:...`.
-# Multi-arch and gated behind the protected registry-publish environment, like
-# the app publish path.
-#checkov:skip=CKV_GHA_7:workflow_dispatch has no privileged inputs beyond the gated publish itself
 on:
   workflow_dispatch: {}
-  push:
+  pull_request:
     branches: [main]
     paths:
       - infra/aio-base/**
       - .github/workflows/aio-base.yml
+      - src/aio_fleet/base_transfer.py
+      - tests/test_base_transfer.py
+  push:
+    branches: [main]
+    paths:
+      - infra/aio-base/**
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
-
 env:
-  IMAGE: dub19/aio-base
   TAG: s6-3.2.1.0
 
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      archive: ${{ steps.hash.outputs.archive }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/aio-base
+      - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
+      - name: Build one OCI archive without a registry login
+        id: build
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: infra/aio-base
+          platforms: linux/amd64,linux/arm64
+          push: false
+          provenance: mode=max
+          sbom: true
+          outputs: type=oci,dest=${{ runner.temp }}/overlay.tar
+          tags: dub19/aio-base:${{ env.TAG }}
+      - id: hash
+        run: |
+          set -euo pipefail
+          echo "archive=$(sha256sum "$RUNNER_TEMP/overlay.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: overlay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/overlay.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: build
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: src/aio_fleet/base_transfer.py
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: overlay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - name: Verify both local copies and repeat without rebuilding
+        env:
+          ARCHIVE_SHA: ${{ needs.build.outputs.archive }}
+          INDEX_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for port in 5111 5112; do
+            docker run -d --rm -p "127.0.0.1:$port:5000" \
+              registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+            curl -fsS --retry 10 --retry-connrefused "http://127.0.0.1:$port/v2/"
+          done
+          python3 -I src/aio_fleet/base_transfer.py
+          python3 -I src/aio_fleet/base_transfer.py
+
   publish-aio-base:
-    runs-on: ubuntu-latest
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [build, rehearse]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: registry-publish
+    concurrency:
+      group: aio-fleet-publish-aio-base
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Enforce trusted ref
-        env:
-          EXPECTED_REF: refs/heads/${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" != "${EXPECTED_REF}" ]]; then
-            echo "aio-base publish is restricted to ${EXPECTED_REF}; got ${GITHUB_REF}." >&2
-            exit 1
-          fi
-
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-
+          sparse-checkout-cone-mode: false
+          sparse-checkout: src/aio_fleet/base_transfer.py
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: overlay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - name: Require current main and tested archive before login
+        env:
+          ARCHIVE_SHA: ${{ needs.build.outputs.archive }}
+          INDEX_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 -I src/aio_fleet/base_transfer.py --preflight
       - name: Log in to Docker Hub
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PUBLISH_TOKEN }}
-
       - name: Log in to GHCR
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-
-      - name: Build and push (amd64 + arm64)
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
-        with:
-          context: infra/aio-base
-          platforms: linux/amd64,linux/arm64
-          push: true
-          provenance: mode=max
-          sbom: true
-          tags: |
-            ${{ env.IMAGE }}:${{ env.TAG }}
-            ${{ env.IMAGE }}:latest
-            ghcr.io/${{ env.IMAGE }}:${{ env.TAG }}
-            ghcr.io/${{ env.IMAGE }}:latest
+      - name: Transfer the exact tested archive without rebuilding
+        env:
+          ARCHIVE_SHA: ${{ needs.build.outputs.archive }}
+          INDEX_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 -I src/aio_fleet/base_transfer.py --publish

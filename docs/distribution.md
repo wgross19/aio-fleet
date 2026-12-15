@@ -171,3 +171,22 @@ and [collaborator guide](https://docs.docker.com/docker-hub/repos/manage/access/
 
 This manual check grants no release authority. It does not switch live
 credentials or test GHCR. Never paste credentials into logs, issues or chat.
+
+## Shared base overlay
+
+The [base workflow](../.github/workflows/aio-base.yml) builds a multi-platform
+OCI archive on an unprivileged job. A second job uses the same archive to
+rehearse a two-registry transfer and an idempotent retry on loopback.
+Only a reviewed main deployment can enter the writer job. The writer checks
+the archive SHA-256, image index digest, architectures and attached manifest
+references. It copies the archive without rebuilding. Docker Hub uses
+`dub19/aio-base` and GHCR uses `ghcr.io/wgross19/aio-base`.
+
+Editing the workflow alone triggers a PR rehearsal. Main changes under
+`infra/aio-base/` and manual dispatches can request protected publication.
+Check both destinations before approving. If an existing version holds
+different bytes, stop and review the new overlay version and consumer pins.
+A missing or inaccessible GHCR package is not evidence that an upload is
+safe. Rehearsal does not grant production access. Archive retention is one
+day, so an expired transfer needs a fresh reviewed build. Rerun all jobs
+together. The current publisher credentials remain unchanged until cutover.
