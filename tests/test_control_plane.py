@@ -523,3 +523,29 @@ def test_trunk_failure_prevents_app_execution(monkeypatch) -> None:
     failures = run_steps(steps[trunk:], dry_run=False)
     assert calls == [steps[trunk].command]  # nosec B101
     assert failures == ["trunk: exit 1: static failure"]  # nosec B101
+
+
+def test_public_checks_build_once_outside_fixture_timeout():
+    manifest = load_manifest(ROOT / "fleet.yml")
+    for name in ("honcho-aio", "gbrain-aio", "fastcrw-aio"):
+        repo = manifest.repo(name)
+        steps = central_check_steps(repo, event="pull_request")
+        names = [s.name for s in steps]
+        assert names.count("build-pytest-image") == 1
+        assert names.index("trunk") < names.index("build-pytest-image")
+        assert names.index("build-pytest-image") < names.index("integration-tests")
+        build = steps[names.index("build-pytest-image")]
+        assert not build.inherit_secrets and "--push" not in build.command
+        assert build.timeout_seconds == 1800
+        assert name + ":pytest" in build.command
+        integration = steps[names.index("integration-tests")]
+        assert integration.env == {
+            "AIO_PYTEST_IMAGE": name + ":pytest",
+            "AIO_PYTEST_USE_PREBUILT_IMAGE": "true",
+        }
+        assert not integration.inherit_secrets
+        assert not any("registry-publish" in n for n in names)
+        if name == "honcho-aio":
+            assert "--timeout=90" in integration.command
+        fast = central_check_steps(repo, event="pull_request", include_integration=False)
+        assert not any("build-pytest-image" in s.name for s in fast)
