@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from aio_fleet.checks import check_external_id
 from aio_fleet.manifest import load_manifest
 from aio_fleet.public_release import APP_TESTS, COMMON, decide
 
@@ -15,54 +16,64 @@ def complete(name="honcho-aio"):
         p: "sha256:" + str(i) * 64
         for i, p in enumerate(repo.get("publish_platforms").split(","))
     }
-    pr = dict(
-        sha=SHA,
-        checked_sha=SHA,
-        verified_bot=True,
-        allowed_diff=True,
-        current_base=True,
-        status="success",
-        issuer=4643060,
-        merged_sha=SHA,
-    )
+
+    def pr(base, head, merged, check_id):
+        return {
+            "base": base,
+            "sha": head,
+            "checked_sha": head,
+            "verified_bot": True,
+            "allowed_diff": True,
+            "current_base": True,
+            "status": "success",
+            "issuer": 4643060,
+            "merged_sha": merged,
+            "merged_check_id": check_id,
+            "merged_check_sha": merged,
+            "merged_status": "success",
+            "merged_issuer": 4643060,
+            "merged_tree": "9" * 40,
+            "merged_external_id": check_external_id(repo, sha=merged, event="push"),
+        }
+
     version = "v1.2.3-aio.1"
     receipts = {
-        p: dict(
-            source=SHA,
-            platform=p,
-            digest=d,
-            valid=True,
-            repo=repo.github_repo,
-            version=version,
-            tests=dict.fromkeys(COMMON | APP_TESTS[name], "passed"),
-        )
+        p: {
+            "source": SHA,
+            "platform": p,
+            "digest": d,
+            "valid": True,
+            "repo": repo.github_repo,
+            "version": version,
+            "tests": dict.fromkeys(COMMON | APP_TESTS[name], "passed"),
+        }
         for p, d in c.items()
     }
-    return repo, dict(
-        stable=True,
-        trusted_source=True,
-        upstream_sha="b" * 40,
-        version=version,
-        source_pr=pr.copy(),
-        release_pr=pr.copy(),
-        main_sha=SHA,
-        merged_check_sha=SHA,
-        source_chain_verified=True,
-        documentation=True,
-        release_notes=True,
-        xml_help=True,
-        saved_settings_compatible=True,
-        catalog_preflight=True,
-        candidate=c,
-        receipts=receipts,
-        dockerhub=c.copy(),
-        ghcr=c.copy(),
-        stable_tags=dict(dockerhub=c, ghcr=c),
-        published_smoke="verified",
-        github_release="verified",
-        catalog_merge="verified",
-        ca_feed="verified",
-    )
+    return repo, {
+        "stable": True,
+        "trusted_source": True,
+        "upstream_sha": "b" * 40,
+        "version": version,
+        "source_pr": pr("1" * 40, "2" * 40, "3" * 40, 11),
+        "release_pr": pr("3" * 40, "4" * 40, SHA, 12),
+        "main_sha": SHA,
+        "merged_check_sha": SHA,
+        "source_chain_verified": True,
+        "documentation": True,
+        "release_notes": True,
+        "xml_help": True,
+        "saved_settings_compatible": True,
+        "catalog_preflight": True,
+        "candidate": c,
+        "receipts": receipts,
+        "dockerhub": c.copy(),
+        "ghcr": c.copy(),
+        "stable_tags": {"dockerhub": c, "ghcr": c},
+        "published_smoke": "verified",
+        "github_release": "verified",
+        "catalog_merge": "verified",
+        "ca_feed": "verified",
+    }
 
 
 @pytest.mark.parametrize("name", list(APP_TESTS))
@@ -185,3 +196,27 @@ def test_waits_silently_and_retires_superseded():
         assert not decide(repo, dict(s, **{k: v})).notification
     del s["receipts"]["linux/arm64"]
     assert decide(repo, s).action == "qualify"
+
+
+@pytest.mark.parametrize("phase", ["source_pr", "release_pr"])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("merged_check_id", True),
+        ("merged_tree", None),
+        ("merged_check_sha", "e" * 40),
+        ("merged_issuer", 123),
+        ("merged_status", "skipped"),
+        ("merged_external_id", "stale"),
+    ],
+)
+def test_post_merge_gate(phase, field, value):
+    repo, s = complete()
+    s[phase][field] = value
+    assert decide(repo, s).notification == "issue"
+
+
+def test_release_must_build_on_source():
+    repo, s = complete()
+    s["release_pr"]["base"] = "f" * 40
+    assert decide(repo, s).notification == "issue"

@@ -78,3 +78,19 @@ main, the exact two frozen pins, unchanged remaining Git tree and a passing
 Fleet App check bound to the same head. It re-reads the PR and base.
 This snapshot cannot authorize a merge. Repeat under a lock, reconfirm the
 upstream pin and release window, then verify the merge result independently.
+
+## Check the actual merge
+
+The public release evaluator requires evidence for both the source and
+release merges. Use `source_evidence.verify_merge` on the trusted observation
+of each PR immediately after its merge, while holding the release lock. The
+release PR must start from the source merge. The collector checks the PR
+identity, exact tree, signature, base and parents, then reads main again
+after verifying the original PR check and a separate push check. Both checks
+must match the Fleet App and the corresponding event's current policy ID.
+
+A missing push check holds the transaction. Keep the frozen proposal for a
+retry. A changed tree, base, PR check or main head needs fresh review.
+A successful check on the pre-merge commit cannot replace a push check.
+This read-only helper does not generate or validate a release diff, provide
+independent evidence storage, take the lock or perform any write.

@@ -66,6 +66,9 @@ def exercise(fault=None):
         if "/check-runs" in url:
             check = {
                 "id": 1,
+                "external_id": "old"
+                if fault == "policy"
+                else e.check_external_id(repo, sha=new, event="pull_request"),
                 "name": "aio-fleet / required",
                 "app": {"id": 0 if fault == "issuer" else e.ISSUER},
                 "status": "completed",
@@ -109,6 +112,7 @@ def test_source_evidence():
         "truncated",
         "edit",
         "issuer",
+        "policy",
         "skipped",
         "wrong-check",
         "duplicate",
@@ -120,3 +124,106 @@ def test_source_evidence():
 def test_reject_untrusted_source(fault):
     with pytest.raises(ValueError):
         exercise(fault)
+
+
+def merged(fault=None):
+    repo, _, _ = case("fastcrw-aio")
+    observation = exercise()
+    head, base = observation["sha"], observation["base"]
+    target, tree = "1" * 40, "2" * 40
+    seen = 0
+
+    def read(url):
+        nonlocal seen
+        if "/pulls/" in url:
+            return {
+                "number": 81,
+                "state": "closed",
+                "merged": fault != "closed",
+                "user": {
+                    "login": "aio-fleet[bot]",
+                    "type": "Bot",
+                    "id": 0 if fault == "bot" else e.BOT,
+                },
+                "head": {
+                    "repo": {"full_name": repo.github_repo},
+                    "sha": base if fault == "head" else head,
+                },
+                "base": {
+                    "repo": {"full_name": repo.github_repo},
+                    "sha": base,
+                    "ref": "main",
+                },
+                "merge_commit_sha": target,
+            }
+        if "/git/ref/" in url:
+            seen += 1
+            return {
+                "object": {"sha": base if fault == "moved" and seen == 2 else target}
+            }
+        if "/check-runs" in url:
+            push = target in url
+            sha = target if push else head
+            check = {
+                "id": 2 if push or fault == "replaced" else 1,
+                "name": e.CHECK_NAME,
+                "head_sha": sha,
+                "app": {"id": 0 if push and fault == "issuer" else e.ISSUER},
+                "status": "completed",
+                "conclusion": "skipped" if push and fault == "skipped" else "success",
+                "external_id": e.check_external_id(
+                    repo,
+                    sha=sha,
+                    event="push" if push and fault != "event" else "pull_request",
+                ),
+            }
+            checks = [] if push and fault == "missing" else [check]
+            return {"check_runs": checks, "total_count": len(checks)}
+        if url.endswith("/commits/" + head):
+            return {"sha": head, "commit": {"tree": {"sha": tree}}}
+        assert url.endswith("/commits/" + target)
+        parents = [{"sha": head if fault == "parent" else base}]
+        if fault == "two-parents":
+            parents.append({"sha": head})
+        return {
+            "sha": target,
+            "parents": parents,
+            "commit": {
+                "verification": {"verified": fault != "unsigned", "reason": "valid"},
+                "tree": {"sha": target if fault == "tree" else tree},
+            },
+        }
+
+    if fault == "untrusted":
+        observation["allowed_diff"] = False
+    return e.verify_merge(repo, observation, read)
+
+
+@pytest.mark.parametrize("mode", [None, "two-parents"])
+def test_verified_merge(mode):
+    result = merged(mode)
+    assert result["merged_sha"] == result["merged_check_sha"] == "1" * 40
+    assert result["merged_check_id"] == 2 and result["merged_issuer"] == e.ISSUER
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "untrusted",
+        "closed",
+        "bot",
+        "head",
+        "parent",
+        "tree",
+        "moved",
+        "unsigned",
+        "missing",
+        "replaced",
+        "issuer",
+        "event",
+        "skipped",
+    ],
+)
+def test_reject_unverified_merge(fault):
+    with pytest.raises(ValueError):
+        merged(fault)
