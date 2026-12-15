@@ -1,0 +1,21 @@
+{
+  "fastcrw-aio": {
+    "newest_release": "v0.39.1-aio.1",
+    "source_tag": "sha-d506388b408ba22175208f81cd8850c4d5f234dd",
+    "index": "sha256:13e574e17cb05cc69bbbd8f6b90f7528af3f09876360b49d450a92a74229f09f",
+    "platforms": {
+      "linux/amd64": "sha256:581d08619b13e0b716dace5d9c85660ac2c49252b480c5fb08b6b0ff24e4ce33"
+    },
+    "publish_run": 46276840237
+  },
+  "gbrain-aio": {
+    "newest_release": "v0.60.764.0-aio.1",
+    "source_tag": "sha-17b447a07dae69a60b79d58376404eccccb03086",
+    "index": "sha256:288757c9063cac947b5e2b8c953ad85c80b7055ba9d557734aeafe7a1bae8250",
+    "platforms": {
+      "linux/amd64": "sha256:0a6567426e9fc7c5c3a0948973e09d1e3c7f75b8e8b6b015c7dfef4408a90843",
+      "linux/arm64": "sha256:b2ee4b25ad067985eb0fde15d4e1eb06f2b38a59302c3d16832bbad565e9c17a"
+    },
+    "publish_run": 46276837926
+  }
+}

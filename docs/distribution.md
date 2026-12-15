@@ -43,3 +43,26 @@ writer lock through distribution, and collect fresh evidence at each step.
 A branch update alone cannot lock an external registry. A failed or delayed
 CA check leaves the release open and the prior completed window intact.
 Do not use the shadow journal as the production cursor.
+
+## November 29 manual releases
+
+The [FastCRW v0.49.3 job](https://github.com/wgross19/aio-fleet/actions/runs/46276840237/job/141392061848)
+and [GBrain v0.60.784.0 job](https://github.com/wgross19/aio-fleet/actions/runs/46276837926/job/141393328540)
+published images newer than the last formal AIO releases. On December 15
+both registries served each manual build under its full source SHA tag and
+`latest`. See [index and platform pins](legacy-channels.json). Honcho's
+`latest` still matched v3.3.0-aio.2. Its attempted v3.7.0 source tag
+`sha-cefdf9449cc718203ce1978d6c8044d70b2d8591` was absent on both registries.
+Do not invent a release or backfill that tag from a rebuild.
+
+The read-only PR inventory verifies both historical versions and both live
+registries, including the two additional pinned SHA tags. A successful
+inventory proves the observed bytes match. It cannot authorize a release.
+Include the additional images as upgrade sources and preserve their actual
+digests as rollback references. Test data recovery separately. Do not
+redirect latest to the older versioned tags.
+
+Manual dispatch and the default CLI retain strict comparison of latest
+against the newest formal release. Expect a hold until the release histories
+align. A new formal release invalidates the corresponding legacy record and
+requires updated evidence. Never treat an old inventory as a production lock.
