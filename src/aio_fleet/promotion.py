@@ -10,6 +10,7 @@ import subprocess
 from dataclasses import dataclass
 
 from aio_fleet.public_release import DIGEST, decide
+from aio_fleet.publisher_policy import APPS, destinations
 
 
 class Hold(RuntimeError):
@@ -67,6 +68,7 @@ class Skopeo:
         result = subprocess.run(
             ["skopeo", "inspect", "--raw", *self.option(ref), "docker://" + ref],
             timeout=90,
+            check=False,
             capture_output=True,
         )
         if result.returncode:
@@ -91,6 +93,7 @@ class Skopeo:
                 "docker://" + destination,
             ],
             timeout=1200,
+            check=False,
             capture_output=True,
         )
         if result.returncode:
@@ -107,10 +110,12 @@ def reconcile(repo, state, source, digest, targets, registry, guard, checkpoint)
         raise Hold("Both registry destinations required")
     if any(not DIGEST.fullmatch(t.previous) for t in targets):
         raise Hold("A last-known-good digest is required at each destination")
-    if not registry.rehearsal and [t.repository for t in targets] != [
-        repo.image_name,
-        "ghcr.io/" + repo.github_repo,
-    ]:
+    if not registry.rehearsal and (
+        repo.name not in APPS
+        or tuple(t.repository for t in targets) != destinations(repo.name)
+        or targets[0].repository != repo.image_name
+        or targets[1].repository != "ghcr.io/" + repo.github_repo
+    ):
         raise Hold("Unexpected public repositories")
     # Re-evaluate eligibility independently of caller-supplied distribution results.
     inputs = {

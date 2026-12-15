@@ -1055,6 +1055,7 @@ jobs:
       checks: write # complete the required aio-fleet check-run
       packages: write # publish GHCR images from the protected registry environment
     env:
+      FLEET_EXPECTED_APP: ${{ inputs.repo }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - name: Checkout aio-fleet
@@ -1064,6 +1065,9 @@ jobs:
 
       - name: Require current Fleet main after review
         run: bash .github/scripts/require-current-publisher.sh
+
+      - name: Require approved application before registry login
+        run: /usr/bin/python3 -I -B src/aio_fleet/publisher_policy.py
 
       # Do not cache in publish jobs; avoids release-path cache poisoning.
       - name: Set up Python
@@ -1972,6 +1976,7 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.control-plane.outputs.poll_publish_targets) }}
     env:
+      FLEET_EXPECTED_APP: ${{ matrix.target.repo }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - name: Checkout aio-fleet
@@ -1981,6 +1986,9 @@ jobs:
 
       - name: Require current Fleet main after review
         run: bash .github/scripts/require-current-publisher.sh
+
+      - name: Require approved application before registry login
+        run: /usr/bin/python3 -I -B src/aio_fleet/publisher_policy.py
 
       # Do not cache in publish jobs; avoids release-path cache poisoning.
       - name: Set up Python

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aio_fleet.manifest import RepoConfig
+from aio_fleet.publisher_policy import check_tags
 from aio_fleet.registry import compute_registry_tags
 from aio_fleet.trunk_overlay import copy_trunk_overlay
 
@@ -540,6 +541,7 @@ def registry_publish_command(
     repo: RepoConfig, *, sha: str, component: str = "aio"
 ) -> list[str]:
     tags = compute_registry_tags(repo, sha=sha, component=component)
+    check_tags(repo, component, tags)
     component_config = _component_config(repo, component)
     cache_scope = component_config.get(
         "docker_cache_scope", repo.get("docker_cache_scope")
