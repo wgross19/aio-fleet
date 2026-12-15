@@ -6,6 +6,7 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -302,31 +303,14 @@ def run_steps(steps: list[Step], *, dry_run: bool = False) -> list[str]:
             )
             continue
         env = _step_environment(step.env, inherit_secrets=step.inherit_secrets)
-        if step.stream_output:
-            try:
-                result = subprocess.run(  # nosec B603
-                    step.command,
-                    cwd=step.cwd,
-                    check=False,
-                    text=True,
-                    env=env,
-                    timeout=step.timeout_seconds,
-                )
-            except subprocess.TimeoutExpired:
-                timeout = step.timeout_seconds or 0
-                failures.append(f"{step.name}: timed out after {timeout}s")
-                break
-            if result.returncode != 0:
-                failures.append(f"{step.name}: exit {result.returncode}")
-                break
-            continue
+        started = time.monotonic()
         try:
             result = subprocess.run(  # nosec B603
                 step.command,
                 cwd=step.cwd,
                 check=False,
                 text=True,
-                capture_output=True,
+                capture_output=not step.stream_output,
                 env=env,
                 timeout=step.timeout_seconds,
             )
@@ -338,6 +322,20 @@ def run_steps(steps: list[Step], *, dry_run: bool = False) -> list[str]:
             timeout = step.timeout_seconds or 0
             failures.append(f"{step.name}: timed out after {timeout}s")
             break
+        finally:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                # Never serialize command arguments, paths, output or environment.
+                elapsed = time.monotonic() - started
+                print(
+                    f"fleet-step {step.name!r} elapsed={elapsed:.3f}s",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        if step.stream_output:
+            if result.returncode != 0:
+                failures.append(f"{step.name}: exit {result.returncode}")
+                break
+            continue
         if result.stdout:
             print(result.stdout, end="")
         if result.stderr:

@@ -1347,3 +1347,9 @@ def test_runtime_contract_rejects_hidden_required_docker_socket_with_manifest_fl
     assert (
         "example-aio: example-aio.xml Docker socket mount must be optional" in failures
     )  # nosec B101
+
+
+def test_common_template_requires_declared_xml(tmp_path: Path) -> None:
+    for root in (tmp_path, tmp_path / "absent"):
+        failures = template_metadata_failures(_repo(root), _Manifest())
+        assert any("example-aio.xml" in message for message in failures)

@@ -30,7 +30,70 @@ defaults:
     publish_policy: central-control
 repos:
   gbrain-aio:
-    path: /workspace/projects/gbrain-aio-code-repo-support/app
+    saved_template:
+      paths:
+        - /data/aio:rw
+        - /session-logs:ro
+        - /source/brain:rw
+      ports:
+        - 3132:tcp
+      variables:
+        - AIO_APPDATA
+        - ANTHROPIC_API_KEY
+        - AUTOPILOT_INTERVAL
+        - BRAIN_GID
+        - BRAIN_GIT_PUSH_TOKEN
+        - BRAIN_GIT_PUSH_URL
+        - BRAIN_UID
+        - CERT_EXTRA_DNS
+        - CERT_EXTRA_IPS
+        - CHAT_MODEL
+        - CHAT_PROVIDER
+        - DEEPSEEK_API_KEY
+        - DOCTOR_AT
+        - DOCTOR_DAY
+        - DOCTOR_REMEDIATE_MAX_USD
+        - DREAM_AT
+        - EMBEDDING_DIMENSIONS
+        - EMBEDDING_MODEL
+        - GBRAIN_ADMIN_BOOTSTRAP_TOKEN
+        - GBRAIN_EXTRA_CONFIG
+        - GBRAIN_EXTRA_ENV
+        - GBRAIN_LAN_BIND
+        - GBRAIN_PUBLIC_URL
+        - GEMINI_API_KEY
+        - GROQ_API_KEY
+        - NIGHTLY_QUALITY_PROBE
+        - OLLAMA_BASE_URL
+        - OPENAI_API_KEY
+        - OPENROUTER_API_KEY
+        - PARSER_PROBE_ENABLED
+        - POSTGRES_DB
+        - POSTGRES_PASSWORD
+        - POSTGRES_USER
+        - SCHEMA_PACK
+        - SKILLOPT_ENABLED
+        - TS_PUBLIC_URL
+        - VOYAGE_API_KEY
+      masked:
+        - ANTHROPIC_API_KEY
+        - BRAIN_GIT_PUSH_TOKEN
+        - DEEPSEEK_API_KEY
+        - GBRAIN_ADMIN_BOOTSTRAP_TOKEN
+        - GEMINI_API_KEY
+        - GROQ_API_KEY
+        - OPENAI_API_KEY
+        - OPENROUTER_API_KEY
+        - POSTGRES_PASSWORD
+        - VOYAGE_API_KEY
+      required:
+        - Path:/data/aio
+        - Path:/source/brain
+        - Port:3132
+        - Variable:GBRAIN_ADMIN_BOOTSTRAP_TOKEN
+        - Variable:GBRAIN_LAN_BIND
+        - Variable:POSTGRES_PASSWORD
+    path: ../gbrain-aio
     # Smoke boot: dummy bootstrap env only; every value below is a fake.
     smoke_test:
       env:
@@ -98,6 +161,55 @@ repos:
         strategy: notify
         release_notes_url: https://github.com/caddyserver/caddy/releases
   honcho-aio:
+    saved_template:
+      paths:
+        - /data/postgres:rw
+        - /data/redis:rw
+        - /var/lib/honcho:rw
+      ports:
+        - 8000:tcp
+      variables:
+        - AUTH_JWT_SECRET
+        - AUTH_USE_AUTH
+        - CHAT_MODEL
+        - DERIVER_WORKERS
+        - EMBEDDING_MODEL
+        - EMBEDDING_VECTOR_DIMENSIONS
+        - LLM_ANTHROPIC_API_KEY
+        - LLM_GEMINI_API_KEY
+        - LLM_LOG_LEVEL
+        - LLM_OPENAI_API_KEY
+        - LOCAL_API_KEY
+        - LOCAL_BASE_URL
+        - METRICS_ENABLED
+        - NAMESPACE
+        - OLLAMA_API_KEY
+        - POSTGRES_DB
+        - POSTGRES_PASSWORD
+        - POSTGRES_USER
+        - SENTRY_DSN
+        - SENTRY_ENABLED
+        - TELEMETRY_ENABLED
+        - WEBHOOK_SECRET
+      masked:
+        - AUTH_JWT_SECRET
+        - LLM_ANTHROPIC_API_KEY
+        - LLM_GEMINI_API_KEY
+        - LLM_OPENAI_API_KEY
+        - LOCAL_API_KEY
+        - OLLAMA_API_KEY
+        - POSTGRES_PASSWORD
+        - SENTRY_DSN
+        - WEBHOOK_SECRET
+      required:
+        - Path:/data/postgres
+        - Path:/data/redis
+        - Path:/var/lib/honcho
+        - Port:8000
+        - Variable:CHAT_MODEL
+        - Variable:EMBEDDING_MODEL
+        - Variable:EMBEDDING_VECTOR_DIMENSIONS
+        - Variable:POSTGRES_PASSWORD
     path: ../honcho-aio
     # Smoke boot: dummy bootstrap env only; every value below is a fake.
     smoke_test:
@@ -135,6 +247,24 @@ repos:
       - source: assets/app-icon.png
         target: icons/honcho.png
   fastcrw-aio:
+    saved_template:
+      paths: []
+      ports:
+        - 3000:tcp
+      variables:
+        - CRW_AUTH__API_KEYS
+        - CRW_MEM_LIMIT
+        - CRW_RENDERER__MODE
+        - CRW_SEARCH__OPENALEX_API_KEY
+        - CRW_SEARCH__OPENALEX_MAILTO
+        - CRW_SEARCH__S2_API_KEY
+        - CRW_SEARCH__SEARXNG_URL
+      masked:
+        - CRW_AUTH__API_KEYS
+        - CRW_SEARCH__OPENALEX_API_KEY
+        - CRW_SEARCH__S2_API_KEY
+      required:
+        - Port:3000
     path: ../fastcrw-aio
     github_repo: wgross19/fastcrw-aio
     public: true
