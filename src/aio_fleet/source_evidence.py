@@ -1,0 +1,143 @@
+"""Read-only verification of an open source update against a trusted frozen plan.
+
+Never run the app checkout or accept a plan from the app PR. Check again
+under the release lock before any write. This module has no merge authority.
+"""
+
+import argparse
+import base64
+import json
+from pathlib import Path
+
+from aio_fleet.manifest import load_manifest
+from aio_fleet.source_preview import PINS, SHA, verify
+from aio_fleet.upstream import http_json
+
+BOT = 318441918
+ISSUER = 4643060
+
+
+def bot(user):
+    return (
+        user["id"] == BOT
+        and user["login"] == "aio-fleet[bot]"
+        and user["type"] == "Bot"
+    )
+
+
+def collect(repo, entry, number, read=http_json):
+    if (
+        repo.name not in PINS
+        or repo.github_repo != "wgross19/" + repo.name
+        or repo.raw.get("public") is not True
+        or repo.raw.get("catalog_published") is not True
+        or type(number) is not int
+        or number < 1
+        or not entry["plan"]["candidate"]
+    ):
+        raise ValueError("Missing public candidate")
+    root = "https://api.github.com/repos/" + repo.github_repo
+
+    def identity():
+        pr = read(f"{root}/pulls/{number}")
+        base, head = pr["base"], pr["head"]
+        if (
+            pr["state"] != "open"
+            or pr["draft"] is not False
+            or not bot(pr["user"])
+            or pr["commits"] != 1
+            or pr["changed_files"] != 1
+            or base["ref"] != "main"
+            or any(
+                ref["repo"]["full_name"] != repo.github_repo
+                or not SHA.fullmatch(ref["sha"])
+                for ref in (base, head)
+            )
+            or read(root + "/git/ref/heads/main")["object"]["sha"] != base["sha"]
+        ):
+            raise ValueError("Untrusted PR or stale base")
+        return base["sha"], head["sha"]
+
+    def dockerfile(sha):
+        tree = read(f"{root}/git/trees/{sha}")
+        if tree["truncated"] is not False:
+            raise ValueError("Incomplete source tree")
+        files = {
+            item["path"]: (item["mode"], item["type"], item["sha"])
+            for item in tree["tree"]
+        }
+        mode, kind, blob = files.pop("Dockerfile")
+        if mode != "100644" or kind != "blob" or not SHA.fullmatch(blob):
+            raise ValueError("Unexpected Dockerfile type")
+        data = read(f"{root}/git/blobs/{blob}")
+        if data["sha"] != blob or data["encoding"] != "base64":
+            raise ValueError("Invalid source blob")
+        content = base64.b64decode("".join(data["content"].splitlines()), validate=True)
+        if len(content) != data["size"]:
+            raise ValueError("Incomplete source blob")
+        return files, content
+
+    base, head = identity()
+    commit = read(f"{root}/commits/{head}")
+    signature = commit["commit"]["verification"]
+    if (
+        commit["sha"] != head
+        or [p["sha"] for p in commit["parents"]] != [base]
+        or not bot(commit["author"])
+        or commit["committer"]["id"] != 19864447
+        or commit["committer"]["login"] != "web-flow"
+        or signature["verified"] is not True
+        or signature["reason"] != "valid"
+    ):
+        raise ValueError("Unexpected parent or unverified bot signature")
+    before, original = dockerfile(base)
+    after, changed = dockerfile(head)
+    if before != after:
+        raise ValueError("Unrelated source changes")
+    digest = verify(repo, entry, base, base, original, {"Dockerfile": changed})
+    result = read(f"{root}/commits/{head}/check-runs?filter=latest&per_page=100")
+    checks = [c for c in result["check_runs"] if c["name"] == "aio-fleet / required"]
+    if result["total_count"] != len(result["check_runs"]) or len(checks) != 1:
+        raise ValueError("Incomplete or ambiguous check evidence")
+    check = checks[0]
+    if (
+        check["app"]["id"] != ISSUER
+        or check["head_sha"] != head
+        or check["status"] != "completed"
+        or check["conclusion"] != "success"
+    ):
+        raise ValueError("Expected Fleet check has not passed on this head")
+    if identity() != (base, head):
+        raise ValueError("PR moved during verification")
+    return {
+        "repo": repo.github_repo,
+        "number": number,
+        "base": base,
+        "sha": head,
+        "transaction": entry["id"],
+        "dockerfile_sha256": digest,
+        "check_id": check["id"],
+        "issuer": ISSUER,
+        "checked_sha": head,
+        "status": "success",
+        "verified_bot": True,
+        "allowed_diff": True,
+        "current_base": True,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", choices=sorted(PINS))
+    parser.add_argument("number", type=int)
+    parser.add_argument("journal", type=Path)
+    args = parser.parse_args()
+    app = load_manifest(Path("fleet.yml")).repo(args.app)
+    print(
+        json.dumps(
+            collect(
+                app, json.loads(args.journal.read_text())["apps"][args.app], args.number
+            ),
+            indent=2,
+        )
+    )
