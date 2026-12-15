@@ -1,4 +1,4 @@
-name: Compare public release manifests
+name: Inventory public release manifests (read only)
 on:
   workflow_dispatch:
   pull_request:
@@ -6,6 +6,7 @@ on:
       - .github/workflows/channel-audit.yml
       - src/aio_fleet/channel_audit.py
       - tests/test_channel_audit.py
+      - docs/legacy-channels.json
 permissions:
   contents: read
 jobs:
@@ -32,4 +33,9 @@ jobs:
       - name: Compare both previous versions and latest against pinned public evidence
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -m aio_fleet.channel_audit
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            python -m aio_fleet.channel_audit --inventory
+          else
+            python -m aio_fleet.channel_audit
+          fi

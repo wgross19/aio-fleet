@@ -1,7 +1,10 @@
 """Read public manifests without executing images or advancing the release ledger."""
 
+import argparse
 import hashlib
 import json
+import re
+import subprocess
 from pathlib import Path
 
 from aio_fleet.manifest import load_manifest
@@ -45,29 +48,77 @@ def expected(repo, versions, rows):
     return pins
 
 
-def inspect_channel(repo, versions, rows, read):
+def inspect_channel(repo, versions, rows, read, legacy=None):
+    """Strict by default. A historical inventory never authorizes cutover."""
     pins = expected(repo, versions, rows)
+    tags = [*versions, "latest"]
+    latest = pins[versions[0]]
+    if legacy is not None:
+        if (
+            legacy["newest_release"] != versions[0]
+            or not re.fullmatch(r"sha-[0-9a-f]{40}", legacy["source_tag"])
+            or not DIGEST.fullmatch(legacy["index"])
+            or set(legacy["platforms"]) != set(latest)
+            or not all(DIGEST.fullmatch(v) for v in legacy["platforms"].values())
+        ):
+            raise Hold("Invalid legacy channel record")
+        latest = legacy["platforms"]
+        tags.append(legacy["source_tag"])
     records = {}
+    errors = []
     for image in ("docker.io/" + repo.image_name, "ghcr.io/" + repo.github_repo):
         records[image] = {}
-        for tag in [*versions, "latest"]:
-            raw = read(image + ":" + tag)
-            if not raw:
-                raise Hold("missing public tag")
-            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-            print(image, tag, digest, flush=True)
-            targets = pins[versions[0] if tag == "latest" else tag]
-            # Single-platform registries can serve a manifest directly.
-            if len(targets) != 1 or digest not in targets.values():
-                verify(raw, digest, targets)
-            records[image][tag] = digest
+        for tag in tags:
+            try:
+                raw = read(image + ":" + tag)
+                if not raw:
+                    raise Hold("missing public tag")
+                digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+                print(image, tag, digest, flush=True)
+                targets = pins.get(tag, latest)
+                if legacy is not None and tag not in pins and digest != legacy["index"]:
+                    raise Hold("legacy index changed")
+                # Single-platform registries can serve a manifest directly.
+                if len(targets) != 1 or digest not in targets.values():
+                    verify(raw, digest, targets)
+                records[image][tag] = digest
+            except (
+                Hold,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                OSError,
+                subprocess.SubprocessError,
+            ) as exc:
+                reason = str(exc) if isinstance(exc, Hold) else type(exc).__name__
+                errors.append(f"{image}:{tag} {reason}")
+    if errors:
+        raise Hold(" | ".join(errors))
     first, second = records.values()
-    if first != second or first["latest"] != first[versions[0]]:
+    if first != second or (legacy is None and first["latest"] != first[versions[0]]):
         raise Hold("index divergence or latest differs from newest public release")
-    return {"manifests": records, "platforms": pins}
+    return {
+        "manifests": records,
+        "platforms": pins,
+        "latest_platforms": latest,
+        "additional_upgrade_required": legacy is not None,
+    }
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--inventory",
+        action="store_true",
+        help="Include the separately pinned November manual publishes. No cutover.",
+    )
+    args = parser.parse_args()
+    legacy = (
+        json.loads(Path("docs/legacy-channels.json").read_text())
+        if args.inventory
+        else {}
+    )
     rows = json.loads(Path("catalog/docs/image-observations.json").read_text())
     repos = load_manifest(Path("fleet.yml")).repos
     failed = False
@@ -79,9 +130,23 @@ def main():
                 or repo.raw.get("catalog_published") is not True
             ):
                 raise Hold("outside public catalog")
-            report = inspect_channel(repo, prior_releases(repo), rows, Skopeo().read)
+            report = inspect_channel(
+                repo, prior_releases(repo), rows, Skopeo().read, legacy.get(app)
+            )
+            if report["additional_upgrade_required"]:
+                print(
+                    f"::warning::{app} production held. Additional upgrade required from {legacy[app]['source_tag']}."
+                )
             print(app, json.dumps(report, sort_keys=True), flush=True)
-        except Exception as exc:
+        except (
+            Hold,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OSError,
+            subprocess.SubprocessError,
+        ) as exc:
             print(
                 app,
                 "unverified",

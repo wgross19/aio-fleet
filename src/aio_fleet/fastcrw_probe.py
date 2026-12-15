@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from aio_fleet.baselines import docker, sample
 
 PRIOR = {
+    "v0.49.3 (November manual publish)": "sha256:581d08619b13e0b716dace5d9c85660ac2c49252b480c5fb08b6b0ff24e4ce33",
     "v0.39.1-aio.1": "sha256:2893db5f215f8b8344a75a398ddc27d5798b7e58d3c126eaf7cc70737335d718",
     "v0.37.2-aio.1": "sha256:d2b631eb17ad13a2a09bd31200c323498400ed8570700dbad4ebbf684f108e0c",
 }
