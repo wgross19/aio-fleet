@@ -1,0 +1,40 @@
+name: FastCRW offline upgrade rehearsal
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/fastcrw-rehearsal.yml
+      - src/aio_fleet/fastcrw_probe.py
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/fastcrw-aio
+          ref: 89dea8e1d57a100b2541d9cbc428be0bb958dc11
+          path: app
+          persist-credentials: false
+      - name: Verify source and build once for the entire exercise
+        run: |
+          set -euo pipefail
+          test "$(git -C app rev-parse HEAD)" = '89dea8e1d57a100b2541d9cbc428be0bb958dc11'
+          tag=v0.56.2
+          rev=4e624aaf972db2d467256a01da4a3d31b17bbd38
+          curl -fsSL --retry 3 -o /tmp/source.tar.gz "https://github.com/fastcrw/crw/archive/refs/tags/$tag.tar.gz"
+          test "$(gzip -dc /tmp/source.tar.gz > /tmp/source.tar; git get-tar-commit-id < /tmp/source.tar)" = "$rev"
+          digest="$(sha256sum /tmp/source.tar.gz | cut -d' ' -f1)"
+          echo "Rehearsal $tag $rev $digest"
+          docker build --build-arg "CRW_VERSION=$tag" --build-arg "CRW_TARBALL_SHA256=$digest" -t rehearsal:local app
+      - name: Exercise API, upgrade and persistence without internet access
+        run: python -m aio_fleet.fastcrw_probe
