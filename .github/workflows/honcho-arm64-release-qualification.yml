@@ -2,7 +2,7 @@ name: Honcho ARM64 Release Qualification (test only)
 
 #checkov:skip=CKV_GHA_7:workflow_dispatch is the intentional manual entry point; both refs are validated before checkout
 
-# Manual, read-only proof that the honcho-aio release suite passes on a native
+# Read-only proof that the honcho-aio release suite passes on a native
 # arm64 GitHub-hosted runner — the verified GBrain runner-local model:
 #
 #   * NO registry login, NO tokens beyond the runner's ephemeral identity, NO
@@ -21,16 +21,18 @@ name: Honcho ARM64 Release Qualification (test only)
 #     no DOCKER_CONTEXT redirects, no published ports, own-only disposable
 #     honcho-rq-* resources, and real API identity chains.
 #
-# PREREQUISITES — deliberately inert until ALL are true:
-#   1. tests/release exists on the exact commit passed as app_test_ref. It is
-#      currently NOT on main (unmerged lane); a manager pins its SHA. main is
-#      never modified and the test ref is never merged merely to run it.
-#   2. The pinned baseline digest below (dub19/honcho-aio v3.3.0-aio.2) must
-#      stay the supported upgrade baseline; revisit the constant when it moves.
-# The local AMD64 run was DinD-only evidence and does NOT qualify this hosted
-# path; no claim is made that this workflow has run.
+# The automated caller must use the same merged revision for the build
+# and the test suite. Only the manual path permits a separate reviewed suite.
 
 on:
+  workflow_call:
+    inputs:
+      app_main_sha:
+        required: true
+        type: string
+      app_test_ref:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       app_main_sha:
@@ -51,6 +53,12 @@ concurrency:
 
 jobs:
   qualify:
+    if: >-
+      github.repository == 'wgross19/aio-fleet' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' &&
+        github.workflow_ref == 'wgross19/aio-fleet/.github/workflows/native-honcho.yml@refs/heads/main' && inputs.app_test_ref == inputs.app_main_sha))
     name: native-arm64 tests/release
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
