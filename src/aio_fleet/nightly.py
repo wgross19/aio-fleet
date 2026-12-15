@@ -44,7 +44,8 @@ def discover(repo: RepoConfig, now: datetime, last_closed: date | None = None) -
     sources = [
         c["repo"]
         for c in repo.raw["upstream_monitor"]
-        if c.get("version_key") == repo.raw["upstream_version_key"]
+        if c.get("version_key")
+        == repo.raw.get("upstream_version_key", "UPSTREAM_VERSION")
         and c.get("strategy") == "pr"
         and c.get("stable_only") is True
     ]

@@ -59,3 +59,11 @@ def test_missing_metadata_stops_discovery(monkeypatch):
     monkeypatch.setattr(nightly, "prior_releases", lambda _: ["v0.53.0-aio.1"])
     with pytest.raises(ValueError, match="tag-only"):
         nightly.discover(REPO, NOW)
+
+
+@pytest.mark.parametrize("name", ["gbrain-aio", "honcho-aio", "fastcrw-aio"])
+def test_real_manifest_primary_source(monkeypatch, name):
+    repo = nightly.load_manifest(Path(__file__).parents[1] / "fleet.yml").repo(name)
+    monkeypatch.setattr(nightly, "prior_releases", lambda _: ["v1.0.0-aio.1"])
+    monkeypatch.setattr(nightly, "release_history", lambda _: [release("v1.0.0", 10)])
+    assert nightly.discover(repo, NOW)["candidate"] is None

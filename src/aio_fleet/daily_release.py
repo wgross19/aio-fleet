@@ -135,7 +135,8 @@ def main() -> None:
     sources = [
         m["repo"]
         for m in repo.raw["upstream_monitor"]
-        if m.get("version_key") == repo.raw.get("upstream_version_key")
+        if m.get("version_key")
+        == repo.raw.get("upstream_version_key", "UPSTREAM_VERSION")
         and m.get("strategy") == "pr"
         and m.get("stable_only") is True
     ]
