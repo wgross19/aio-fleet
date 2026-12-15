@@ -24,6 +24,7 @@ IMAGES = {
 def docker(*args, timeout=120):
     result = subprocess.run(
         ["docker", *args],
+        check=False,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -142,7 +143,10 @@ def exercise(arch, version, candidate):
                 failure.callback(docker, "rm", "-fv", name)
                 status = docker("wait", name, timeout=40)
                 logs = subprocess.run(
-                    ["docker", "logs", name], capture_output=True, timeout=15
+                    ["docker", "logs", name],
+                    check=False,
+                    capture_output=True,
+                    timeout=15,
                 )
                 if (
                     status == "0"
