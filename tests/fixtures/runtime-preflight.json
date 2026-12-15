@@ -1,0 +1,14 @@
+[
+  {
+    "app": "fastcrw-aio",
+    "sha": "89dea8e1d57a100b2541d9cbc428be0bb958dc11"
+  },
+  {
+    "app": "gbrain-aio",
+    "sha": "a542c84ba1b90312edd4cddf3f62956db02bb025"
+  },
+  {
+    "app": "honcho-aio",
+    "sha": "f2603179f44462b50125f125907bc6492c1f4528"
+  }
+]
