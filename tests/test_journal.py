@@ -23,6 +23,7 @@ def configure(monkeypatch, moved=False):
             "candidate": {
                 "slot": f"{repo.name}/stable/{now.astimezone(j.EASTERN).date()}",
                 "tag": "v1.0.2",
+                "history": [],
                 "included_tags": ["v1.0.1", "v1.0.2"],
                 "upstream_sha": ("a" if not moved or len(seen) == 1 else "b") * 40,
             },

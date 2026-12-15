@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from aio_fleet.customer_notes import changes
 from aio_fleet.daily_release import EASTERN, release_history, select_daily
 from aio_fleet.manifest import RepoConfig, load_manifest
 from aio_fleet.upstream import SEMVER_RE, http_json, is_prerelease_version
@@ -91,6 +92,9 @@ def discover(repo: RepoConfig, now: datetime, last_closed: date | None = None) -
         **asdict(choice),
         "published_at": choice.published_at.isoformat(),
         "upstream_sha": obj["sha"],
+        "history": changes(
+            releases, current, choice.tag, now.astimezone(EASTERN).date()
+        ),
         "included_tags": list(choice.included_tags),
     }
     return report
