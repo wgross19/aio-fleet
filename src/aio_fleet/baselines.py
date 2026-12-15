@@ -209,6 +209,7 @@ def main():
     if "linux/" + arch not in repo.get("publish_platforms").split(","):
         raise SystemExit("Unsupported platform")
     versions = prior_releases(repo)
+    os.environ.pop("GITHUB_TOKEN", None)
     if len(versions) != 2:
         raise SystemExit("Two published releases are required")
     records = []
