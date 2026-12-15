@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import urllib.error
 from pathlib import Path
 
 import pytest
 
-from aio_fleet import upstream
+from aio_fleet import safety, upstream
 from aio_fleet.github_writer import BranchCommitResult
 from aio_fleet.manifest import load_manifest
 
@@ -1515,10 +1516,12 @@ def test_tarball_sha_regex_guard_accepts_hex_rejects_other() -> None:
 
 def test_upstream_body_inlines_release_notes(tmp_path: Path, monkeypatch) -> None:
     repo_path, manifest = _tarball_fixture(tmp_path)
-    manifest.write_text(manifest.read_text().replace(
-        "        stable_only: true\n",
-        "        stable_only: true\n        release_notes_url: https://github.com/example/app/releases\n",
-    ))
+    manifest.write_text(
+        manifest.read_text().replace(
+            "        stable_only: true\n",
+            "        stable_only: true\n        release_notes_url: https://github.com/example/app/releases\n",
+        )
+    )
     (repo_path / "Dockerfile").write_text(
         "ARG UPSTREAM_VERSION=1.0.0\nARG UPSTREAM_TARBALL_SHA=" + "a" * 64 + "\n"
     )
@@ -1529,29 +1532,42 @@ def test_upstream_body_inlines_release_notes(tmp_path: Path, monkeypatch) -> Non
     monkeypatch.setattr(
         upstream, "resolve_github_tarball_sha", lambda *_a, **_kw: "b" * 64
     )
-    monkeypatch.setattr(
-        upstream, "release_notes_text", lambda *_a, **_kw: "### Fixed\n- bug A"
-    )
+    markdown = "### Fixed\n- bug A\n" + "x" * 8000 + "NOT IN PR"
+
+    def fake_urlopen(request, *, timeout):
+        assert (  # nosec B101
+            request.full_url
+            == "https://api.github.com/repos/example/app/releases/tags/1.1.0"
+        )
+        return io.BytesIO(
+            json.dumps(
+                {"tag_name": "1.1.0", "name": "Release", "body": markdown}
+            ).encode()
+        )
+
+    monkeypatch.setattr(safety.urllib.request, "urlopen", fake_urlopen)
 
     result = upstream.monitor_repo(load_manifest(manifest).repo("example-aio"))
-    body = upstream.upstream_body(
-        load_manifest(manifest).repo("example-aio"), result
-    )
+    body = upstream.upstream_body(load_manifest(manifest).repo("example-aio"), result)
 
     assert "## Upstream release notes" in body  # nosec B101
     assert "### Example 1.1.0" in body  # nosec B101
-    assert "bug A" in body  # nosec B101
+    assert markdown[:8000] in body  # nosec B101
+    assert "NOT IN PR" not in body  # nosec B101
     assert "- Release notes: https://github.com/example/app/releases" in body  # nosec B101
 
 
+@pytest.mark.parametrize("status", [404, 403, 429, 500])
 def test_upstream_body_falls_back_to_link_when_notes_fail(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, status: int
 ) -> None:
     repo_path, manifest = _tarball_fixture(tmp_path)
-    manifest.write_text(manifest.read_text().replace(
-        "        stable_only: true\n",
-        "        stable_only: true\n        release_notes_url: https://github.com/example/app/releases\n",
-    ))
+    manifest.write_text(
+        manifest.read_text().replace(
+            "        stable_only: true\n",
+            "        stable_only: true\n        release_notes_url: https://github.com/example/app/releases\n",
+        )
+    )
     (repo_path / "Dockerfile").write_text(
         "ARG UPSTREAM_VERSION=1.0.0\nARG UPSTREAM_TARBALL_SHA=" + "a" * 64 + "\n"
     )
@@ -1562,12 +1578,18 @@ def test_upstream_body_falls_back_to_link_when_notes_fail(
     monkeypatch.setattr(
         upstream, "resolve_github_tarball_sha", lambda *_a, **_kw: "b" * 64
     )
-    monkeypatch.setattr(upstream, "release_notes_text", lambda *_a, **_kw: "")
+
+    def fake_urlopen(request, *, timeout):
+        if isinstance(request, str):
+            return io.BytesIO(b"<!DOCTYPE html><html>Github webpage</html>")
+        raise urllib.error.HTTPError(request.full_url, status, "API failure", {}, None)
+
+    monkeypatch.setattr(safety.urllib.request, "urlopen", fake_urlopen)
 
     result = upstream.monitor_repo(load_manifest(manifest).repo("example-aio"))
-    body = upstream.upstream_body(
-        load_manifest(manifest).repo("example-aio"), result
-    )
+    body = upstream.upstream_body(load_manifest(manifest).repo("example-aio"), result)
 
     assert "## Upstream release notes" not in body  # nosec B101
+    assert "<!DOCTYPE html>" not in body  # nosec B101
+    assert "Github webpage" not in body  # nosec B101
     assert "- Release notes: https://github.com/example/app/releases" in body  # nosec B101

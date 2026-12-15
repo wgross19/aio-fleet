@@ -392,28 +392,43 @@ def release_notes_text(result: Any) -> str:
     url = str(getattr(result, "release_notes_url", "") or "").strip()
     version = str(getattr(result, "latest_version", "") or "").strip()
     github_repo = _github_repo_from_release_url(url)
-    if github_repo and version:
-        for tag in _tag_candidates(version):
-            api_url = f"https://api.github.com/repos/{github_repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
-            try:
-                data = _http_json(api_url)
-            except (OSError, urllib.error.URLError, ValueError):
-                continue
-            if isinstance(data, dict):
-                return "\n".join(
-                    str(data.get(key, "")) for key in ["tag_name", "name", "body"]
-                )
-    if not url:
+    if not github_repo or not version:
         return ""
-    try:
-        with urllib.request.urlopen(url, timeout=10) as response:  # nosec B310
-            return response.read(200_000).decode("utf-8", errors="replace")
-    except (OSError, urllib.error.URLError):
-        return ""
+    for tag in _tag_candidates(version):
+        api_url = f"https://api.github.com/repos/{github_repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+        try:
+            data = _http_json(api_url)
+        except urllib.error.HTTPError as exc:
+            # A permission failure or rate limit is not a reason to try another tag.
+            if exc.code in {403, 429}:
+                return ""
+            continue
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("tag_name") != tag:
+            continue
+        body = data.get("body")
+        if not isinstance(body, str) or not body.strip():
+            continue
+        # Reject HTML documents, not ordinary Markdown with inline HTML or code.
+        if re.match(
+            r"(?:<!doctype\s+html\b|<(?:html|head|body)(?:\s|>|/))",
+            body.lstrip("\ufeff \t\r\n"),
+            re.IGNORECASE,
+        ):
+            continue
+        return body
+    # A tag can exist without a GitHub release. Never scan or inline a generic
+    # releases webpage: callers already retain the link and warn on empty notes.
+    return ""
 
 
 def _github_repo_from_release_url(url: str) -> str:
-    match = re.search(r"github\.com/([^/]+/[^/]+)/releases", url)
+    match = re.match(
+        r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases(?:[/?#]|$)",
+        url,
+        re.IGNORECASE,
+    )
     return match.group(1) if match else ""
 
 
