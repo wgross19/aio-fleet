@@ -66,3 +66,15 @@ Manual dispatch and the default CLI retain strict comparison of latest
 against the newest formal release. Expect a hold until the release histories
 align. A new formal release invalidates the corresponding legacy record and
 requires updated evidence. Never treat an old inventory as a production lock.
+
+## Verify an open source proposal
+
+From a trusted Fleet checkout, supply a frozen journal from the trusted
+collector. For example, for the December 14 Eastern snapshot, run
+`python -m aio_fleet.source_evidence fastcrw-aio 81 journal.json`.
+Do not accept the journal or verification result from an app checkout.
+The read-only collector requires a single signed Fleet bot commit on current
+main, the exact two frozen pins, unchanged remaining Git tree and a passing
+Fleet App check bound to the same head. It re-reads the PR and base.
+This snapshot cannot authorize a merge. Repeat under a lock, reconfirm the
+upstream pin and release window, then verify the merge result independently.
