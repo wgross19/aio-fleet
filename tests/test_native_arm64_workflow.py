@@ -37,10 +37,10 @@ def _triggers(workflow: dict) -> dict:
     raise AssertionError("workflow has no trigger block")  # nosec B101
 
 
-def test_dispatch_is_manual_only_and_takes_one_sha() -> None:
+def test_manual_and_reviewed_caller_take_one_sha() -> None:
     triggers = _triggers(_workflow())
 
-    assert set(triggers) == {"workflow_dispatch"}  # nosec B101
+    assert set(triggers) == {"workflow_dispatch", "workflow_call"}  # nosec B101
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"app_sha"}  # nosec B101
     assert inputs["app_sha"]["required"] is True  # nosec B101
@@ -110,9 +110,7 @@ def test_staging_keeps_the_registry_and_tag_for_the_evidence_steps() -> None:
     assert '"${CANDIDATE_IMAGE}"' in verify["run"]  # nosec B101
     assert '"${PREVIOUS_ID}"' in verify["run"]  # nosec B101
     assert '"${CANDIDATE_ID}"' in verify["run"]  # nosec B101
-    assert (
-        cleanup["env"]["REPO_TAG"] == "${{ steps.stage.outputs.repo_tag }}"
-    )  # nosec B101
+    assert cleanup["env"]["REPO_TAG"] == "${{ steps.stage.outputs.repo_tag }}"  # nosec B101
     assert cleanup["env"]["REGISTRY_CONTAINER"] == (  # nosec B101
         "${{ steps.stage.outputs.registry_container }}"
     )
@@ -125,18 +123,14 @@ def test_manual_guard_and_sha_validation_precede_checkouts() -> None:
     guard = _step(_job(), "Enforce trusted ref for manual runs")
     validate = _step(_job(), "Validate dispatched app SHA")
 
-    assert names.index(guard["name"]) < names.index(
-        "Checkout trusted fleet"
-    )  # nosec B101
+    assert names.index(guard["name"]) < names.index("Checkout trusted fleet")  # nosec B101
     assert names.index(guard["name"]) < names.index(  # nosec B101
         "Checkout app tests and build context"
     )
     assert names.index(validate["name"]) < names.index(  # nosec B101
         "Checkout app tests and build context"
     )
-    assert (
-        "github.event.repository.default_branch" in guard["env"]["EXPECTED_REF"]
-    )  # nosec B101
+    assert "github.event.repository.default_branch" in guard["env"]["EXPECTED_REF"]  # nosec B101
     assert "GITHUB_REF" in guard["run"]  # nosec B101
     assert "0-9a-f]{40}" in validate["run"]  # nosec B101
 
@@ -164,9 +158,7 @@ def test_native_arch_is_asserted_not_assumed() -> None:
 
     assert 'test "$(uname -m)" = aarch64' in native["run"]  # nosec B101
     assert "{{.Server.Arch}}" in native["run"]  # nosec B101
-    assert (
-        'test "${RUNNER_ENVIRONMENT}" = "github-hosted"' in native["run"]
-    )  # nosec B101
+    assert 'test "${RUNNER_ENVIRONMENT}" = "github-hosted"' in native["run"]  # nosec B101
     assert "--platform linux/arm64" in pull["run"]  # nosec B101
     assert "--format '{{.Architecture}}'" in pull["run"]  # nosec B101
     assert "--platform linux/arm64" in build["run"]  # nosec B101
@@ -238,3 +230,29 @@ def test_evidence_gates_run_even_after_a_red_suite() -> None:
     ):
         assert flag in receipts["run"]  # nosec B101
     assert "name=^aio-rel-" in cleanup["run"]  # nosec B101
+
+
+def test_native_replay_requires_main_and_reviewed_app_revision():
+    import re
+
+    path = ROOT / ".github/workflows/native-gbrain.yml"
+    workflow = yaml.safe_load(path.read_text())
+    assert _triggers(workflow) == {
+        "push": {"branches": ["main"], "paths": [".github/workflows/native-gbrain.yml"]}
+    }
+    job = workflow["jobs"]["replay"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "secrets" not in job
+    assert job["uses"] == "./.github/workflows/gbrain-arm64-release-qualification.yml"
+    assert set(job["with"]) == {"app_sha"}
+    assert re.fullmatch(r"[a-f0-9]{40}", job["with"]["app_sha"])
+    assert _triggers(_workflow())["workflow_call"]["inputs"] == {
+        "app_sha": {"required": True, "type": "string"}
+    }
+    guard = _job()["if"]
+    assert "github.ref == 'refs/heads/main'" in guard
+    assert "github.repository == 'wgross19/aio-fleet'" in guard
+    assert (
+        "github.workflow_ref == 'wgross19/aio-fleet/.github/workflows/native-gbrain.yml@refs/heads/main'"
+        in guard
+    )

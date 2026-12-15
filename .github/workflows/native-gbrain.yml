@@ -1,0 +1,14 @@
+name: Native Gbrain upgrade rehearsal
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/native-gbrain.yml
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/gbrain-arm64-release-qualification.yml
+    with:
+      app_sha: '37319e9f87f172fed1b14826dd6de0de178db9e8'

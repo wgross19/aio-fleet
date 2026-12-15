@@ -2,12 +2,17 @@ name: GBrain ARM64 Release Qualification (test only)
 
 #checkov:skip=CKV_GHA_7:workflow_dispatch is the intentional manual entry point; app_sha is validated before checkout
 
-# Manual, read-only proof that the merged gbrain-aio release suite passes on a
+# Read-only proof that the merged gbrain-aio release suite passes on a
 # NATIVE arm64 hosted runner. Publishing is disabled by construction: read-only
 # token, no registry login, no public push/tag, no artifact upload. The only
 # push is to an ephemeral registry bound to 127.0.0.1 on the ephemeral runner.
 # The suite's containers use --network none; disposable aio-rel-* volumes only.
 on:
+  workflow_call:
+    inputs:
+      app_sha:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       app_sha:
@@ -24,6 +29,12 @@ concurrency:
 
 jobs:
   qualify:
+    if: >-
+      github.repository == 'wgross19/aio-fleet' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' &&
+        github.workflow_ref == 'wgross19/aio-fleet/.github/workflows/native-gbrain.yml@refs/heads/main'))
     name: native-arm64 tests/release
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
