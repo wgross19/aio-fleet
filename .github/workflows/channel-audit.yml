@@ -1,0 +1,35 @@
+name: Compare public release manifests
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/channel-audit.yml
+      - src/aio_fleet/channel_audit.py
+      - tests/test_channel_audit.py
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/awesome-unraid
+          ref: fdffc57f90ce86533fb659dd1e7a114a1c78b149
+          path: catalog
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: |
+          python -m pip install .
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+      - name: Compare both previous versions and latest against pinned public evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m aio_fleet.channel_audit
