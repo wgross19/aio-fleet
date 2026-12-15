@@ -1,0 +1,186 @@
+"""Isolated historical API continuity. Never qualifies a release by itself."""
+
+import json
+import os
+import platform
+import secrets
+import subprocess
+import time
+from contextlib import ExitStack
+from urllib.parse import quote
+
+IMAGES = {
+    "amd64": {
+        "aio.1": "7674c4fe8b7802a41c89123ceb2873b9634b8cea411f66b37d5a49be9f06c844",
+        "aio.2": "2f17f85fdca917621f184232e3574985254ac40eb738acb9ded7a9c8483fb199",
+    },
+    "arm64": {
+        "aio.1": "83c3e43cc79ef5f61e31260af4741255d9d884fcde7b5bb589f5de780a19c997",
+        "aio.2": "615af2b7aa219ae8128eb6996626f9b626af478fa3679b1b878757b980b8fa53",
+    },
+}
+
+
+def docker(*args, timeout=120):
+    result = subprocess.run(
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        raise RuntimeError("Docker operation failed: " + args[0])
+    return result.stdout.strip()
+
+
+def exercise(arch, version, candidate):
+    name = "history-" + secrets.token_hex(8)
+
+    def image(tag):
+        ref = "dub19/honcho-aio@sha256:" + IMAGES[arch][tag]
+        docker("pull", "-q", ref, timeout=600)
+        if docker("image", "inspect", "-f", "{{.Architecture}}", ref) != arch:
+            raise RuntimeError("Unexpected architecture")
+        return ref
+
+    def api(path, body=None):
+        args = (
+            []
+            if body is None
+            else ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+        )
+        return json.loads(
+            docker(
+                "exec",
+                name,
+                "curl",
+                "-fsS",
+                "--max-time",
+                "10",
+                *args,
+                "http://127.0.0.1:8000" + path,
+            )
+        )
+
+    ws = "/v3/workspaces/replay"
+    url = ws + "/sessions/history/messages"
+
+    def post(text):
+        response = api(url, {"messages": [{"peer_id": "user", "content": text}]})
+        rows = response if isinstance(response, list) else response["messages"]
+        if len(rows) != 1 or not rows[0]["id"]:
+            raise RuntimeError("Expected one stored message")
+        return rows[0]["id"]
+
+    def verify(key, text):
+        row = api(url + "/" + quote(key, safe=""))
+        if row["id"] != key or row["content"] != text:
+            raise RuntimeError("Incorrect persisted message")
+
+    with ExitStack() as resources:
+        docker("network", "create", name)
+        resources.callback(docker, "network", "rm", name)
+        flags = [
+            "--network",
+            name,
+            "--name",
+            name,
+            "--cpus",
+            "2",
+            "--memory",
+            "3g",
+            "--memory-swap",
+            "3g",
+            "-e",
+            "POSTGRES_PASSWORD=" + secrets.token_hex(24),
+            "-e",
+            "CHAT_MODEL=local/dummy-chat",
+            "-e",
+            "EMBEDDING_MODEL=local/dummy-embedding",
+            "-e",
+            "LOCAL_BASE_URL=http://127.0.0.1:9",
+            "-e",
+            "EMBEDDING_VECTOR_DIMENSIONS=768",
+        ]
+        for path in ("/data/postgres", "/data/redis", "/var/lib/honcho"):
+            volume = docker("volume", "create")
+            resources.callback(docker, "volume", "rm", volume)
+            flags.extend(["-v", volume + ":" + path])
+
+        def boot(ref, stack):
+            docker("run", "-d", *flags, ref)
+            stack.callback(docker, "rm", "-fv", name)
+            for _ in range(90):
+                if docker("inspect", "-f", "{{.State.Running}}", name) != "true":
+                    raise RuntimeError("Early exit")
+                try:
+                    if api("/health").get("status") == "ok":
+                        return
+                except (ValueError, RuntimeError):
+                    pass
+                time.sleep(2)
+            raise RuntimeError("Health timeout")
+
+        broken = arch == "arm64" and version == "aio.1"
+        # A previously non-booting image cannot seed an installation. Prove
+        # recovery after the failed start using a working sibling as the seed.
+        with ExitStack() as seed:
+            boot(image("aio.2" if broken else version), seed)
+            for path, value in (
+                ("/v3/workspaces", "replay"),
+                (ws + "/peers", "user"),
+                (ws + "/sessions", "history"),
+            ):
+                api(path, {"id": value})
+            old = post("before upgrade")
+            verify(old, "before upgrade")
+            docker("stop", name)
+        if broken:
+            with ExitStack() as failure:
+                docker("run", "-d", *flags, image(version))
+                failure.callback(docker, "rm", "-fv", name)
+                status = docker("wait", name, timeout=40)
+                logs = subprocess.run(
+                    ["docker", "logs", name], capture_output=True, timeout=15
+                )
+                if (
+                    status == "0"
+                    or b"exec format error" not in (logs.stdout + logs.stderr).lower()
+                ):
+                    raise RuntimeError("Expected historical binary failure")
+                print(
+                    "::warning::aio.1 arm64 failed as expected. Testing recovery from the aio.2 seed only."
+                )
+        with ExitStack() as upgraded:
+            boot(candidate, upgraded)
+            verify(old, "before upgrade")
+            fresh = post("after upgrade")
+            verify(fresh, "after upgrade")
+            docker("stop", name)
+        with ExitStack() as recreated:
+            boot(candidate, recreated)
+            verify(old, "before upgrade")
+            verify(fresh, "after upgrade")
+            print(
+                "Verified",
+                arch,
+                version,
+                "recovery" if broken else "upgrade",
+                "peak bytes",
+                docker("exec", name, "cat", "/sys/fs/cgroup/memory.peak"),
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("DOCKER_HOST"):
+        raise SystemExit("Hosted runner required")
+    cpu = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    local = docker("image", "inspect", "-f", "{{.Id}}", "honcho-replay:local")
+    if docker("image", "inspect", "-f", "{{.Architecture}}", local) != cpu:
+        raise SystemExit("Wrong native image")
+    print("Candidate", cpu, local, flush=True)
+    for previous in ("aio.2", "aio.1"):
+        print("Testing", previous, flush=True)
+        exercise(cpu, previous, local)

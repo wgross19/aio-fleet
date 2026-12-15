@@ -1,0 +1,28 @@
+name: Honcho message recovery
+on:
+  pull_request:
+    paths:
+      - .github/workflows/honcho-history.yml
+      - infra/runtime/honcho-history.py
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/honcho-aio
+          ref: d9cdc943979421567f317d0c284e985e2763e4d4
+          path: app
+          persist-credentials: false
+      - run: docker build -t honcho-replay:local app
+      - run: python3 infra/runtime/honcho-history.py
