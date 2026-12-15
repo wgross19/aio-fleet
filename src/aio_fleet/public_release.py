@@ -12,6 +12,7 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from aio_fleet.checks import check_external_id
 from aio_fleet.manifest import RepoConfig, load_manifest
 
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -95,6 +96,8 @@ def decide(repo: RepoConfig, state: dict) -> Decision:
             pr.get(k) is True for k in ("verified_bot", "allowed_diff", "current_base")
         ):
             return end(phase + " provenance or scope")
+        if phase == "release_pr" and pr.get("base") != state["source_pr"]["merged_sha"]:
+            return end("release PR does not build on the verified source merge")
         if pr.get("status") in ("queued", "in_progress"):
             return Decision("wait", phase + " checks pending")
         if (
@@ -107,6 +110,19 @@ def decide(repo: RepoConfig, state: dict) -> Decision:
             return Decision("merge_" + phase, "exact head only")
         if not SHA.fullmatch(str(pr["merged_sha"])):
             return end(phase + " merge identity")
+        merged = pr["merged_sha"]
+        if (
+            merged in (pr["sha"], pr.get("base"))
+            or not SHA.fullmatch(str(pr.get("merged_tree")))
+            or pr.get("merged_check_sha") != merged
+            or pr.get("merged_issuer") != 4643060
+            or pr.get("merged_status") != "success"
+            or type(pr.get("merged_check_id")) is not int
+            or pr["merged_check_id"] <= 0
+            or pr.get("merged_external_id")
+            != check_external_id(repo, sha=merged, event="push")
+        ):
+            return end(phase + " unverified merged commit")
     sha = state["release_pr"]["merged_sha"]
     if sha != state.get("main_sha") or state.get("merged_check_sha") != sha:
         return end("release commit stale or unvalidated")

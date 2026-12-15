@@ -9,6 +9,7 @@ import base64
 import json
 from pathlib import Path
 
+from aio_fleet.checks import CHECK_NAME, check_external_id
 from aio_fleet.manifest import load_manifest
 from aio_fleet.source_preview import PINS, SHA, verify
 from aio_fleet.upstream import http_json
@@ -22,6 +23,110 @@ def bot(user):
         user["id"] == BOT
         and user["login"] == "aio-fleet[bot]"
         and user["type"] == "Bot"
+    )
+
+
+def verified_check(repo, sha, event, read):
+    root = "https://api.github.com/repos/" + repo.github_repo
+    result = read(f"{root}/commits/{sha}/check-runs?filter=latest&per_page=100")
+    checks = [c for c in result["check_runs"] if c["name"] == CHECK_NAME]
+    if result["total_count"] != len(result["check_runs"]) or len(checks) != 1:
+        raise ValueError("Incomplete or ambiguous check evidence")
+    check = checks[0]
+    if (
+        check["app"]["id"] != ISSUER
+        or check["head_sha"] != sha
+        or check.get("external_id") != check_external_id(repo, sha=sha, event=event)
+        or type(check.get("id")) is not int
+        or check["id"] <= 0
+        or check["status"] != "completed"
+        or check["conclusion"] != "success"
+    ):
+        raise ValueError("Expected Fleet check has not passed on this head")
+    return check
+
+
+def verify_merge(repo, proposal, read=http_json):
+    """Recheck a trusted, previously validated PR immediately after its merge.
+
+    The caller holds the channel lock. Never load the proposal from an app.
+    Neither GitHub's merge flag nor a successful pre-merge check qualifies
+    the resulting commit on its own.
+    """
+    number = proposal["number"]
+    base, head = proposal["base"], proposal["sha"]
+    if (
+        repo.name not in PINS
+        or repo.github_repo != "wgross19/" + repo.name
+        or repo.raw.get("public") is not True
+        or repo.raw.get("catalog_published") is not True
+        or proposal["repo"] != repo.github_repo
+        or type(number) is not int
+        or number < 1
+        or not all(SHA.fullmatch(v) for v in (base, head))
+        or base == head
+        or proposal.get("merged_sha") is not None
+        or proposal.get("status") != "success"
+        or proposal.get("issuer") != ISSUER
+        or proposal.get("checked_sha") != head
+        or any(
+            proposal.get(k) is not True
+            for k in ("verified_bot", "allowed_diff", "current_base")
+        )
+    ):
+        raise ValueError("Unverified pre-merge observation")
+    root = "https://api.github.com/repos/" + repo.github_repo
+    pr = read(f"{root}/pulls/{number}")
+    merged = pr.get("merge_commit_sha")
+    if (
+        pr["state"] != "closed"
+        or pr["merged"] is not True
+        or not bot(pr["user"])
+        or pr["number"] != number
+        or pr["base"]["ref"] != "main"
+        or pr["base"]["sha"] != base
+        or pr["head"]["sha"] != head
+        or any(
+            pr[key]["repo"]["full_name"] != repo.github_repo for key in ("base", "head")
+        )
+        or not isinstance(merged, str)
+        or not SHA.fullmatch(merged)
+        or merged in (base, head)
+    ):
+        raise ValueError("Merged PR identity mismatch")
+
+    def check_main():
+        if read(root + "/git/ref/heads/main")["object"]["sha"] != merged:
+            raise ValueError("Main moved after merge")
+
+    check_main()
+    original = read(f"{root}/commits/{head}")
+    result = read(f"{root}/commits/{merged}")
+    tree = original["commit"]["tree"]["sha"]
+    signature = result["commit"]["verification"]
+    if (
+        original["sha"] != head
+        or result["sha"] != merged
+        or not SHA.fullmatch(tree)
+        or result["commit"]["tree"]["sha"] != tree
+        or [p["sha"] for p in result["parents"]] not in ([base], [base, head])
+        or signature["verified"] is not True
+        or signature["reason"] != "valid"
+    ):
+        raise ValueError("Merge signature, tree or parents changed")
+    if verified_check(repo, head, "pull_request", read)["id"] != proposal["check_id"]:
+        raise ValueError("PR check changed after validation")
+    check = verified_check(repo, merged, "push", read)
+    check_main()
+    return dict(
+        proposal,
+        merged_sha=merged,
+        merged_tree=tree,
+        merged_check_sha=check["head_sha"],
+        merged_check_id=check["id"],
+        merged_issuer=check["app"]["id"],
+        merged_status=check["conclusion"],
+        merged_external_id=check["external_id"],
     )
 
 
@@ -95,18 +200,7 @@ def collect(repo, entry, number, read=http_json):
     if before != after:
         raise ValueError("Unrelated source changes")
     digest = verify(repo, entry, base, base, original, {"Dockerfile": changed})
-    result = read(f"{root}/commits/{head}/check-runs?filter=latest&per_page=100")
-    checks = [c for c in result["check_runs"] if c["name"] == "aio-fleet / required"]
-    if result["total_count"] != len(result["check_runs"]) or len(checks) != 1:
-        raise ValueError("Incomplete or ambiguous check evidence")
-    check = checks[0]
-    if (
-        check["app"]["id"] != ISSUER
-        or check["head_sha"] != head
-        or check["status"] != "completed"
-        or check["conclusion"] != "success"
-    ):
-        raise ValueError("Expected Fleet check has not passed on this head")
+    check = verified_check(repo, head, "pull_request", read)
     if identity() != (base, head):
         raise ValueError("PR moved during verification")
     return {
