@@ -47,8 +47,10 @@ def changes(entries, current, selected, today):
         usable = (
             isinstance(body, str)
             and body.strip()
-            and not re.search(
-                r"<!doctype\s+html\b|<(?:html|head|body)(?:\s|>|/)", body, re.I
+            and not re.match(
+                r"<!doctype\s+html\b|<(?:html|head|body)(?:\s|>|/)",
+                body.lstrip("\ufeff \t\r\n"),
+                re.I,
             )
         )
         # Never interpolate arbitrary upstream Markdown, links or mentions into
