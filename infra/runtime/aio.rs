@@ -78,6 +78,13 @@ fn inspect(live: bool) -> Vec<Check> {
         }
         _ => unreachable!(),
     };
+    if matches!(APP, "honcho-aio" | "gbrain-aio") {
+        let enabled = env::var("AIO_BACKUP_ENABLED").is_ok_and(|v| v == "true");
+        checks.push(Check::new("backup-storage", mounted("/backups"), enabled,
+            "Edit the Unraid container. Add a dedicated read-write Path to /backups. Leave scheduling off until a restore succeeds."));
+        checks.push(Check::new("scheduled-backups", enabled, false,
+            "Optional, off by default. In Edit add AIO_BACKUP_ENABLED=true after verifying storage. Retention defaults to 7 daily and 4 weekly."));
+    }
     if live {
         for &(name, port) in ports {
             checks.push(Check::new(name, listening(port), true,
@@ -105,6 +112,13 @@ fn run() -> io::Result<ExitCode> {
         ["version"] | ["--version"] => {
             println!("aio {VERSION} ({APP})");
             return Ok(ExitCode::SUCCESS);
+        }
+        ["backup", "list" | "create" | "schedule"] |
+        ["backup", "verify" | "restore", _] if matches!(APP, "gbrain-aio" | "honcho-aio") => {
+            let status = std::process::Command::new("/usr/bin/python3")
+                .args(["-I", "/usr/local/lib/aio-backup.py", APP])
+                .args(&words[1..]).status()?;
+            return Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         ["doctor"] | ["status"] => (true, false),
         ["doctor", "--json"] | ["status", "--json"] => (true, true),

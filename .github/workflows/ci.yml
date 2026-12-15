@@ -100,3 +100,19 @@ jobs:
         run: |
           set -euo pipefail
           python -m aio_fleet infra doctor --skip-tofu
+
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Rehearse isolated PostgreSQL and Redis recovery
+        run: |
+          set -euo pipefail
+          docker build -t recovery:test -f infra/runtime/Recovery.Dockerfile infra/runtime
+          for app in honcho-aio gbrain-aio; do
+            docker run --rm --network none --tmpfs /backups --tmpfs /restore \
+              --tmpfs /source/brain -e APP="$app" recovery:test
+          done
