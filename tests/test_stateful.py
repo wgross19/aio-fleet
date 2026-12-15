@@ -68,3 +68,58 @@ def test_read_only_native():
     assert all(
         s["with"]["persist-credentials"] is False for s in job["steps"] if "uses" in s
     )
+
+
+def test_provider(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "infra/runtime"))
+    import fixture_provider as provider
+
+    embed = "/v1/embeddings"
+    body = {"model": "fixture-embedding", "input": ["one", "two"]}
+    data = provider.reply(embed, body)["data"]
+    assert [entry["index"] for entry in data] == [0, 1]
+    assert all(len(entry["embedding"]) == 768 for entry in data)
+    assert data[0]["embedding"] != data[1]["embedding"]
+    assert data == provider.reply(embed, body)["data"]
+    chat = "/v1/chat/completions"
+    text = '<message idx="1">indigo813</message><message idx="2">saffron419</message>'
+    query = {"model": "fixture-chat", "messages": [{"content": text}]}
+    msg = provider.reply(chat, query)["choices"][0]["message"]
+    assert json.loads(msg["content"])["explicit"] == [
+        {
+            "source_indices": [2],
+            "content": "The pilot prefers saffron419 for the cabin.",
+        }
+    ]
+    for path, req in [
+        ("/invalid", query),
+        (chat, body),
+        (embed, query),
+        (embed, {**body, "input": []}),
+        (chat, {**query, "messages": [{"content": "unrecognized"}]}),
+    ]:
+        with pytest.raises(ValueError):
+            provider.reply(path, req)
+
+
+def test_timeout_does_not_print_argv(monkeypatch):
+    def failed(args, **kwargs):
+        raise trial.subprocess.TimeoutExpired(args, 1)
+
+    monkeypatch.setattr(trial.subprocess, "run", failed)
+    with pytest.raises(RuntimeError, match="^Docker exec timed out$"):
+        trial.docker("exec", "hidden-argument")
+
+
+@pytest.mark.parametrize("flags", ["f|t|f", "t|f|f", "t|t|t"])
+def test_honcho_requires_both_vectors_and_clean_queue(monkeypatch, flags):
+    from types import SimpleNamespace
+
+    case = trial.Memory.__new__(trial.Memory)
+    case.server = SimpleNamespace(rejected=0)
+    case.keys = [("id", "content")]
+    case.authenticated = lambda *args: {"id": "id", "content": "content"}
+    case.stored = lambda *args: flags
+    monkeypatch.setattr(trial, "request", lambda *args, **kwargs: (401, ""))
+    with pytest.raises(RuntimeError, match="Restored vector"):
+        case.check("restored")

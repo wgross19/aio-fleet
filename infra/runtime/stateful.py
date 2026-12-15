@@ -444,6 +444,11 @@ class Memory:
             ("/flight/sessions", "record"),
         ):
             self.authenticated(name, self.api + path, {"id": item})
+        require(
+            docker("exec", name, "redis-cli", "SET", "flight:proof", "retained")
+            == "OK",
+            "Redis seed failed",
+        )
         self.write(name, 0)
         self.check(name)
 
@@ -509,10 +514,13 @@ class Memory:
         raise RuntimeError("Background work not verified")
 
     def check(self, name, edited=False):
-        require(
-            request(name, self.api + "/flight")[0] in (401, 403),
-            "Expected a protected workspace",
-        )
+        for token in (None, "invalid-fixture-token"):
+            status = request(name, self.messages + "/" + self.keys[0][0], token=token)[
+                0
+            ]
+            require(
+                status in (401, 403), f"Expected a protected message, got HTTP {status}"
+            )
         require(self.server.rejected == 0, "Unexpected model requests")
         for i, (key, text) in enumerate(self.keys):
             if i and not edited:
@@ -527,11 +535,86 @@ class Memory:
                 msg["content"] == text and msg["id"] == key, "Message was not preserved"
             )
             require(self.stored(name, i) == "t|t|f", "Restored vector or worker error")
-        print("Verified original token, session and derived documents", flush=True)
+        require(
+            docker("exec", name, "redis-cli", "GET", "flight:proof") == "retained",
+            "Redis restore failed",
+        )
+        print(
+            "Verified original token, session, Redis and derived documents", flush=True
+        )
 
     def edit(self, name):
         self.write(name, 1)
         self.check(name, True)
+
+
+def measure(name, app, phase):
+    data = docker("exec", name, "du", "-sk", *MOUNTS[app])
+    cpu = docker("exec", name, "cat", "/sys/fs/cgroup/cpu.stat")
+    record = {
+        "data_bytes": 1024 * sum(int(line.split()[0]) for line in data.splitlines()),
+        "peak_memory_bytes": int(
+            docker("exec", name, "cat", "/sys/fs/cgroup/memory.peak")
+        ),
+        "cpu_usec": int(re.search(r"usage_usec (\d+)", cpu)[1]),
+    }
+    require(min(record.values()) > 0, "Missing workload measurements")
+    print("Workload", phase, json.dumps(record), flush=True)
+
+
+def interrupted_transaction(name, app):
+    """Interrupt synthetic, transactional DDL on just the restored instance."""
+    require(
+        re.fullmatch(r"restore-[0-9a-f]{24}", name), "Expected owned trial container"
+    )
+    db = "gbrain" if app == GBRAIN else "honcho"
+    client = (
+        "gosu",
+        "postgres",
+        "psql",
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-d",
+        db,
+        "-c",
+    )
+
+    def query(sql):
+        return docker("exec", name, *client, sql)
+
+    absent = "SELECT to_regclass('public.fleet_interruption_probe') IS NULL"
+    require(query(absent) == "t", "Probe relation already exists")
+    docker(
+        "exec",
+        "-d",
+        "-e",
+        "PGAPPNAME=fleet-transaction",
+        name,
+        *client,
+        "BEGIN; CREATE TABLE public.fleet_interruption_probe(id int); "
+        "INSERT INTO public.fleet_interruption_probe VALUES(1); SELECT pg_sleep(90); ROLLBACK",
+    )
+    for _ in range(20):
+        if (
+            query(
+                "SELECT count(*) FROM pg_stat_activity WHERE application_name='fleet-transaction' AND state='active' AND wait_event='PgSleep' AND xact_start IS NOT NULL"
+            )
+            == "1"
+        ):
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("No active DDL transaction observed")
+    docker("kill", "--signal=KILL", name)
+    require(
+        docker("inspect", "-f", "{{.State.ExitCode}}", name) == "137",
+        "Expected abrupt exit",
+    )
+    docker("start", name)
+    wait_ready(name, app)
+    require(query(absent) == "t", "Interrupted DDL survived crash")
+    print("Verified rollback of interrupted synthetic DDL", flush=True)
 
 
 def exercise(case, image, stack):
@@ -595,29 +678,36 @@ def exercise(case, image, stack):
     source = boot({**original, **staging})
     case.seed(source)
     print("Creating and verifying populated backup", flush=True)
-    point = docker("exec", source, "aio", "backup", "create", timeout=600)
+    for attempt in range(3):
+        try:
+            point = docker("exec", source, "aio", "backup", "create", timeout=600)
+            break
+        except RuntimeError as exc:
+            if "files changed" not in str(exc) or attempt == 2:
+                raise
+            print(
+                "Backup detected live changes, waiting before fresh snapshot",
+                flush=True,
+            )
+            time.sleep(15)
     require(re.fullmatch("[0-9]{8}T[0-9]{6}Z-manual", point), "Bad point")
     for op in ("verify", "restore"):
         docker("exec", source, "aio", "backup", op, point, timeout=600)
+    measure(source, app, "original")
     copy_restore(image, app, point, staging["/restore"], target)
     print("Starting restored application on independent volumes", flush=True)
     restored = boot(target)
     case.check(restored)
+    measure(restored, app, "recovered")
     docker("restart", restored)
     wait_ready(restored, app)
     case.check(restored)
     case.edit(restored)
-    docker("restart", restored)
-    wait_ready(restored, app)
+    measure(restored, app, "edited")
+    interrupted_transaction(restored, app)
     case.check(restored, True)
     case.check(source)
-    for role, name in (("original", source), ("restored", restored)):
-        print(
-            role,
-            "peak memory bytes",
-            docker("exec", name, "cat", "/sys/fs/cgroup/memory.peak"),
-            flush=True,
-        )
+    measure(restored, app, "restarted")
     print(
         "Verified independent populated restore, restart and new write", app, flush=True
     )
