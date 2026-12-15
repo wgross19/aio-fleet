@@ -1,0 +1,63 @@
+name: Runtime policy preflight
+on:
+  pull_request:
+    paths:
+      - .github/workflows/runtime-preflight.yml
+      - tests/fixtures/runtime-preflight.json
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.read.outputs.cases }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          python - <<'PY'
+          import json,os,re
+          from pathlib import Path
+          cases=json.loads(Path("tests/fixtures/runtime-preflight.json").read_text())
+          if sorted(c["app"] for c in cases)!=["fastcrw-aio","gbrain-aio","honcho-aio"]:
+              raise ValueError("Unexpected fixture")
+          if not all(re.fullmatch("[0-9a-f]{40}", c["sha"]) for c in cases):
+              raise ValueError("Pin each case to a commit")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("cases="+json.dumps(cases),file=out)
+          PY
+  static:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.fixtures.outputs.cases) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e .
+      - uses: trunk-io/trunk-action/setup@75699af9e26881e564e9d832ef7dc3af25ec031b
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/${{ matrix.app }}
+          ref: ${{ matrix.sha }}
+          path: app-repo
+          persist-credentials: false
+      - name: Check the pinned runtime fixture without building or publishing
+        env:
+          APP: ${{ matrix.app }}
+          REV: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C app-repo rev-parse HEAD)" = "$REV"
+          python -m aio_fleet validate-repo --repo "$APP" --repo-path app-repo
+          python -m aio_fleet trunk run --no-fix --repo "$APP" --repo-path app-repo

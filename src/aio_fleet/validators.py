@@ -381,12 +381,50 @@ def repo_policy_failures(repo: RepoConfig, manifest: FleetManifest) -> list[str]
         *catalog_asset_failures(repo),
         *template_metadata_failures(repo, manifest),
         *runtime_contract_failures(repo),
+        *bootstrap_failures(repo.path),
         *publish_platform_failures(repo),
         *release_hardening_failures(repo),
         *repo_local_workflow_failures(repo),
         *pinned_action_failures(repo.path),
         *tracked_artifact_failures(repo.path),
     ]
+
+
+def bootstrap_failures(path: Path) -> list[str]:
+    """Reject initialization protocols known to strand state after a failed install."""
+    init = path / "rootfs/etc/cont-init.d"
+    dockerfile = path / "Dockerfile"
+    bootstrap = init / "01-bootstrap.sh"
+    if not bootstrap.is_file() or not dockerfile.is_file():
+        return []
+    failures = []
+    if re.search(r"\bS6_KEEP_ENV=['\"]?1\b", dockerfile.read_text()):
+        for script in sorted(init.glob("*.sh")):
+            if "/run/s6/container_environment/" in script.read_text():
+                failures.append(
+                    f"{script.name} assumes a container environment directory with S6_KEEP_ENV=1"
+                )
+    code = bootstrap.read_text()
+    if "aio_secret " in code:
+        # Earlier versions without generated credentials are still supported.
+        marker = re.search(r"^: >(/run/[a-z0-9-]+-bootstrap-ready)\s*\Z", code, re.M)
+        if not marker or f"rm -f -- {marker[1]}" not in code.split("aio_secret ", 1)[0]:
+            failures.append(
+                "Credential bootstrap must invalidate its startup marker and signal success only at the end"
+            )
+        else:
+            for script in sorted(init.glob("0[23]-*.sh")):
+                prefix = (
+                    script.read_text().split("install -d", 1)[0].split("initdb", 1)[0]
+                )
+                if (
+                    f"if [[ ! -f {marker[1]} ]]; then" not in prefix
+                    or "exit 64" not in prefix
+                ):
+                    failures.append(
+                        f"{script.name} must stop before initializing storage after a failed bootstrap"
+                    )
+    return failures
 
 
 def release_hardening_failures(repo: RepoConfig) -> list[str]:
