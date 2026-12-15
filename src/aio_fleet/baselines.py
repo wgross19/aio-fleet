@@ -35,6 +35,8 @@ def docker(*args, timeout=180):
     )
     if result.returncode:
         raise RuntimeError("Docker " + args[0] + " failed")
+    if args[0] == "logs":
+        return result.stdout + result.stderr
     return result.stdout.strip()
 
 
@@ -74,9 +76,10 @@ def flags(app):
         )
     if app == "honcho-aio":
         env.update(
-            CHAT_MODEL="openai/gpt-4o",
-            EMBEDDING_MODEL="openai/text-embedding-3-small",
-            EMBEDDING_VECTOR_DIMENSIONS="1536",
+            CHAT_MODEL="local/dummy-chat",
+            EMBEDDING_MODEL="local/dummy-embedding",
+            LOCAL_BASE_URL="http://127.0.0.1:9",
+            EMBEDDING_VECTOR_DIMENSIONS="768",
         )
     options = []
     for k, v in env.items():
@@ -88,7 +91,7 @@ def flags(app):
 
 def sample(name, app):
     started = time.monotonic()
-    while time.monotonic() - started < 240:
+    while time.monotonic() - started < (420 if app == "honcho-aio" else 240):
         if docker("inspect", "-f", "{{.State.Running}}", name) != "true":
             raise RuntimeError("early exit")
         try:
@@ -187,6 +190,36 @@ def measure(repo, version, arch):
         docker("restart", name)
         record["restart"] = sample(name, app)
     except error_types as exc:
+        if stage != "pull":
+            try:
+                logs = docker("logs", "--tail", "250", name, timeout=15).lower()
+                record["signals"] = [
+                    label
+                    for label in (
+                        "exec format error",
+                        "permission denied",
+                        "out of memory",
+                        "connection refused",
+                        "database system is ready",
+                        "requires",
+                        "missing",
+                        "authentication failed",
+                        "traceback",
+                        "invalid",
+                        "failed",
+                        "caddy",
+                        "embed",
+                        "postgres",
+                        "redis",
+                        "migration",
+                    )
+                    if label in logs
+                ]
+                record["oom"] = (
+                    docker("inspect", "-f", "{{.State.OOMKilled}}", name) == "true"
+                )
+            except (RuntimeError, subprocess.TimeoutExpired):
+                record["signals"] = ["unavailable"]
         record["issue"] = (
             stage
             + " / "
@@ -194,7 +227,10 @@ def measure(repo, version, arch):
         )
     finally:
         if stage != "pull":
-            docker("rm", "-fv", name)
+            try:
+                docker("rm", "-fv", name)
+            except RuntimeError:
+                record["issue"] = "container launch or cleanup failed"
     return record
 
 
