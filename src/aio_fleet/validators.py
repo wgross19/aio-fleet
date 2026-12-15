@@ -15,6 +15,7 @@ from defusedxml.common import DefusedXmlException
 
 from aio_fleet.catalog import validate_catalog_asset_path
 from aio_fleet.manifest import FleetManifest, RepoConfig
+from aio_fleet.saved_template import saved_template_failures
 
 ACTION_REF = re.compile(r"^\s*(?:-\s*)?uses:\s*([^@\s]+)@([^\s#]+)", re.MULTILINE)
 SHA_REF = re.compile(r"^[0-9a-f]{40}$")
@@ -232,6 +233,9 @@ def template_metadata_failures(repo: RepoConfig, manifest: FleetManifest) -> lis
     )
 
     for source, target in xml_assets:
+        if not (repo.path / source).exists():
+            failures.append(f"{repo.name}: declared template XML missing: {source}")
+            continue
         root = _parse_xml(repo, source, failures)
         if root is None:
             continue
@@ -252,6 +256,7 @@ def template_metadata_failures(repo: RepoConfig, manifest: FleetManifest) -> lis
                 failures.append(f"{repo.name}: {source} missing non-empty <{field}>")
 
         failures.extend(_repository_registry_failures(repo, source, root))
+        failures.extend(saved_template_failures(repo, source, root))
 
         if repo.publish_profile == "template":
             continue
@@ -722,6 +727,7 @@ def catalog_repo_failures(manifest: FleetManifest, catalog_path: Path) -> list[s
                 _repository_registry_failures(repo, f"catalog {target}", root)
             )
 
+            failures.extend(saved_template_failures(repo, f"catalog {target}", root))
             expected_template_url = f"{CATALOG_RAW_PREFIX}{catalog_repo}/main/{target}"
             template_url = (root.findtext("TemplateURL") or "").strip()
             if template_url != expected_template_url:

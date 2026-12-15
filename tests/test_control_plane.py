@@ -328,6 +328,8 @@ def test_run_steps_reports_timeout(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_run_steps_decodes_timeout_output(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
     def fake_run(*args: object, **kwargs: object):
         raise subprocess.TimeoutExpired(
             cmd=["slow"],
@@ -474,3 +476,29 @@ def _repo_with_path(repo: RepoConfig, path: Path) -> RepoConfig:
     raw = dict(repo.raw)
     raw["path"] = str(path)
     return RepoConfig(name=repo.name, raw=raw, defaults=repo.defaults, owner=repo.owner)
+
+
+def test_ci_timings_cover_streaming_and_timeout(monkeypatch, tmp_path, capsys):
+    from aio_fleet import control_plane
+
+    clock = iter([1.0, 1.25, 2.0, 5.0])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(
+        control_plane, "time", type("Clock", (), {"monotonic": clock.__next__})
+    )
+
+    def run(command, **kwargs):
+        if kwargs["capture_output"]:
+            raise subprocess.TimeoutExpired(cmd=command, timeout=3)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    steps = [
+        Step("build", ["build", "private-argument"], tmp_path, stream_output=True),
+        Step("integration", ["test"], tmp_path, timeout_seconds=3),
+    ]
+    assert run_steps(steps) == ["integration: timed out after 3s"]
+    assert capsys.readouterr().err.splitlines() == [
+        "fleet-step 'build' elapsed=0.250s",
+        "fleet-step 'integration' elapsed=3.000s",
+    ]
