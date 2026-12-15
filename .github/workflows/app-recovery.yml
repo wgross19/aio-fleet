@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: wgross19/gbrain-aio
-          ref: cddd2f2620b873581900c84d0fb787e5f3ec7f13
+          ref: 37319e9f87f172fed1b14826dd6de0de178db9e8
           path: app
           persist-credentials: false
       - run: docker build -t recovery:base app
