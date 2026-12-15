@@ -91,6 +91,12 @@ concurrency:
 
 jobs:
   control-plane:
+    permissions:
+      actions: read
+      contents: write
+      checks: write
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     outputs:
       poll_targets: ${{ steps.poll.outputs.targets || steps.upstream-poll-targets.outputs.targets || steps.release-poll-targets.outputs.targets }}
@@ -236,6 +242,7 @@ jobs:
         id: poll
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wgross19/aio-fleet') || github.event.schedule == '17 * * * *' || inputs.mode == 'poll' }}
         env:
+          RUNS_READ_TOKEN: ${{ github.token }}
           CREATE_CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.create_checks || false }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
           RUN_CHECKS: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wgross19/aio-fleet') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
@@ -258,6 +265,7 @@ jobs:
             args+=(--dry-run)
           fi
           python -m aio_fleet "${args[@]}" | tee poll-targets.json
+          GH_TOKEN="$RUNS_READ_TOKEN" python -m aio_fleet.publish_waits
           poll_args=(workflow poll-outputs --input poll-targets.json --github-output "${GITHUB_OUTPUT}")
           if [[ "${RUN_CHECKS}" == "true" ]]; then
             poll_args+=(--run-checks)
