@@ -30,4 +30,4 @@ uv run aio-fleet status --catalog-path ../awesome-unraid
 6. Publish only after the required checks pass.
 7. Synchronize the validated XML and assets into `awesome-unraid`.
 
-The initial repository contains framework code only. It does not contain copied application manifests, app release history, or upstream app entries.
+Read the [public CA release readiness guide](docs/distribution.md) for the evidence behind each test, outstanding upgrade risks and production rollout order.

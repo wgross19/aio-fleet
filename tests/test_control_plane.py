@@ -108,7 +108,8 @@ def test_central_check_steps_for_push_include_integration_trunk_and_publish() ->
     assert "registry-publish-preflight" in names  # nosec B101
     assert "build-pytest-image" in names  # nosec B101
     assert "integration-tests" in names  # nosec B101
-    assert names[-2:] == ["trunk", "registry-publish"]  # nosec B101
+    assert names[-1] == "registry-publish"  # nosec B101
+    assert names.index("trunk") < names.index("build-pytest-image")  # nosec B101
     preflight = steps[names.index("registry-publish-preflight")]
     assert preflight.cwd == ROOT  # nosec B101
     assert preflight.inherit_secrets is True  # nosec B101
@@ -502,3 +503,23 @@ def test_ci_timings_cover_streaming_and_timeout(monkeypatch, tmp_path, capsys):
         "fleet-step 'build' elapsed=0.250s",
         "fleet-step 'integration' elapsed=3.000s",
     ]
+
+
+def test_trunk_failure_prevents_app_execution(monkeypatch) -> None:
+    repo = load_manifest(FIXTURE).repo("sure-aio")
+    repo.raw["unit_pytest_args"] = "tests/unit"
+    steps = central_check_steps(repo, event="pull_request")
+    names = [s.name for s in steps]
+    assert names.index("trunk") < names.index("unit-tests")  # nosec B101
+    assert names.index("trunk") < names.index("integration-tests")  # nosec B101
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "static failure")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    trunk = names.index("trunk")
+    failures = run_steps(steps[trunk:], dry_run=False)
+    assert calls == [steps[trunk].command]  # nosec B101
+    assert failures == ["trunk: exit 1: static failure"]  # nosec B101

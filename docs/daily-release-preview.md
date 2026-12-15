@@ -39,3 +39,17 @@ At minute 37 of each hour the default-branch schedule reconciles the previous Ea
 Each entry identifies the input window, previous public versions, chosen tag, skipped versions, exact upstream commit and, for FastCRW, the release archive checksum. A missed day extends the next window for the affected app. A second observation of a closed window returns the frozen plan. Failure to resolve an app leaves its previous window unchanged. Git history preserves prior observations. The first run begins with yesterday.
 
 These are rehearsal records. They grant no permission to create an app PR, consume registry secrets or publish. A completed observation is not proof of shipment. Production cutover requires a separate release ledger, a verified starting watermark for each app and retirement of duplicate publisher routes.
+
+## Paired source proposal
+
+The [preview workflow](../.github/workflows/stable-preview.yml) produces
+`daily.json` and `proposals.json` in its artifact. Each proposed diff updates
+only the selected app's Dockerfile version and commit or archive hash. The
+generator reads the exact main revision twice and refuses ambiguous ARGs,
+retags and downgrades. A tag already paired with the requested source produces
+no diff. Changes to dependencies such as Bun require independent checks.
+
+Treat previews as reports. An authorized writer must recompute the change
+against the current base, compare the entire resulting tree, check the actual
+signed commit and verify the issuer of the required result on that head.
+A prior preview becomes stale as soon as app main changes.
