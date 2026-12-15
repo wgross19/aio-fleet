@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - src/aio_fleet/nightly.py
+      - src/aio_fleet/upstream.py
       - src/aio_fleet/source_preview.py
       - src/aio_fleet/customer_notes.py
       - src/aio_fleet/journal.py
