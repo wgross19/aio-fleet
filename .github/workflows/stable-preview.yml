@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - src/aio_fleet/nightly.py
+      - src/aio_fleet/customer_notes.py
       - src/aio_fleet/journal.py
       - .github/workflows/stable-preview.yml
 permissions:

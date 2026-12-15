@@ -46,3 +46,21 @@ def test_missed_version_impact_survives_daily_window():
 def test_reject_incomplete_history(missing):
     with pytest.raises(ValueError, match="Missing"):
         markdown(plan(missing))
+
+
+def test_history_rewrite_with_inline_head_is_markdown():
+    result = markdown(
+        plan(
+            "### Fixed\n- A clean sync now clears an open `<head>` history rewrite failure."
+        )
+    )
+    assert "v1.1.0" in result
+    assert "<head>" not in result
+
+
+@pytest.mark.parametrize(
+    "page", ["\ufeff  <!DOCTYPE html>", " \n<HEAD>", "<html lang='en'>"]
+)
+def test_real_html_pages_with_leading_whitespace_are_rejected(page):
+    with pytest.raises(ValueError, match="Missing"):
+        markdown(plan(page))
