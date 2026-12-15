@@ -1,0 +1,28 @@
+name: Populated GBrain upgrades
+on:
+  pull_request:
+    paths:
+      - .github/workflows/gbrain-history.yml
+      - infra/runtime/gbrain-history.sh
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/gbrain-aio
+          ref: 37319e9f87f172fed1b14826dd6de0de178db9e8
+          path: app
+          persist-credentials: false
+      - run: docker build -t gbrain-replay:local app
+      - run: bash infra/runtime/gbrain-history.sh
