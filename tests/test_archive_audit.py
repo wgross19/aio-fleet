@@ -17,7 +17,7 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def make_pair(tmp_path, fault):
+def make_pair(tmp_path, fault, name="fastcrw-aio", arch="amd64"):
     files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
 
     def save(doc, **kw):
@@ -26,9 +26,8 @@ def make_pair(tmp_path, fault):
         files["blobs/sha256/" + key[7:]] = data
         return {"digest": key, "size": len(data), **kw}
 
-    name = "fastcrw-aio"
-    source = audit.FIXTURES[name][0]
-    image = {"architecture": "amd64", "os": "linux"}
+    source = "b" * 40 if fault == "source" else audit.FIXTURES[name][0]
+    image = {"architecture": arch, "os": "linux"}
     config = save(image)
     layer = save("data")
     if fault == "tampered":
@@ -119,7 +118,7 @@ def make_pair(tmp_path, fault):
         "index": index["digest"],
         "app": name,
         "config": config["digest"],
-        "platform": "linux/amd64",
+        "platform": "linux/" + arch,
         "subject": subject["digest"],
         "packages": 1,
         "sbom": evidence[0]["digest"],
@@ -150,7 +149,7 @@ def make_pair(tmp_path, fault):
         if fault != "report_zip"
         else sha(b"other"),
         "app": name,
-        "arch": "amd64",
+        "arch": arch,
         "run": "42",
         "attempt": "1",
         "revision": "f" * 40,

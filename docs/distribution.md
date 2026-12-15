@@ -240,3 +240,21 @@ extracts a named file from the archive. Independently compare its output
 with the build digest, runtime config and successful recovery job.
 The comparison cannot verify a compromised producer, replace signed
 evidence storage or authorize a deployment.
+
+## Rehearsing transfer of the qualified applications
+
+After every native qualification job succeeds, a fresh runner for each app
+downloads its archives and observations from the same run and attempt. It
+checks the expected platform set, object hashes, source, statements, runtime
+configuration and receipt. It assembles one OCI index with the original
+image and attestation descriptors. Assembly creates a new index digest.
+The platform manifests, layers and statements retain their original digests.
+
+The runner copies the index to one loopback registry and stops before the
+second. A fresh pass reads both tags, refuses conflicts, writes only the
+missing destination, then pulls by digest from both and hashes the returned
+objects. A 30-day transfer report links the combined index to the native
+receipts. No app image is built or run in this job. The workflow has no
+registry login, package write access, production destination or release
+authority. The pinned fixtures and their reports still require independent
+review. Live promotion requires trusted receipts and a single writer.
