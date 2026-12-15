@@ -198,12 +198,19 @@ def central_check_steps(
         and event in {"pull_request", "push", "release", "workflow_dispatch"}
         and integration_args
     ):
-        if registry_publish_enabled:
-            for build_step in _pytest_image_build_steps(
-                repo, selected_publish_components
-            ):
-                steps.append(build_step)
-            prebuilt_integration_image = True
+        # The session-scoped app fixture inherits the first test's timeout.
+        # A cold build must have its own budget even on a read-only PR check.
+        enrolled = (
+            repo.raw.get("public") is True
+            and repo.raw.get("catalog_published") is True
+            and repo.name in {"fastcrw-aio", "honcho-aio", "gbrain-aio"}
+        )
+        if registry_publish_enabled or enrolled:
+            builds = _pytest_image_build_steps(repo, selected_publish_components)
+            if enrolled and len(builds) != 1:
+                raise ValueError("Expected one local integration image for a public app")
+            steps.extend(builds)
+            prebuilt_integration_image = bool(builds)
         integration_env = _prebuilt_pytest_environment(
             repo, selected_publish_components
         )
