@@ -188,7 +188,7 @@ def gcli(name, *args, stdin=None):
     return docker("exec", "-i", name, "gosu", "gbrain", "gbrain", *args, stdin=stdin)
 
 
-def write_page(name, marker):
+def write_page(name, marker, revision=None):
     print("Writing controlled page", flush=True)
     gcli(
         name,
@@ -200,6 +200,7 @@ def write_page(name, marker):
         str(uuid.uuid4()),
         "--content-origin",
         "tool_output",
+        *(("--expected-revision", revision) if revision else ()),
         stdin=f"---\ntitle: Flight log\ntype: note\n---\n\n# Flight log\n\n{marker}\n",
     )
     require(
@@ -284,12 +285,17 @@ def read_page(name, identity, marker, absent):
     require(status == 200, f"Read HTTP {status}")
     result = rpc_result(raw, 2)
     require(result.get("isError", False) is False, "MCP tool returned an error")
-    content = "".join(
-        item["text"] for item in result["content"] if item["type"] == "text"
-    )
     disk = docker("exec", name, "cat", f"/source/brain/{SLUG}.md")
-    for value in (content, disk):
+    return page_revision(result, disk, marker, absent)
+
+
+def page_revision(result, disk, marker, absent):
+    page = json.loads(result["content"][0]["text"])
+    for value in (page["content"], disk):
         require(marker in value and absent not in value, "Unexpected page version")
+    revision = page["revision"]
+    require(isinstance(revision, str) and bool(revision.strip()), "Missing revision")
+    return revision
 
 
 class Brain:
@@ -350,10 +356,14 @@ class Brain:
 
     def check(self, name, edited=False):
         markers = ["amberwindow137", "cedarvoyage924"]
-        read_page(name, self.identity, markers[edited], markers[not edited])
+        revision = read_page(name, self.identity, markers[edited], markers[not edited])
+        if not hasattr(self, "baseline"):
+            self.baseline = revision
+        require((revision != self.baseline) == edited, "Unexpected page revision")
+        return revision
 
     def edit(self, name):
-        write_page(name, "cedarvoyage924")
+        write_page(name, "cedarvoyage924", self.baseline)
         self.check(name, True)
 
 

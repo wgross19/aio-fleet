@@ -123,3 +123,25 @@ def test_honcho_requires_both_vectors_and_clean_queue(monkeypatch, flags):
     monkeypatch.setattr(trial, "request", lambda *args, **kwargs: (401, ""))
     with pytest.raises(RuntimeError, match="Restored vector"):
         case.check("restored")
+
+
+def test_page_needs_the_current_content_and_revision():
+    def read(content="new", disk="new", rev="abc"):
+        response = {
+            "content": [{"text": json.dumps({"content": content, "revision": rev})}]
+        }
+        return trial.page_revision(response, disk, "new", "old")
+
+    assert read() == "abc"
+    for case in ({"disk": "old"}, {"content": "old new"}, {"rev": ""}, {"rev": None}):
+        with pytest.raises(RuntimeError):
+            read(**case)
+
+
+def test_gbrain_edits_must_supply_the_read_revision(monkeypatch):
+    calls = []
+    monkeypatch.setattr(trial, "gcli", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(trial, "docker", lambda *args: "new")
+    trial.write_page("restored", "new", "known-revision")
+    assert calls[0][-2:] == ("--expected-revision", "known-revision")
+    assert "--force" not in calls[0]
