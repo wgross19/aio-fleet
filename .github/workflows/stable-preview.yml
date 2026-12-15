@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - src/aio_fleet/nightly.py
+      - src/aio_fleet/source_preview.py
       - src/aio_fleet/customer_notes.py
       - src/aio_fleet/journal.py
       - .github/workflows/stable-preview.yml
@@ -29,11 +30,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          python -m aio_fleet.journal | tee daily.json
+          python -m aio_fleet.journal > daily.json
+          python -m aio_fleet.source_preview
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: daily-preview
-          path: daily.json
+          path: |
+            daily.json
+            proposals.json
           retention-days: 30
           if-no-files-found: error
