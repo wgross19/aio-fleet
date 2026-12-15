@@ -113,7 +113,7 @@ def test_local_adapter_never_reaches_remote():
 
 if os.getenv("AIO_LOOPBACK_REGISTRIES") == "1":
 
-    def test_two_disposable_registries(tmp_path):
+    def test_two_disposable_registries(tmp_path, monkeypatch):
         # Real manifests, synthetic inputs. No production secrets or namespaces.
         registry = Skopeo(True)
         repo, state = complete("fastcrw-aio")
@@ -154,22 +154,30 @@ if os.getenv("AIO_LOOPBACK_REGISTRIES") == "1":
             Target(r, n, digest(old)) for r, n in zip(["dockerhub", "ghcr"], names)
         ]
 
-        def lost_ack(target, tag, sha):
-            if (target, tag) == ("dockerhub", "latest"):
+        from aio_fleet.release_ledger import Ledger
+        from test_release_ledger import setup
+
+        ledger, entry = setup(tmp_path, monkeypatch, dict(repo=repo, state=state))
+        key = ledger.reserve(entry, state["version"])
+        remote_copy = registry.copy
+
+        def lose_first_ack(src, dest):
+            remote_copy(src, dest)
+            if dest == names[0] + ":latest":
                 raise TimeoutError
 
-        args = [
-            repo,
-            state,
-            source + "@" + digest(raw),
-            digest(raw),
-            targets,
-            registry,
-            lambda: True,
-        ]
+        args = (key, state, source + "@" + digest(raw), digest(raw), targets)
+        monkeypatch.setattr(registry, "copy", lose_first_ack)
         with pytest.raises(TimeoutError):
-            reconcile(*args, lost_ack)
+            ledger.distribute(*args, registry, lambda: True)
         assert registry.read(names[0] + ":latest") == raw
         assert registry.read(names[1] + ":latest") == old
-        reconcile(*args, lambda *_: None)
+        # Recreate both adapters, with only the Git ledger and live registries.
+        resumed = Ledger(repo)
+        assert len(resumed.data["active"]["verified"]) == 2
+        verified = resumed.distribute(*args, Skopeo(True), lambda: True)
+        state.update(verified)
+        state["stable_tags"] = verified
         assert all(registry.read(n + ":latest") == raw for n in names)
+        resumed.close(key, state)
+        assert Ledger(repo).data["floor"] == state["version"]
