@@ -73,8 +73,94 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+MCP_VERSION = "2025-06-18"
+
+
+def rpc(name, method, params, request_id=None):
+    message = {"jsonrpc": "2.0", "method": method, "params": params}
+    if request_id is not None:
+        message["id"] = request_id
+    response = docker(
+        "exec",
+        name,
+        "curl",
+        "--max-time",
+        "60",
+        "--max-filesize",
+        "1048576",
+        "-sS",
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        "Accept: application/json, text/event-stream",
+        "-H",
+        "MCP-Protocol-Version: " + MCP_VERSION,
+        "--write-out",
+        r"\n%{http_code}",
+        "-d",
+        json.dumps(message),
+        "http://127.0.0.1:3000/mcp",
+    )
+    if request_id is None:
+        if response.strip() != "202":
+            raise RuntimeError("MCP notification rejected")
+        return
+    body, _, status = response.rpartition("\n")
+    if status != "200":
+        raise RuntimeError("MCP HTTP request failed")
+    doc = json.loads(body)
+    if (
+        not isinstance(doc, dict)
+        or doc.get("jsonrpc") != "2.0"
+        or type(doc.get("id")) is not int
+        or doc["id"] != request_id
+        or "error" in doc
+        or not isinstance(doc.get("result"), dict)
+    ):
+        raise RuntimeError("Invalid MCP response")
+    return doc["result"]
+
+
+def verify_mcp(name, workloads):
+    hello = rpc(
+        name,
+        "initialize",
+        {
+            "protocolVersion": MCP_VERSION,
+            "clientInfo": {"name": "aio-fleet", "version": "1.0"},
+            "capabilities": {},
+        },
+        1,
+    )
+    if hello.get("protocolVersion") != MCP_VERSION or not isinstance(
+        hello.get("capabilities", {}).get("tools"), dict
+    ):
+        raise RuntimeError("Incompatible MCP server")
+    rpc(name, "notifications/initialized", {})
+    tools = rpc(name, "tools/list", {}, 2)["tools"]
+    names = [tool["name"] for tool in tools]
+    for ident, (endpoint, request, markers) in enumerate(workloads, start=3):
+        tool = "crw_" + endpoint
+        if names.count(tool) != 1:
+            raise RuntimeError("Missing or ambiguous MCP tool " + tool)
+        result = rpc(name, "tools/call", {"name": tool, "arguments": request}, ident)
+        data = result.get("structuredContent")
+        if (
+            result.get("isError", False) is not False
+            or not isinstance(data, dict)
+            or data.get("success", True) is not True
+        ):
+            raise RuntimeError("MCP tool failed " + tool)
+        payload = data.get("markdown") if endpoint == "scrape" else json.dumps(data)
+        if not isinstance(payload, str) or not all(
+            marker in payload for marker in markers
+        ):
+            raise RuntimeError("Unexpected MCP fixture result " + tool)
+        print("Verified MCP", tool, flush=True)
+
+
 def verify(name, url):
-    for endpoint, request, markers in [
+    workloads = [
         ("search", {"query": "orbital", "limit": 1}, ["OrbitalFixture572"]),
         (
             "scrape",
@@ -87,7 +173,8 @@ def verify(name, url):
             },
             ["FlightMarker223", "DynamicMarker917"],
         ),
-    ]:
+    ]
+    for endpoint, request, markers in workloads:
         print(f"Checking {endpoint}", flush=True)
         raw = docker(
             "exec",
@@ -110,6 +197,8 @@ def verify(name, url):
         for marker in markers:
             if marker not in result:
                 raise RuntimeError("Missing fixture result " + marker)
+
+    verify_mcp(name, workloads)
 
 
 def check_volumes(mounts):

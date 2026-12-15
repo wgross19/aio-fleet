@@ -45,3 +45,103 @@ def test_no_external_copy(monkeypatch, runner, host):
     monkeypatch.setenv("DOCKER_HOST", host)
     with pytest.raises(RuntimeError, match="hosted runner"):
         probe.restore_fixture("old", "candidate")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "version",
+        "capabilities",
+        "notification",
+        "status",
+        "id",
+        "boolean",
+        "error",
+        "missing",
+        "duplicate",
+        "tool_error",
+        "unstructured",
+        "search",
+        "render",
+        "success",
+    ],
+)
+def test_mcp_handshake_and_results(monkeypatch, fault):
+    import json
+
+    methods = []
+
+    def docker(*args):
+        assert args[:3] == ("exec", "trial", "curl")
+        params = json.loads(args[args.index("-d") + 1])
+        if args[-1].endswith("/v1/search"):
+            return json.dumps({"success": True, "data": ["OrbitalFixture572"]})
+        if args[-1].endswith("/v1/scrape"):
+            return json.dumps(
+                {
+                    "success": True,
+                    "data": {"markdown": "FlightMarker223 DynamicMarker917"},
+                }
+            )
+        assert args[-1] == "http://127.0.0.1:3000/mcp"
+        assert "MCP-Protocol-Version: 2025-06-18" in args
+        method = params["method"]
+        methods.append(method)
+        if method == "notifications/initialized":
+            assert "id" not in params
+            return "200" if fault == "notification" else "202"
+        if method == "initialize":
+            result = {
+                "protocolVersion": "old" if fault == "version" else probe.MCP_VERSION,
+                "capabilities": {} if fault == "capabilities" else {"tools": {}},
+            }
+        elif method == "tools/list":
+            names = ["crw_scrape", "crw_search"]
+            if fault == "missing":
+                names.pop()
+            if fault == "duplicate":
+                names.append("crw_search")
+            result = {"tools": [{"name": name} for name in names]}
+        else:
+            assert method == "tools/call"
+            request = params["params"]
+            if request["name"] == "crw_search":
+                assert request["arguments"]["query"] == "orbital"
+                data = {"results": [] if fault == "search" else ["OrbitalFixture572"]}
+            else:
+                assert request["name"] == "crw_scrape"
+                assert request["arguments"]["url"] == "http://fixture/article"
+                assert request["arguments"]["renderJs"] is True
+                data = {
+                    "markdown": "FlightMarker223"
+                    if fault == "render"
+                    else "FlightMarker223 DynamicMarker917"
+                }
+            data["success"] = fault != "success"
+            result = {
+                "isError": fault == "tool_error",
+                "structuredContent": None if fault == "unstructured" else data,
+            }
+        doc = {
+            "jsonrpc": "2.0",
+            "id": True if fault == "boolean" else 9 if fault == "id" else params["id"],
+            "result": result,
+        }
+        if fault == "error":
+            doc["error"] = {"code": -1}
+        return json.dumps(doc) + ("\n503" if fault == "status" else "\n200")
+
+    monkeypatch.setattr(probe, "docker", docker)
+    if fault:
+        with pytest.raises(RuntimeError, match="MCP"):
+            probe.verify("trial", "http://fixture")
+    else:
+        probe.verify("trial", "http://fixture")
+        assert methods == [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+            "tools/call",
+        ]
