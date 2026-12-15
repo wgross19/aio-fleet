@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -358,7 +358,31 @@ def evaluate_monitor(repo: RepoConfig, config: dict[str, Any]) -> UpstreamMonito
     release_candidates: tuple[GitHubReleaseCandidate, ...] = ()
     skipped_release_candidates: tuple[dict[str, str], ...] = ()
 
-    if source == "github-tags":
+    primary = (
+        repo.name in {"fastcrw-aio", "honcho-aio", "gbrain-aio"}
+        and repo.raw.get("public") is True
+        and repo.raw.get("catalog_published") is True
+        and version_key == repo.raw.get("upstream_version_key", "UPSTREAM_VERSION")
+    )
+    choice = None
+    if primary:
+        from aio_fleet.nightly import discover
+
+        # The legacy PR writer has no reliable completion watermark. Reconcile
+        # all closed days above the shipped floor, never the open Eastern day.
+        if (
+            source != "github-tags"
+            or strategy != "pr"
+            or config.get("stable_only") is not True
+        ):
+            raise ValueError("Unsupported public primary source policy")
+        plan = discover(repo, datetime.now(UTC), date(1970, 1, 1))
+        if plan["upstream"] != config["repo"]:
+            raise ValueError("Public upstream identity changed")
+        choice = plan["candidate"]
+        if choice and version_sort_key(choice["tag"]) > version_sort_key(current_version):
+            latest_version = choice["tag"]
+    elif source == "github-tags":
         latest_version = latest_github_tag(
             str(config["repo"]),
             stable_only=bool(config.get("stable_only", True)),
@@ -507,6 +531,18 @@ def evaluate_monitor(repo: RepoConfig, config: dict[str, Any]) -> UpstreamMonito
             # A failed drift probe must not block the (already steady) state.
             pass
 
+    if primary and latest_version != current_version:
+        fresh = resolve_github_commit(str(config["repo"]), latest_version)
+        if not choice or not fresh or fresh != choice["upstream_sha"]:
+            raise ValueError("Public release tag moved or could not be verified")
+        if commit_key and (latest_commit != fresh or latest_commit == current_commit):
+            raise ValueError("Public version and source commit must move together")
+        if (
+            tarball_sha_key
+            and latest_tarball_sha == current_tarball_sha
+            and not tarball_sha_blocked_reason
+        ):
+            raise ValueError("Public version and archive digest must move together")
     return UpstreamMonitorResult(
         repo=repo.name,
         component=str(config.get("component", "aio")),

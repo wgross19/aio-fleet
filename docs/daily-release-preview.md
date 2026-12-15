@@ -53,3 +53,16 @@ Treat previews as reports. An authorized writer must recompute the change
 against the current base, compare the entire resulting tree, check the actual
 signed commit and verify the issuer of the required result on that head.
 A prior preview becomes stale as soon as app main changes.
+
+## Existing PR monitor
+
+The protected monitor uses the same closed Eastern calendar days for the
+three primary application versions. While it lacks a verified release cursor,
+it considers all eligible releases above the last published version and
+never proposes a downgrade from the current Dockerfile. It verifies the
+selected tag again after resolving the paired pins. A release published at
+midnight belongs to the new day. Other component policies remain separate.
+
+This affects new proposals only. It does not cancel prior branches, authorize
+merges or change publication approvals. The 00:37 cutoff is the earliest
+eligibility time. Hosted scheduler delays can move actual execution later.
