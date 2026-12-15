@@ -158,3 +158,31 @@ def test_copy_only_into_empty_volumes(monkeypatch, app):
     for path, vol in target.items():
         assert f"type=volume,src={vol},dst={path},volume-nocopy" in command
     assert any("Target not empty" in arg for arg in command)
+
+
+@pytest.mark.parametrize("failure", ["owner", "path", "source", "lock", "state"])
+def test_wrong_writer_is_never_transferred(failure):
+    binding = {
+        "source_id": "brain",
+        "local_path": "/source/brain",
+        "owner_host_id": "host",
+    }
+    doc = {
+        "bindings": [binding],
+        "admin_state": "a" * 64,
+        "local_host_id": "host",
+        "admin_lock": {"locked": False},
+    }
+    assert trial.writer_state(doc) == (binding, "a" * 64)
+    if failure == "lock":
+        doc["admin_lock"]["locked"] = True
+    elif failure == "state":
+        doc["admin_state"] = "bad"
+    else:
+        binding[
+            {"owner": "owner_host_id", "path": "local_path", "source": "source_id"}[
+                failure
+            ]
+        ] = "other"
+    with pytest.raises(RuntimeError):
+        trial.writer_state(doc)

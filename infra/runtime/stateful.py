@@ -43,7 +43,7 @@ def docker(*args, stdin=None, timeout=180):
         # Avoid dumping arguments, upstream exceptions or arbitrary application logs.
         hints = set(
             re.findall(
-                r"recovery_required|permission denied|authentication failed|linked or special file|files changed|no such file|already exists|connection refused|could not resolve|certificate problem|missing or linked|not found|no persistent|unrecognized option|invalid scope|invalid grant|[a-z]+error:|config.json exists|first boot|registering source|federating existing source|error:|already registered|owned by|reserved|conflict|already bound|fatal:|git init|unsafe|no database|not a git|not writable|failed|existing|unknown|not allowed|database|refused|not configured|locked|command not found|requires|invalid|not empty|permission|timeout",
+                r"recovery_required|permission denied|authentication failed|linked or special file|files changed|no such file|already exists|connection refused|could not resolve|certificate problem|physical_root_directory_changed|writer_[a-z_]+|ownership_reservation_missing|owner_marker_missing|missing or linked|not found|no persistent|unrecognized option|invalid scope|invalid grant|[a-z]+error:|config.json exists|first boot|registering source|federating existing source|error:|already registered|owned by|reserved|conflict|already bound|fatal:|git init|unsafe|no database|not a git|not writable|failed|existing|unknown|not allowed|database|refused|not configured|locked|command not found|requires|invalid|not empty|permission|timeout",
                 (result.stderr + result.stdout).lower(),
             )
         )
@@ -307,6 +307,112 @@ def page_revision(result, disk, marker, absent):
     return revision
 
 
+def writer_state(doc):
+    (binding,) = doc["bindings"]
+    require(
+        binding["source_id"] == "brain"
+        and binding["local_path"] == "/source/brain"
+        and doc["local_host_id"]
+        and doc["local_host_id"] == binding["owner_host_id"]
+        and not doc["admin_lock"]["locked"]
+        and re.fullmatch("[a-f0-9]{64}", doc["admin_state"]),
+        "Unexpected writer or source",
+    )
+    return binding, doc["admin_state"]
+
+
+def relocate_fixture(name):
+    # A copied root is a different directory. This is a deliberate host-admin
+    # operation on the isolated, generated fixture only. Never run at app boot.
+    def writer(*args):
+        return json.loads(gcli(name, "sources", "writer", *args, "--json"))
+
+    print("Inspecting copied writer and reservation", flush=True)
+    info = writer("status", "brain")
+    old, before = writer_state(info)
+    require(
+        old["state"] == "active"
+        and info["onboarding"]["sources"][0]["state"] == "recovery_required",
+        "Expected a fenced copy",
+    )
+    records = """
+        set -- /source/.gbrain-owner-*.json
+        dest=/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
+        test "$#" = 1 && test -s "$1" && test ! -L "$1" && test -s "$dest" && test ! -L "$dest" || exit 1
+    """
+    docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        records + 'cmp -s "$1" "$dest" && chown 99:100 /source',
+    )
+    flags = ("brain", "--self-transfer", "--confirm-relocated-root")
+    preview = writer("transfer", "prepare", *flags, "--dry-run")
+    require(preview.get("relocated") is True, "Relocated root was not verified")
+    print("Preparing fixture transfer", flush=True)
+    plan = writer(
+        "transfer",
+        "prepare",
+        *flags,
+        "--admin-intent",
+        "writer_transfer_prepare",
+        "--expected-state",
+        before,
+    )
+    current, after = writer_state(writer("status", "brain"))
+    digest = plan["manifest"]["digest"]
+    epoch = str(plan["owner_epoch"])
+    require(
+        plan["prepared"] is True
+        and plan["source_id"] == "brain"
+        and old["worktree_id"] == plan["worktree_id"] == current["worktree_id"]
+        and epoch == current["owner_epoch"]
+        and re.fullmatch("[0-9]+", epoch)
+        and preview["manifest"]["digest"] == digest == current["manifest_digest"]
+        and re.fullmatch("[a-f0-9]{64}", digest),
+        "Unexpected transfer manifest",
+    )
+    accept = (
+        "transfer",
+        "accept",
+        *flags,
+        "--path",
+        "/source/brain",
+        "--expected-epoch",
+        epoch,
+        "--manifest",
+        digest,
+    )
+    print("Verifying transfer against prepared manifest", flush=True)
+    require(
+        writer(*accept, "--dry-run")["manifest_matches"] is True,
+        "Transfer preview mismatch",
+    )
+    result = writer(
+        *accept, "--admin-intent", "writer_transfer_accept", "--expected-state", after
+    )
+    active, _ = writer_state(writer("status", "brain"))
+    require(
+        result["transferred"] is True
+        and active["state"] == "active"
+        and active["worktree_id"] == old["worktree_id"],
+        "Writer transfer failed",
+    )
+    # The wrapper restores the saved parent reservation on every restart.
+    # Save the newly issued record only after the checked self-transfer.
+    docker(
+        "exec",
+        name,
+        "gosu",
+        "gbrain",
+        "sh",
+        "-ec",
+        records + 'install -m 600 "$1" "$dest" && cmp -s "$1" "$dest"',
+    )
+    print("Verified relocated fixture writer transfer", flush=True)
+
+
 class Brain:
     app = GBRAIN
     network = "none"
@@ -372,6 +478,7 @@ class Brain:
         return revision
 
     def edit(self, name):
+        relocate_fixture(name)
         write_page(name, "cedarvoyage924", self.baseline)
         self.check(name, True)
 
