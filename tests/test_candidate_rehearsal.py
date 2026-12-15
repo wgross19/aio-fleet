@@ -142,3 +142,23 @@ def test_no_rebuild(monkeypatch, tmp_path, fault):
         c.rehearse()
         assert [cmd[0] for cmd in calls] == ["/usr/bin/skopeo", "pull", "image", "tag"]
         assert calls[1][1] == c.LOCAL + "@" + index and calls[-1][1] == "cfg"
+
+
+def test_restore_uses_verified_image_before_observation():
+    workflow = Path(".github/workflows/candidate-rehearsal.yml").read_text()
+    steps = yaml.safe_load(workflow)["jobs"]["qualify"]["steps"]
+    verify, history, restore, upload = steps[-4:]
+    assert "candidate_rehearsal verify" in verify["run"]
+    assert (
+        "gbrain-history.sh" in history["run"] and "honcho-history.py" in history["run"]
+    )
+    assert "if" not in restore and "continue-on-error" not in restore
+    assert "if" not in upload and "upload-artifact@" in upload["uses"]
+    assert restore["env"] == {"APP": "${{ matrix.app }}", "ARCH": "${{ matrix.arch }}"}
+    script = restore["run"]
+    assert "set -euo pipefail" in script and "gbrain-aio|honcho-aio)" in script
+    assert "candidate.json" in script and "select(.app == $app and .platform" in script
+    assert 'docker tag "$config" restore:local' in script
+    assert script.strip().endswith("python3 infra/runtime/stateful.py")
+    assert "docker pull" not in script and "docker build" not in script
+    assert "infra/runtime/fixture_provider.py" in workflow

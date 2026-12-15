@@ -1,5 +1,6 @@
 """Disposable recovery of packaged apps. No user paths, credentials or live endpoints."""
 
+import hashlib
 import json
 import os
 import platform
@@ -20,6 +21,7 @@ MOUNTS = {
 ORIGIN = "https://127.0.0.1:3132"
 CERT = "/data/aio/caddy/certs/cert.pem"
 SLUG = "notes/flight-log"
+CHART = b"station,time\nalpha,1400\nbravo,1700\n"
 
 
 def require(ok, detail):
@@ -210,7 +212,7 @@ def write_page(name, marker, revision=None):
         "--content-origin",
         "tool_output",
         *(("--expected-revision", revision) if revision else ()),
-        stdin=f"---\ntitle: Flight log\ntype: note\n---\n\n# Flight log\n\n{marker}\n",
+        stdin=f"---\ntitle: Flight log\ntype: note\n---\n\n# Flight log\n\n[Chart](chart.csv)\n\n{marker}\n",
     )
     require(
         marker in docker("exec", name, "cat", f"/source/brain/{SLUG}.md"),
@@ -470,6 +472,13 @@ class Brain:
         self.check(name)
 
     def check(self, name, edited=False):
+        require(
+            docker("exec", name, "sha256sum", "/source/brain/notes/chart.csv").split()[
+                0
+            ]
+            == hashlib.sha256(CHART).hexdigest(),
+            "Chart bytes changed",
+        )
         markers = ["amberwindow137", "cedarvoyage924"]
         revision = read_page(name, self.identity, markers[edited], markers[not edited])
         if not hasattr(self, "baseline"):
@@ -602,18 +611,68 @@ class Memory:
             sql,
         )
 
+    def upload(self, name):
+        key = self.keys[0][0]
+        require(re.fullmatch("[a-zA-Z0-9_-]+", key), "Unexpected message ID")
+        sql = f"""SELECT internal_metadata->>'file_id' FROM messages WHERE workspace_name='flight'
+            AND public_id='{key}' AND internal_metadata->>'filename'='cabin.txt'
+            AND internal_metadata->>'content_type'='text/plain'
+            AND internal_metadata->>'total_chunks'='1' AND internal_metadata->>'chunk_index'='0'"""
+        return docker(
+            "exec",
+            name,
+            "gosu",
+            "postgres",
+            "psql",
+            "-d",
+            "honcho",
+            "-AtqX",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            sql,
+        )
+
     def write(self, name, which):
         previous = self.server.counts.copy()
         text = "I prefer " + self.colors[which] + " for the cabin."
-        result = self.authenticated(
-            name, self.messages, {"messages": [{"peer_id": "pilot", "content": text}]}
-        )
+        if which:
+            result = self.authenticated(
+                name,
+                self.messages,
+                {"messages": [{"peer_id": "pilot", "content": text}]},
+            )
+        else:
+            # The upload API stores the extracted text and file metadata.
+            raw = docker(
+                "exec",
+                "-i",
+                name,
+                "curl",
+                "-fsS",
+                "--max-time",
+                "40",
+                "-H",
+                "Authorization: Bearer " + self.token,
+                "-F",
+                "peer_id=pilot",
+                "-F",
+                "file=@-;filename=cabin.txt;type=text/plain",
+                self.messages + "/upload",
+                stdin=text,
+            )
+            result = json.loads(raw)
         rows = result if isinstance(result, list) else result["messages"]
         require(
             len(rows) == 1 and re.fullmatch("[a-zA-Z0-9_-]+", rows[0]["id"]),
             "Expected stored message",
         )
         self.keys.append((rows[0]["id"], text))
+        if not which:
+            self.file_id = self.upload(name)
+            require(
+                re.fullmatch("[a-zA-Z0-9_-]+", self.file_id), "Missing upload identity"
+            )
         print("Waiting for message embedding and derived observation", flush=True)
         for _ in range(45):
             evidence = self.stored(name, which)
@@ -661,6 +720,7 @@ class Memory:
                 msg["content"] == text and msg["id"] == key, "Message was not preserved"
             )
             require(self.stored(name, i) == "t|t|f", "Restored vector or worker error")
+        require(self.upload(name) == self.file_id, "Uploaded file metadata changed")
         require(
             docker("exec", name, "redis-cli", "GET", "flight:proof") == "retained",
             "Redis restore failed",
@@ -795,6 +855,7 @@ def exercise(case, image, stack):
             cd /source/brain
             mkdir notes
             printf '%s\n' '---' 'title: Welcome' 'type: note' '---' '# Welcome' 'Flight plan' > notes/welcome.md
+            printf '%s\n' 'station,time' 'alpha,1400' 'bravo,1700' > notes/chart.csv
             git init -q -b main
             git add notes
             git -c user.email=fixture@invalid.local -c user.name=fixture commit -qm fixture

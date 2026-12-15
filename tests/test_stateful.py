@@ -186,3 +186,20 @@ def test_wrong_writer_is_never_transferred(failure):
         ] = "other"
     with pytest.raises(RuntimeError):
         trial.writer_state(doc)
+
+
+def test_uploaded_file_identity_checks_the_message_id(monkeypatch):
+    case = trial.Memory.__new__(trial.Memory)
+    case.keys = [("invalid id", "content")]
+    monkeypatch.setattr(
+        trial, "docker", lambda *args: pytest.fail("No query for an invalid id")
+    )
+    with pytest.raises(RuntimeError, match="Unexpected message ID"):
+        case.upload("restored")
+
+
+def test_attachment_mismatch_stops_the_rehearsal(monkeypatch):
+    case = trial.Brain()
+    monkeypatch.setattr(trial, "docker", lambda *args: "0" * 64)
+    with pytest.raises(RuntimeError, match="Chart bytes changed"):
+        case.check("restored")
