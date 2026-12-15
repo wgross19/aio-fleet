@@ -33,12 +33,13 @@ jobs:
       - name: Install package
         run: |
           set -euo pipefail
-          python -m pip install -e ".[dev]"
+          python -m pip install -e ".[dev]" "git-cliff>=2,<3"
 
       - name: Run tests
         run: |
           set -euo pipefail
-          python -m pytest
+          git cliff --version
+          python -m aio_fleet.strict_pytest -ra tests
 
       - name: Install actionlint
         run: |
