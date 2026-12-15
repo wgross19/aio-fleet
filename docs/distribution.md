@@ -216,3 +216,27 @@ The archive and checksum travel together. They detect accidental changes,
 not a dishonest builder. The observations still require independent
 verification and durable storage. These fixtures confer no release
 authority. No application or registry credentials are supplied.
+
+## Offline comparison of native rehearsal artifacts
+
+Use a trusted Fleet checkout with the pinned fixture revisions. Obtain both
+original ZIP files and their SHA-256 digests from the same successful
+candidate rehearsal run and attempt. GitHub's test merge SHA is the revision
+recorded by the qualification job for a pull request. Verify its parents and
+tree separately. A PR branch head can have the same tree and a different SHA.
+
+```bash
+python -m aio_fleet.archive_audit build.zip observation.zip \
+  --build-digest "$BUILD_ZIP_DIGEST" --report-digest "$REPORT_ZIP_DIGEST" \
+  --app "$APP" --arch "$ARCH" --run "$RUN_ID" --attempt "$ATTEMPT" \
+  --revision "$TESTED_FLEET_SHA"
+```
+
+Supply `sha256:` prefixes on the ZIP digests. The verifier checks the archive
+checksum, the OCI index, each referenced object and the statement subjects,
+then compares the resulting metadata with the qualification report. It uses
+temporary storage for one uncompressed archive. It never runs an image or
+extracts a named file from the archive. Independently compare its output
+with the build digest, runtime config and successful recovery job.
+The comparison cannot verify a compromised producer, replace signed
+evidence storage or authorize a deployment.
