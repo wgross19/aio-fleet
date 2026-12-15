@@ -27,7 +27,7 @@ from aio_fleet.registry import (
 )
 from aio_fleet.release_plan import release_plan_for_manifest
 from aio_fleet.report import FleetReport, public_fleet_report_state, stable_report_json
-from aio_fleet.safety import assess_upstream_pr
+from aio_fleet.safety import PENDING_CHECK_STATES, assess_upstream_pr
 from aio_fleet.upstream import UpstreamMonitorResult, monitor_repo, upstream_branch
 from aio_fleet.validators import catalog_repo_failures
 from aio_fleet.workflow_health import control_plane_health
@@ -241,6 +241,7 @@ def dashboard_summary(
         "rehab_repos": len(rehab_rows),
         "upstream_updates": len(update_rows),
         "ready_updates": len([row for row in update_rows if _is_ready_update(row)]),
+        "pending_updates": sum(_is_pending_update(row) for row in update_rows),
         "triage_updates": len([row for row in update_rows if _is_triage_update(row)]),
         "blocked_updates": len([row for row in update_rows if _is_blocked_update(row)]),
         "runtime_deferred": len(
@@ -264,6 +265,10 @@ def dashboard_summary(
         "ready_prs": sum(_int(row.get("clean_prs")) for row in activity_rows)
         + sum(_int(row.get("clean_prs")) for row in destination_rows)
         + sum(_int(row.get("clean_prs")) for row in rehab_rows),
+        "pending_prs": sum(
+            _int(row.get("pending_prs"))
+            for row in activity_rows + destination_rows + rehab_rows
+        ),
         "blocked_prs": sum(_int(row.get("blocked_prs")) for row in activity_rows)
         + sum(_int(row.get("blocked_prs")) for row in destination_rows)
         + sum(_int(row.get("blocked_prs")) for row in rehab_rows),
@@ -303,6 +308,7 @@ def render_dashboard(state: dict[str, Any]) -> str:
     warnings = list(state.get("warnings", []))
     summary = dict(state.get("summary", {}))
     ready = [row for row in rows if _is_ready_update(row)]
+    pending = [row for row in rows if _is_pending_update(row)]
     triage = [row for row in rows if _is_triage_update(row)]
     blocked = [row for row in rows if _is_blocked_update(row)]
     lines = [
@@ -333,11 +339,7 @@ def render_dashboard(state: dict[str, Any]) -> str:
                 f"Local: `{summary.get('local_posture', 'unknown')}`"
             ),
             "",
-            "| Active | Destination | Rehab | Updates | Ready | Triage | Blocked | Registry Failures | SHA Tag Gaps | Release Due | Publish Missing | Cleanup Findings | Open PRs | Open Issues | Needs Response | Alert Warnings |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-            "| {active_repos} | {destination_repos} | {rehab_repos} | {upstream_updates} | {ready_updates} | {triage_updates} | {blocked_updates} | {registry_failures} | {sha_tag_missing} | {release_due} | {publish_missing} | {cleanup_findings} | {open_prs} | {open_issues} | {needs_response_issues} | {alert_warnings} |".format(
-                **{key: _cell(summary.get(key, 0)) for key in _summary_keys()}
-            ),
+            *_summary_table(summary),
             "",
         ]
     )
@@ -347,6 +349,7 @@ def render_dashboard(state: dict[str, Any]) -> str:
         lines.append("")
     _render_safety_review_section(lines, rows)
     _render_update_section(lines, "Ready To Merge", ready)
+    _render_update_section(lines, "Pending", pending)
     _render_update_section(lines, "Needs Triage", triage)
     _render_update_section(lines, "Blocked", blocked)
     _render_destination_section(lines, destination_rows)
@@ -468,11 +471,7 @@ def _compact_dashboard_lines(state: dict[str, Any]) -> list[str]:
                 f"Local: `{summary.get('local_posture', 'unknown')}`"
             ),
             "",
-            "| Active | Destination | Rehab | Updates | Ready | Triage | Blocked | Registry Failures | SHA Tag Gaps | Release Due | Publish Missing | Cleanup Findings | Open PRs | Open Issues | Needs Response | Alert Warnings |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-            "| {active_repos} | {destination_repos} | {rehab_repos} | {upstream_updates} | {ready_updates} | {triage_updates} | {blocked_updates} | {registry_failures} | {sha_tag_missing} | {release_due} | {publish_missing} | {cleanup_findings} | {open_prs} | {open_issues} | {needs_response_issues} | {alert_warnings} |".format(
-                **{key: _cell(summary.get(key, 0)) for key in _summary_keys()}
-            ),
+            *_summary_table(summary),
             "",
         ]
     )
@@ -506,11 +505,7 @@ def _emergency_dashboard_lines(state: dict[str, Any]) -> list[str]:
             f"Local: `{summary.get('local_posture', 'unknown')}`"
         ),
         "",
-        "| Active | Destination | Rehab | Updates | Ready | Triage | Blocked | Registry Failures | SHA Tag Gaps | Release Due | Publish Missing | Cleanup Findings | Open PRs | Open Issues | Needs Response | Alert Warnings |",
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        "| {active_repos} | {destination_repos} | {rehab_repos} | {upstream_updates} | {ready_updates} | {triage_updates} | {blocked_updates} | {registry_failures} | {sha_tag_missing} | {release_due} | {publish_missing} | {cleanup_findings} | {open_prs} | {open_issues} | {needs_response_issues} | {alert_warnings} |".format(
-            **{key: _cell(summary.get(key, 0)) for key in _summary_keys()}
-        ),
+        *_summary_table(summary),
         "",
     ]
     if warnings:
@@ -1093,6 +1088,7 @@ def repo_activity(name: str, github_repo: str, stale_days: int) -> dict[str, Any
             "open_prs": "unknown",
             "open_issues": "unknown",
             "draft_prs": "unknown",
+            "pending_prs": "unknown",
             "blocked_prs": "unknown",
             "clean_prs": "unknown",
             "stale_prs": "unknown",
@@ -1130,6 +1126,7 @@ def repo_activity(name: str, github_repo: str, stale_days: int) -> dict[str, Any
         "open_prs": len(prs),
         "open_issues": len(issues),
         "draft_prs": len([pr for pr in pr_rows if pr["state"] == "draft"]),
+        "pending_prs": sum(pr["state"] == "pending" for pr in pr_rows),
         "blocked_prs": len([pr for pr in pr_rows if pr["state"] == "blocked"]),
         "clean_prs": len([pr for pr in pr_rows if pr["state"] == "ready"]),
         "stale_prs": len([pr for pr in pr_rows if pr["stale"]]),
@@ -1677,6 +1674,8 @@ def _next_action(
     merge_state = str(pr.get("mergeStateStatus") or "").lower()
     if signed != "verified":
         return "regenerate/update PR with verified signed commit"
+    if check in PENDING_CHECK_STATES and safety.get("failures"):
+        return str(safety["failures"][0])
     if check != "success":
         return f"wait for central check: {check}"
     if merge_state in {"behind", "blocked", "dirty"}:
@@ -1715,6 +1714,7 @@ def _safety_assessment(
             pr=pr,
             signed_state=signed,
             check_state=check,
+            report_pending=True,
         ).to_dict()
     except Exception as exc:
         return {
@@ -2020,7 +2020,11 @@ def _pr_summary(pr: dict[str, Any], *, stale_days: int) -> dict[str, Any]:
     state = "ready"
     if pr.get("isDraft"):
         state = "draft"
-    elif merge_state in {"BLOCKED", "DIRTY", "BEHIND", "UNKNOWN"} or check in {
+    elif merge_state in {"DIRTY", "BEHIND"}:
+        state = "blocked"
+    elif check in PENDING_CHECK_STATES:
+        state = "pending"
+    elif merge_state in {"BLOCKED", "UNKNOWN"} or check in {
         "failure",
         "timed_out",
         "cancelled",
@@ -2163,6 +2167,7 @@ def _private_activity(name: str) -> dict[str, Any]:
         "open_prs": "private",
         "open_issues": "private",
         "draft_prs": "private",
+        "pending_prs": "private",
         "blocked_prs": "private",
         "clean_prs": "private",
         "stale_prs": "private",
@@ -2180,6 +2185,7 @@ def _empty_activity(name: str, github_repo: str) -> dict[str, Any]:
         "open_prs": "not-run",
         "open_issues": "not-run",
         "draft_prs": "not-run",
+        "pending_prs": "not-run",
         "blocked_prs": "not-run",
         "clean_prs": "not-run",
         "stale_prs": "not-run",
@@ -2221,7 +2227,7 @@ def _render_safety_review_section(lines: list[str], rows: list[dict[str, Any]]) 
     lines.extend(["## Safety Review", ""])
     lines.extend(
         [
-            "`ok` means no clear fleet-policy blocker was found. `warn` means human review is still required. `manual` means notify-only or not enough source data. `blocked` means fix before merge.",
+            "`ok` means no clear fleet-policy blocker was found. `pending` means the required check is queued or running. `warn` means human review is still required. `manual` means notify-only or not enough source data. `blocked` means fix before merge.",
             "",
         ]
     )
@@ -2315,16 +2321,17 @@ def _render_activity_section(
         return
     lines.extend(
         [
-            "| Repo | PRs | Ready | Blocked | Draft | Stale | Issues | Needs Response | Oldest PR | Oldest Issue |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Repo | PRs | Ready | Pending | Blocked | Draft | Stale | Issues | Needs Response | Oldest PR | Oldest Issue |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for row in rows:
         lines.append(
-            "| {repo} | {open_prs} | {clean_prs} | {blocked_prs} | {draft_prs} | {stale_prs} | {open_issues} | {needs_response} | {oldest_pr_age} | {oldest_issue_age} |".format(
+            "| {repo} | {open_prs} | {clean_prs} | {pending_prs} | {blocked_prs} | {draft_prs} | {stale_prs} | {open_issues} | {needs_response} | {oldest_pr_age} | {oldest_issue_age} |".format(
                 repo=_cell(row.get("repo", "")),
                 open_prs=_cell(row.get("open_prs", "")),
                 clean_prs=_cell(row.get("clean_prs", "")),
+                pending_prs=_cell(row.get("pending_prs", "")),
                 blocked_prs=_cell(row.get("blocked_prs", "")),
                 draft_prs=_cell(row.get("draft_prs", "")),
                 stale_prs=_cell(row.get("stale_prs", "")),
@@ -2678,6 +2685,10 @@ def _is_ready_update(row: dict[str, Any]) -> bool:
     )
 
 
+def _is_pending_update(row: dict[str, Any]) -> bool:
+    return bool(row.get("update")) and row.get("safety") == "pending"
+
+
 def _is_triage_update(row: dict[str, Any]) -> bool:
     return (
         bool(row.get("update"))
@@ -2691,7 +2702,7 @@ def _is_blocked_update(row: dict[str, Any]) -> bool:
         return False
     if row.get("safety") == "blocked":
         return True
-    if row.get("safety") in {"warn", "manual"}:
+    if row.get("safety") in {"warn", "manual", "pending"}:
         return False
     action = str(row.get("next_action", ""))
     return action != "human review and merge"
@@ -2705,24 +2716,31 @@ def _safety_evidence(row: dict[str, Any]) -> str:
     return "no clear blocker found"
 
 
-def _summary_keys() -> list[str]:
+def _summary_table(summary: dict[str, Any]) -> list[str]:
+    # The full, compact and emergency issue bodies must report the same counts.
+    columns = {
+        "Active": "active_repos",
+        "Destination": "destination_repos",
+        "Rehab": "rehab_repos",
+        "Updates": "upstream_updates",
+        "Ready": "ready_updates",
+        "Pending": "pending_updates",
+        "Triage": "triage_updates",
+        "Blocked": "blocked_updates",
+        "Registry Failures": "registry_failures",
+        "SHA Tag Gaps": "sha_tag_missing",
+        "Release Due": "release_due",
+        "Publish Missing": "publish_missing",
+        "Cleanup Findings": "cleanup_findings",
+        "Open PRs": "open_prs",
+        "Open Issues": "open_issues",
+        "Needs Response": "needs_response_issues",
+        "Alert Warnings": "alert_warnings",
+    }
     return [
-        "active_repos",
-        "destination_repos",
-        "rehab_repos",
-        "upstream_updates",
-        "ready_updates",
-        "triage_updates",
-        "blocked_updates",
-        "registry_failures",
-        "sha_tag_missing",
-        "release_due",
-        "publish_missing",
-        "cleanup_findings",
-        "open_prs",
-        "open_issues",
-        "needs_response_issues",
-        "alert_warnings",
+        "| " + " | ".join(columns) + " |",
+        "| ---: " * len(columns) + "|",
+        "| " + " | ".join(_cell(summary.get(k, 0)) for k in columns.values()) + " |",
     ]
 
 
@@ -2736,13 +2754,15 @@ def _posture(summary: dict[str, Any]) -> str:
     ):
         return "blocked"
     if (
-        _int(summary.get("upstream_updates"))
+        _int(summary.get("upstream_updates")) > _int(summary.get("pending_updates"))
         or _int(summary.get("release_due"))
         or _int(summary.get("cleanup_findings"))
         or _int(summary.get("stale_prs"))
         or _int(summary.get("needs_response_issues"))
     ):
         return "action required"
+    if _int(summary.get("pending_updates")) or _int(summary.get("pending_prs")):
+        return "pending"
     if _int(summary.get("alert_warnings")):
         return "watch"
     return "green"

@@ -89,6 +89,10 @@ jobs:
       poll_targets: ${{ steps.poll.outputs.targets || steps.upstream-poll-targets.outputs.targets || steps.release-poll-targets.outputs.targets }}
       poll_run_checks: ${{ steps.poll.outputs.run_checks || steps.upstream-poll-targets.outputs.run_checks || steps.release-poll-targets.outputs.run_checks }}
       poll_has_targets: ${{ steps.poll.outputs.has_targets || steps.upstream-poll-targets.outputs.has_targets || steps.release-poll-targets.outputs.has_targets }}
+      dashboard_after_checks: >-
+        ${{ steps.upstream-poll-targets.outputs.has_targets == 'true' ||
+            (github.event.schedule == '17 * * * *' && steps.poll.outputs.run_checks == 'true' &&
+             steps.poll.outputs.has_targets == 'true') }}
       poll_publish_targets: ${{ steps.poll.outputs.publish_targets }}
       poll_has_publish_targets: ${{ steps.poll.outputs.has_publish_targets }}
       manual_control_check_outcome: ${{ steps.central-control-check.outcome }}
@@ -503,7 +507,12 @@ jobs:
             --output-manifest fleet-dashboard.manifest.yml
 
       - name: Update fleet dashboard issue
-        if: ${{ always() && (github.event.schedule == '43 10 * * *' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'upstream-monitor' || inputs.mode == 'fleet-dashboard')) || steps.dashboard-controls.outputs.rescan == 'true' || steps.dashboard-controls.outputs.upstream_monitor == 'true') }}
+        if: >-
+          ${{ always() && steps.upstream-poll-targets.outputs.has_targets != 'true' &&
+              (github.event.schedule == '43 10 * * *' ||
+               (github.event_name == 'workflow_dispatch' && (inputs.mode == 'upstream-monitor' || inputs.mode == 'fleet-dashboard')) ||
+               steps.dashboard-controls.outputs.rescan == 'true' ||
+               steps.dashboard-controls.outputs.upstream_monitor == 'true') }}
         env:
           AIO_FLEET_DASHBOARD_TOKEN: ${{ steps.app-token.outputs.token }}
           AIO_FLEET_UPSTREAM_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -1826,6 +1835,84 @@ jobs:
           retention-days: 14
           path: |
             ${{ runner.temp }}/poll-central-control-report.json
+
+  # Re-read GitHub once after upstream or hourly validation, even on failure.
+  # Publishing remains independently gated on the protected environment.
+  refresh-dashboard:
+    needs: [control-plane, poll-checks]
+    if: >-
+      ${{ !cancelled() && needs.control-plane.result == 'success' &&
+          needs.control-plane.outputs.dashboard_after_checks == 'true' &&
+          (needs.poll-checks.result == 'success' || needs.poll-checks.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - name: Checkout aio-fleet
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
+      - name: Install aio-fleet
+        run: |
+          set -euo pipefail
+          python -m pip install .
+
+      - name: Resolve GitHub App token
+        id: app-token
+        env:
+          AIO_FLEET_APP_CLIENT_ID: ${{ vars.AIO_FLEET_APP_CLIENT_ID }}
+          AIO_FLEET_APP_ID: ${{ secrets.AIO_FLEET_APP_ID }}
+          AIO_FLEET_APP_INSTALLATION_ID: ${{ secrets.AIO_FLEET_APP_INSTALLATION_ID }}
+          AIO_FLEET_APP_PRIVATE_KEY: ${{ secrets.AIO_FLEET_APP_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          token="$(python -I -m aio_fleet.github_app --fallback-env GITHUB_TOKEN)"
+          if [[ -z "${token}" ]]; then
+            echo "Unable to resolve a GitHub token for app checkout" >&2
+            exit 1
+          fi
+          echo "::add-mask::${token}"
+          printf 'token=%s\n' "${token}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout dashboard repos
+        env:
+          AIO_FLEET_WORKFLOW_TOKEN: ${{ steps.app-token.outputs.token }}
+        #checkov:skip=CKV_SECRET_6:the script handles a masked runtime GitHub App token for dashboard checkout auth
+        run: |
+          set -euo pipefail
+          python -m aio_fleet workflow checkout-dashboard \
+            --checkout-root dashboard-checkouts \
+            --output-manifest fleet-dashboard.manifest.yml
+
+      - name: Update fleet dashboard issue
+        env:
+          AIO_FLEET_DASHBOARD_TOKEN: ${{ steps.app-token.outputs.token }}
+          AIO_FLEET_UPSTREAM_TOKEN: ${{ steps.app-token.outputs.token }}
+          AIO_FLEET_ISSUE_TOKEN: ${{ github.token }}
+          # The dashboard only checks whether the webhook is configured.
+          AIO_FLEET_ALERT_WEBHOOK_URL: ${{ secrets.AIO_FLEET_ALERT_WEBHOOK_URL != '' && 'configured' || '' }}
+        run: |
+          set -euo pipefail
+          python -I -m aio_fleet --manifest fleet-dashboard.manifest.yml \
+            fleet-dashboard update --registry --write --format json \
+            | tee fleet-dashboard-report.json
+
+      - name: Upload refreshed dashboard report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fleet-dashboard-${{ github.run_id }}
+          path: fleet-dashboard-report.json
+          retention-days: 14
 
   poll-registry-publish:
     name: poll-registry-publish (${{ matrix.target.repo }} / ${{ join(matrix.target.publish_components, ',') || 'all' }} / ${{ matrix.target.sha }})

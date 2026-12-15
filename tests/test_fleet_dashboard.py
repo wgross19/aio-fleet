@@ -259,7 +259,8 @@ repos:
     assert report["state"]["summary"]["blocked_updates"] == 1  # nosec B101
 
 
-def test_dashboard_marks_unsigned_pr_next_action(tmp_path: Path, monkeypatch) -> None:
+@pytest.fixture
+def upstream_manifest(tmp_path: Path, monkeypatch) -> Path:
     repo_path = tmp_path / "repo"
     repo_path.mkdir()
     manifest = tmp_path / "fleet.yml"
@@ -297,6 +298,73 @@ repos:
             )
         ],
     )
+    return manifest
+
+
+@pytest.mark.parametrize(
+    "status,conclusion,merge,signed,expected",
+    [
+        ("QUEUED", "", "BLOCKED", "verified", "pending"),
+        ("IN_PROGRESS", "", "CLEAN", "verified", "pending"),
+        ("IN_PROGRESS", "", "DIRTY", "verified", "blocked"),
+        ("QUEUED", "", "BLOCKED", "unsigned", "blocked"),
+        ("COMPLETED", "FAILURE", "BLOCKED", "verified", "blocked"),
+        ("COMPLETED", "CANCELLED", "BLOCKED", "verified", "blocked"),
+        ("COMPLETED", "TIMED_OUT", "BLOCKED", "verified", "blocked"),
+        ("MISSING", "", "BLOCKED", "verified", "blocked"),
+        ("COMPLETED", "SUCCESS", "CLEAN", "verified", "ready"),
+    ],
+)
+def test_dashboard_required_check_states(
+    upstream_manifest, monkeypatch, status, conclusion, merge, signed, expected
+) -> None:
+    pr = {
+        "number": 7,
+        "url": "https://github.com/wgross19/example-aio/pull/7",
+        "mergeStateStatus": merge,
+        "files": [{"path": "Dockerfile"}],
+        "statusCheckRollup": [
+            {"name": "aio-fleet / required", "status": status, "conclusion": conclusion}
+        ],
+    }
+    if status == "MISSING":
+        pr["statusCheckRollup"] = []
+    monkeypatch.setattr(fleet_dashboard, "_open_pr", lambda *_: pr)
+    monkeypatch.setattr(fleet_dashboard, "_signed_state", lambda *_: signed)
+    monkeypatch.setattr("aio_fleet.safety.release_notes_text", lambda _: "Bug fixes")
+    monkeypatch.setattr(
+        fleet_dashboard, "_gh_json", lambda args: [pr] if args[0] == "pr" else []
+    )
+    report = fleet_dashboard.dashboard_report(load_manifest(upstream_manifest))
+    body = report["body"]
+    state = json.loads(_hidden_dashboard_state(body))
+    summary = state["summary"]
+    row = state["rows"][0]
+    action = next(a for a in state["actions"] if a["kind"] == "upstream-pr")
+    for key in ("pending", "ready", "triage", "blocked"):
+        assert summary[f"{key}_updates"] == int(key == expected)  # nosec B101
+    assert action["state"] == ("queued" if expected == "ready" else expected)  # nosec B101
+    assert not state["approvals"]  # nosec B101
+    if expected == "pending":
+        assert row["check"] == status.lower()  # nosec B101
+        assert row["safety"] == "pending" and not row["safety_failures"]  # nosec B101
+        assert summary["posture"] == "pending"  # nosec B101
+        assert summary["pending_prs"] == 1  # nosec B101
+        assert summary["blocked_prs"] == summary["ready_prs"] == 0  # nosec B101
+        assert state["activity"][0]["prs"][0]["state"] == "pending"  # nosec B101
+        assert "## Pending\n" in body and "## Blocked\n\n- none" in body  # nosec B101
+        assert "### Current Blockers\n\nNo queued items." in body  # nosec B101
+        for render in (
+            fleet_dashboard._compact_dashboard_lines,
+            fleet_dashboard._emergency_dashboard_lines,
+        ):
+            assert any("| Pending |" in line for line in render(state))  # nosec B101
+    elif expected == "blocked":
+        assert summary["posture"] == "blocked"  # nosec B101
+        assert row["safety_failures"]  # nosec B101
+
+
+def test_dashboard_marks_unsigned_pr_next_action(upstream_manifest, monkeypatch) -> None:
     monkeypatch.setattr(
         fleet_dashboard,
         "_open_pr",
@@ -322,7 +390,7 @@ repos:
     )
 
     report = fleet_dashboard.dashboard_report(
-        load_manifest(manifest),
+        load_manifest(upstream_manifest),
         include_activity=False,
         env={
             "AIO_FLEET_KUMA_PUSH_URL": "https://kuma",
@@ -532,6 +600,8 @@ repos:
     assert activity["prs"] == []  # nosec B101
     assert "PrivateOrg/private-service-aio" not in hidden  # nosec B101
     assert "rotate production signing key" not in hidden  # nosec B101
+    assert json.loads(hidden)["activity"][0]["pending_prs"] == "private"  # nosec B101
+    assert json.loads(hidden)["summary"]["pending_prs"] == 0  # nosec B101
 
 
 def test_dashboard_redacts_private_registry_release_and_cleanup_state(

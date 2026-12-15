@@ -154,6 +154,66 @@ def test_dashboard_update_scopes_dashboard_tokens() -> None:
     assert "GITHUB_TOKEN" not in dashboard["env"]  # nosec B101
 
 
+def test_upstream_dashboard_waits_for_all_checks_even_on_failure() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    control = jobs["control-plane"]
+    queue = _step(control, "Queue upstream PR validation targets")
+    early = _step(control, "Update fleet dashboard issue")
+    refresh = jobs["refresh-dashboard"]
+
+    # Only mutating upstream runs with actual targets defer the normal update.
+    assert "inputs.mode == 'upstream-monitor' && !inputs.dry_run" in queue["if"]  # nosec B101
+    assert "steps.dashboard-controls.outputs.upstream_monitor" in queue["if"]  # nosec B101
+    assert "steps.upstream-poll-targets.outputs.has_targets != 'true'" in early["if"]  # nosec B101
+    assert "inputs.mode == 'fleet-dashboard'" in early["if"]  # nosec B101
+    assert "--dry-run" in early["run"]  # nosec B101
+    assert refresh["needs"] == ["control-plane", "poll-checks"]  # nosec B101
+    assert "strategy" not in refresh  # nosec B101
+    assert " ".join(refresh["if"].split()) == (  # nosec B101
+        "${{ !cancelled() && needs.control-plane.result == 'success' && "
+        "needs.control-plane.outputs.dashboard_after_checks == 'true' && "
+        "(needs.poll-checks.result == 'success' || needs.poll-checks.result == 'failure') }}"
+    )
+
+
+def test_dashboard_refresh_includes_hourly_validation_but_not_manual_polls() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    control = workflow["jobs"]["control-plane"]
+    poll = _step(control, "Poll active repos")
+    assert "github.event.schedule == '17 * * * *'" in poll["if"]  # nosec B101
+    assert " ".join(control["outputs"]["dashboard_after_checks"].split()) == (  # nosec B101
+        "${{ steps.upstream-poll-targets.outputs.has_targets == 'true' || "
+        "(github.event.schedule == '17 * * * *' && steps.poll.outputs.run_checks == 'true' && "
+        "steps.poll.outputs.has_targets == 'true') }}"
+    )
+    early = _step(control, "Update fleet dashboard issue")
+    assert "17 * * * *" not in early["if"]  # nosec B101
+
+
+def test_dashboard_refresh_uses_fresh_trusted_inputs_and_scoped_tokens() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    refresh = jobs["refresh-dashboard"]
+    assert refresh["permissions"] == {"contents": "read", "issues": "write"}  # nosec B101
+    assert "environment" not in refresh  # nosec B101
+    assert not SECRET_ENV_KEYS.intersection(refresh.get("env", {}))  # nosec B101
+    checkout = _step(refresh, "Checkout aio-fleet")
+    assert checkout["with"] == {"persist-credentials": False}  # nosec B101
+    assert not any("download-artifact" in s.get("uses", "") for s in refresh["steps"])  # nosec B101
+    assert _step(refresh, "Resolve GitHub App token")["id"] == "app-token"  # nosec B101
+    repos = _step(refresh, "Checkout dashboard repos")
+    update = _step(refresh, "Update fleet dashboard issue")
+    assert refresh["steps"].index(repos) < refresh["steps"].index(update)  # nosec B101
+    original = _step(jobs["control-plane"], "Checkout dashboard repos")
+    assert repos["run"] == original["run"]  # nosec B101
+    assert repos["env"] == original["env"]  # nosec B101
+    assert "--manifest fleet-dashboard.manifest.yml" in update["run"]  # nosec B101
+    assert "fleet-dashboard update --registry --write" in update["run"]  # nosec B101
+    assert update["env"]["AIO_FLEET_ISSUE_TOKEN"] == "${{ github.token }}"  # nosec B101
+    for key in ("AIO_FLEET_DASHBOARD_TOKEN", "AIO_FLEET_UPSTREAM_TOKEN"):
+        assert update["env"][key] == "${{ steps.app-token.outputs.token }}"  # nosec B101
+    assert not {"APP_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}.intersection(update["env"])  # nosec B101
+
+
 def test_alert_test_mode_uses_alert_webhook_secret_only() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text())
     on_config = workflow.get("on", workflow.get(True))

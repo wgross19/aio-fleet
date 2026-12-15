@@ -305,7 +305,8 @@ def _upstream_actions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         component = _safe_name(row.get("component", "aio") or "aio")
         if repo is None or component is None:
             continue
-        state = "blocked" if row.get("safety") == "blocked" else "queued"
+        safety = row.get("safety")
+        state = safety if safety in {"blocked", "pending"} else "queued"
         actions.append(
             _action(
                 kind="upstream-pr",

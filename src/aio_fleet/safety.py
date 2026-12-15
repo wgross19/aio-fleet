@@ -17,6 +17,7 @@ import defusedxml.ElementTree as ET
 from aio_fleet.checks import CHECK_NAME
 from aio_fleet.manifest import RepoConfig
 
+PENDING_CHECK_STATES = {"queued", "in_progress"}
 RISK_KEYWORDS = {
     "auth",
     "breaking",
@@ -110,6 +111,7 @@ def assess_upstream_pr(
     signed_state: str | None = None,
     check_state: str | None = None,
     inspect_release_notes: bool = True,
+    report_pending: bool = False,
 ) -> SafetyAssessment:
     pr_data = dict(pr) if pr else None
     if pr_number and pr_data is None:
@@ -133,6 +135,7 @@ def assess_upstream_pr(
         check_state=check_state,
         include_pr_checks=True,
         inspect_release_notes=inspect_release_notes,
+        report_pending=report_pending,
     )
 
 
@@ -163,6 +166,7 @@ def _assessment(
     check_state: str | None,
     include_pr_checks: bool,
     inspect_release_notes: bool,
+    report_pending: bool = False,
 ) -> SafetyAssessment:
     component = str(getattr(result, "component", "aio") if result else "aio")
     strategy = str(getattr(result, "strategy", "pr") if result else "pr")
@@ -209,9 +213,18 @@ def _assessment(
     elif result is not None and getattr(result, "updates_available", False):
         warnings.append("release notes inspection pending on dashboard refresh")
 
+    # The dashboard distinguishes waiting from failure. The CLI still requires success.
+    pending = False
     if include_pr_checks:
         state = check_state or _required_check_state(pr)
-        if state != "success":
+        pending = report_pending and state in PENDING_CHECK_STATES
+        if pending:
+            signals.append(f"{CHECK_NAME} check is {state}")
+            # BLOCKED can mean GitHub is waiting for this check. A conflict is independent.
+            merge_state = (pr or {}).get("mergeStateStatus")
+            if merge_state in {"DIRTY", "BEHIND"}:
+                failures.append(f"resolve PR state: {merge_state.lower()}")
+        elif state != "success":
             failures.append(f"{CHECK_NAME} check is {state}")
         signed = signed_state or _signed_state(repo, pr)
         if signed not in {"verified", "not-needed"}:
@@ -220,6 +233,8 @@ def _assessment(
     level = "ok"
     if failures:
         level = "blocked"
+    elif pending:
+        level = "pending"
     elif warnings:
         level = "warn"
     confidence = _confidence(level, signals, warnings)
@@ -618,6 +633,8 @@ def _runtime_check_name(name: str) -> bool:
 
 
 def _next_action(level: str, warnings: list[str], failures: list[str]) -> str:
+    if level == "pending":
+        return "wait for central check"
     if level == "blocked":
         return failures[0] if failures else "resolve safety failure before merge"
     if level == "warn":
@@ -628,7 +645,7 @@ def _next_action(level: str, warnings: list[str], failures: list[str]) -> str:
 
 
 def _confidence(level: str, signals: list[str], warnings: list[str]) -> float:
-    if level == "blocked":
+    if level in {"blocked", "pending"}:
         return 0.1
     if level == "manual":
         return 0.2
