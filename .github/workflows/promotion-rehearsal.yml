@@ -1,0 +1,39 @@
+name: Rehearse partial distribution
+on:
+  pull_request:
+    paths:
+      - .github/workflows/promotion-rehearsal.yml
+      - src/aio_fleet/promotion.py
+      - tests/test_promotion.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  loopback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Prepare two loopback-only registries
+        run: |
+          set -euo pipefail
+          python -m pip install '.[dev]'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          for port in 5111 5112; do
+            docker run -d --rm -p "127.0.0.1:$port:5000" \
+              registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+            curl -fsS --retry 10 --retry-connrefused "http://127.0.0.1:$port/v2/"
+          done
+          printf '%s\n' '[registry."127.0.0.1:5111"]' '  http = true' > "$RUNNER_TEMP/builder.toml"
+          docker buildx create --use --driver docker-container --driver-opt network=host \
+            --buildkitd-config "$RUNNER_TEMP/builder.toml" --bootstrap
+      - name: Simulate a lost acknowledgement between stable tag updates
+        env:
+          AIO_LOOPBACK_REGISTRIES: "1"
+        run: python -m pytest -vv tests/test_promotion.py
