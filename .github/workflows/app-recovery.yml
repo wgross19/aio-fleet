@@ -21,5 +21,11 @@ jobs:
           ref: cddd2f2620b873581900c84d0fb787e5f3ec7f13
           path: app
           persist-credentials: false
-      - run: docker build -t recovery:app app
+      - run: docker build -t recovery:base app
+      - name: Test this revision of the backup helper in the packaged app
+        run: |
+          docker build -t recovery:app -f - infra/runtime <<'DOCKER'
+          FROM recovery:base
+          COPY backup.py /usr/local/lib/aio-backup.py
+          DOCKER
       - run: bash infra/runtime/app-recovery.sh

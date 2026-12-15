@@ -55,7 +55,7 @@ def retention(names, daily=7, weekly=4):
     return {n for n in names if ID.fullmatch(n) and n.endswith("-scheduled")} - keep
 
 
-def inventory(root):
+def inventory(root, *, live_service=False):
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Missing or linked data directory")
     result = {}
@@ -65,6 +65,8 @@ def inventory(root):
             path = Path(directory) / name
             info = path.lstat()
             key = path.relative_to(root).as_posix()
+            if live_service and stat.S_ISSOCK(info.st_mode):
+                continue
             if stat.S_ISDIR(info.st_mode):
                 result[key] = "dir"
             elif stat.S_ISREG(info.st_mode):
@@ -81,15 +83,26 @@ def raise_error(exc):
     raise exc
 
 
-def checked_copy(old, new):
+def service_sockets(directory, names):
+    # Unix sockets are endpoints owned by a live process. Never follow links.
+    return {
+        name
+        for name in names
+        if stat.S_ISSOCK((Path(directory) / name).lstat().st_mode)
+    }
+
+
+def checked_copy(old, new, *, live_service=False):
     # A host can bind the backup volume a second time below application data.
     # Never recursively include the current staging directory.
     for directory, _, _ in os.walk(old, onerror=raise_error):
         if new.parent.samefile(directory):
             raise ValueError("Source and destination mounts overlap")
-    before = inventory(old)
-    shutil.copytree(old, new, symlinks=True)
-    if before != inventory(new) or before != inventory(old):
+    before = inventory(old, live_service=live_service)
+    shutil.copytree(
+        old, new, symlinks=True, ignore=service_sockets if live_service else None
+    )
+    if before != inventory(new) or before != inventory(old, live_service=live_service):
         raise ValueError("Files changed during copy. Quiesce writers and retry.")
 
 
@@ -168,7 +181,7 @@ def snapshot(root, app):
         if not mount(brain):
             raise ValueError("No persistent brain mount detected")
         for src, dst in [(home, "state"), (caddy, "caddy"), (brain, "brain")]:
-            checked_copy(src, root / dst)
+            checked_copy(src, root / dst, live_service=dst in {"state", "caddy"})
 
 
 def points(base):
