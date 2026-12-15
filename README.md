@@ -2,7 +2,7 @@
 
 Central control plane for building, validating, releasing, and publishing Unraid AIO application images.
 
-This repository is bootstrapped from the public AIO fleet framework. It is intentionally initialized with an empty `fleet.yml`. Add your own app repositories as they are created.
+Fleet manages FastCRW, GBrain and Honcho. The [daily release preview](docs/daily-release-preview.md) records eligible upstream releases without publishing. Existing protected release workflows remain in control. Read [saved template compatibility](docs/saved-templates.md) before changing a public interface.
 
 ## Architecture
 
