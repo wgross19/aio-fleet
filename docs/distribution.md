@@ -26,3 +26,20 @@ The product is the installable, recoverable application delivered through Unraid
 4. Reconcile outstanding protected publisher requests before enabling a mutually exclusive publishing path. Never approve an old run to clear a queue. Preserve existing protection for unrelated changes and keep registry credentials out of app code.
 5. With a per-channel lock, copy both versioned manifests before moving either stable tag. Re-read both registries after any ambiguous failure. Resume a partial update using the same digests. Never rebuild to reconcile delayed metadata.
 6. Verify public pulls, release notes, merged catalog content and the independent CA listing. Keep catalog propagation pending until verified. A late morning deadline cannot waive a failed gate.
+
+## Recovery of a partially published release
+
+The [release ledger](../src/aio_fleet/release_ledger.py) uses a separate
+fast-forward Git ref for each app. The [rehearsal](../.github/workflows/promotion-rehearsal.yml)
+uses a disposable Git remote and two loopback registries. It simulates loss of
+the first stable write acknowledgement and recreates both adapters. The
+ledger records the source plan, public floor, immutable image identities,
+previous registry state and the tags read back successfully. A new candidate
+cannot replace an unfinished transaction, even on a later day.
+
+Production has no writer for this ledger yet. A trusted controller must seed
+each cursor from independently verified publication history, hold a single
+writer lock through distribution, and collect fresh evidence at each step.
+A branch update alone cannot lock an external registry. A failed or delayed
+CA check leaves the release open and the prior completed window intact.
+Do not use the shadow journal as the production cursor.

@@ -1,0 +1,212 @@
+"""Release history on independent, fast-forward-only Git refs.
+
+Call only from a trusted checkout under a separate channel writer lock.
+The data records what a verified collector observed. It never grants permission
+to run app code, sign commits or use credentials. No scheduled writer is enabled.
+"""
+
+import json
+from datetime import date, timedelta
+
+from aio_fleet.journal import SHA, canonical, git, transaction
+from aio_fleet.promotion import Hold, reconcile
+from aio_fleet.public_release import APP_TESTS, DIGEST, VERSION, decide
+from aio_fleet.upstream import version_sort_key
+
+
+class Ledger:
+    def __init__(self, repo):
+        if repo.name not in APP_TESTS or repo.github_repo != "wgross19/" + repo.name:
+            raise Hold("Unenrolled ledger")
+        self.repo = repo
+        self.ref = "refs/heads/factory-release-" + repo.name
+        self.head = self._remote()
+        self.data = None
+        if self.head:
+            git("fetch", "--depth=1", "--no-tags", "origin", self.ref)
+            if git("rev-parse", "FETCH_HEAD") != self.head:
+                raise Hold("Concurrent fetch, reload ledger")
+            if git("ls-tree", "--name-only", self.head) != "release.json":
+                raise Hold("Unexpected ledger tree")
+            self.data = json.loads(git("show", self.head + ":release.json"))
+            if (
+                self.data["schema"] != 1
+                or self.data["repo"] != repo.github_repo
+                or not VERSION.fullmatch(self.data["floor"])
+            ):
+                raise Hold("Invalid release ledger")
+            active = self.data["active"]
+            if active and active["id"] != transaction(active["claim"]):
+                raise Hold("Damaged release reservation")
+
+    def _remote(self):
+        out = git(
+            "ls-remote", "--exit-code", "--refs", "origin", self.ref, allowed=(0, 2)
+        )
+        if not out:
+            return None
+        sha, ref = out.split()
+        if ref != self.ref or not SHA.fullmatch(sha):
+            raise Hold("Invalid remote ref")
+        return sha
+
+    def _save(self, data):
+        if self._remote() != self.head:
+            raise Hold("Stale writer, reload ledger")
+        encoded = canonical(data)
+        if encoded == canonical(self.data):
+            return
+        blob = git("hash-object", "-w", "--stdin", data=encoded + "\n")
+        tree = git("mktree", data=f"100644 blob {blob}\trelease.json\n")
+        commit = git(
+            "-c",
+            "user.name=Factory ledger",
+            "-c",
+            "user.email=factory@localhost",
+            "commit-tree",
+            tree,
+            *(["-p", self.head] if self.head else []),
+            "-m",
+            "Record stable release state",
+        )
+        git("push", "origin", f"{commit}:{self.ref}")
+        if self._remote() != commit:
+            raise Hold("Unexpected write acknowledgement, reload ledger")
+        self.head = commit
+        self.data = json.loads(encoded)
+
+    def seed(self, floor, closed):
+        """Bootstrap only with an independently verified floor and prior closed day."""
+        if self.head or not VERSION.fullmatch(floor):
+            raise Hold("Invalid initial release")
+        self._save(
+            dict(
+                schema=1,
+                repo=self.repo.github_repo,
+                floor=floor,
+                closed=date.fromisoformat(closed).isoformat(),
+                active=None,
+            )
+        )
+
+    def reserve(self, entry, version):
+        if not self.data:
+            raise Hold("Missing verified floor")
+        plan = entry["plan"]
+        selected = plan["candidate"]
+        if (
+            not selected
+            or transaction(plan) != entry["id"]
+            or plan["app"] != self.repo.name
+        ):
+            raise Hold("Missing or invalid frozen plan")
+        day = date.fromisoformat(plan["window_end"])
+        start = date.fromisoformat(plan["window_start"])
+        if (
+            start != date.fromisoformat(self.data["closed"]) + timedelta(days=1)
+            or start >= day
+            or entry["closed"] != (day - timedelta(days=1)).isoformat()
+            or self.data["floor"] != plan["previous"][0]
+            or selected["slot"] != f"{self.repo.name}/stable/{day}"
+            or not SHA.fullmatch(selected["upstream_sha"])
+            or not VERSION.fullmatch(version)
+            or version.rpartition("-aio.")[0] != selected["tag"]
+            or version_sort_key(selected["tag"])
+            <= version_sort_key(self.data["floor"].rpartition("-aio.")[0])
+        ):
+            raise Hold("Release floor, window or upstream mismatch")
+        claim = dict(
+            plan_id=entry["id"],
+            plan=plan,
+            slot=selected["slot"],
+            version=version,
+            upstream_sha=selected["upstream_sha"],
+            closed=entry["closed"],
+        )
+        key = transaction(claim)
+        if self.data["active"]:
+            if self.data["active"]["id"] != key or self._remote() != self.head:
+                raise Hold("Recover the in-flight release first")
+            return key
+        self._save(
+            {**self.data, "active": dict(id=key, claim=claim, image=None, verified=[])}
+        )
+        return key
+
+    def _active(self, key, state):
+        active = self.data["active"]
+        if (
+            not active
+            or key != active["id"]
+            or self._remote() != self.head
+            or any(
+                active["claim"][k] != state.get(k) for k in ("version", "upstream_sha")
+            )
+        ):
+            raise Hold("Inactive or mismatched release")
+        return active
+
+    def distribute(self, key, state, source, digest, targets, registry, guard):
+        active = self._active(key, state)
+        if not guard() or not DIGEST.fullmatch(digest):
+            raise Hold("Distribution lock or digest missing")
+        frozen = dict(
+            index=digest,
+            platforms=state["candidate"],
+            source=state["main_sha"],
+            previous={t.registry: t.previous for t in targets},
+        )
+        if active["image"] and active["image"] != frozen:
+            raise Hold("Cannot substitute a new build or stable baseline")
+        inputs = {
+            k: v
+            for k, v in state.items()
+            if k not in {"dockerhub", "ghcr", "stable_tags", "delivered_key"}
+        }
+        if decide(self.repo, inputs).action != "stage_dockerhub":
+            raise Hold("Missing qualification")
+        self._save({**self.data, "active": {**active, "image": frozen}})
+
+        def checkpoint(registry_name, tag, observed):
+            current = self._active(key, state)
+            if observed != digest or not guard():
+                raise Hold("Observation changed")
+            marks = sorted(set(current["verified"]) | {registry_name + "/" + tag})
+            self._save({**self.data, "active": {**current, "verified": marks}})
+
+        return reconcile(
+            self.repo,
+            state,
+            source,
+            digest,
+            targets,
+            registry,
+            lambda: guard() and self.head == self._remote(),
+            checkpoint,
+        )
+
+    def close(self, key, state):
+        active = self._active(key, state)
+        expected = {
+            reg + "/" + tag
+            for reg in ("ghcr", "dockerhub")
+            for tag in (state["version"], "latest")
+        }
+        image = active["image"]
+        if (
+            not image
+            or image["platforms"] != state.get("candidate")
+            or image["source"] != state.get("main_sha")
+            or set(active["verified"]) != expected
+            or decide(self.repo, state).notification != "passed"
+        ):
+            raise Hold("Distribution or public verification incomplete")
+        self._save(
+            {
+                **self.data,
+                "floor": state["version"],
+                "closed": active["claim"]["closed"],
+                "last": active,
+                "active": None,
+            }
+        )
