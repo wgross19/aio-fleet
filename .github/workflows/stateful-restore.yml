@@ -1,0 +1,46 @@
+name: Stateful application restore
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/stateful-restore.yml
+      - infra/runtime/stateful.py
+      - infra/runtime/fixture_provider.py
+      - tests/test_stateful.py
+permissions:
+  contents: read
+jobs:
+  restore:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        app: [gbrain-aio, honcho-aio]
+        include:
+          - app: gbrain-aio
+            sha: 37319e9f87f172fed1b14826dd6de0de178db9e8
+          - app: honcho-aio
+            sha: d9cdc943979421567f317d0c284e985e2763e4d4
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/${{ matrix.app }}
+          ref: ${{ matrix.sha }}
+          path: app
+          persist-credentials: false
+      - name: Build the pinned native wrapper
+        env:
+          APP_SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C app rev-parse HEAD)" = "$APP_SHA"
+          docker build -q -t restore:local app
+      - name: Verify populated backup, isolated restore and new writes
+        env:
+          APP: ${{ matrix.app }}
+        run: python3 infra/runtime/stateful.py

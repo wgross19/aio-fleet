@@ -6,6 +6,11 @@ on:
       - .github/workflows/candidate-rehearsal.yml
       - src/aio_fleet/candidate_rehearsal.py
       - tests/test_candidate_rehearsal.py
+      - infra/runtime/stateful.py
+      - infra/runtime/fixture_provider.py
+      - infra/runtime/gbrain-history.sh
+      - infra/runtime/honcho-history.py
+      - src/aio_fleet/fastcrw_probe.py
       - src/aio_fleet/qualified_transfer.py
       - src/aio_fleet/archive_audit.py
       - tests/test_qualified_transfer.py
@@ -102,6 +107,25 @@ jobs:
             honcho-aio) python3 -I infra/runtime/honcho-history.py ;;
             *) exit 1 ;;
           esac
+      - name: Restore the same verified native image before recording qualification
+        env:
+          APP: ${{ matrix.app }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          case "$APP" in
+            fastcrw-aio) exit 0 ;;
+            gbrain-aio|honcho-aio) ;;
+            *) exit 1 ;;
+          esac
+          config="$(jq -er --arg app "$APP" --arg arch "$ARCH" '
+            select(.app == $app and .platform == ("linux/" + $arch)) | .config
+          ' candidate.json)"
+          [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker image inspect --format '{{.Id}}' "$config")" = "$config"
+          docker tag "$config" restore:local
+          test "$(docker image inspect --format '{{.Id}}' restore:local)" = "$config"
+          python3 infra/runtime/stateful.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: observation-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-${{ matrix.arch }}
