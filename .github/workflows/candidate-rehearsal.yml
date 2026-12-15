@@ -1,0 +1,107 @@
+name: Isolated native app rehearsal
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/candidate-rehearsal.yml
+      - src/aio_fleet/candidate_rehearsal.py
+      - tests/test_candidate_rehearsal.py
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - id: plan
+        run: python -I -m aio_fleet.candidate_rehearsal matrix >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/${{ matrix.app }}
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
+      - name: Build one native archive with statements
+        env:
+          APP_SHA: ${{ matrix.sha }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          dir="$RUNNER_TEMP/candidate"
+          mkdir "$dir"
+          docker buildx build --platform "linux/$ARCH" --provenance=mode=max --sbom=true \
+            --output "type=oci,dest=$dir/image.tar" --metadata-file "$RUNNER_TEMP/build.json" \
+            -t factory/candidate:trial .
+          jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json" > "$dir/index"
+          sha256sum "$dir/image.tar" | cut -d' ' -f1 > "$dir/checksum"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  qualify:
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate/
+      - name: Verify archive, platform, source, SBOM, provenance and runtime config
+        env:
+          APP: ${{ matrix.app }}
+          APP_SHA: ${{ matrix.sha }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker run -d --rm -p 127.0.0.1:5111:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:5111/v2/
+          python -I -m aio_fleet.candidate_rehearsal verify
+      - name: Exercise the downloaded image without rebuilding
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          case "$APP" in
+            fastcrw-aio) python -I -m aio_fleet.fastcrw_probe ;;
+            gbrain-aio) bash infra/runtime/gbrain-history.sh ;;
+            honcho-aio) python3 -I infra/runtime/honcho-history.py ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: observation-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-${{ matrix.arch }}
+          path: candidate.json
+          retention-days: 30
+          if-no-files-found: error
