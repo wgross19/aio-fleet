@@ -124,13 +124,11 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install .
+      # A single match is unpacked directly under path. Fetch each app's
+      # complete set together so even amd64-only runs have two directories.
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          pattern: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-*
-          path: ${{ runner.temp }}/pairs/
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          pattern: observation-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-*
+          pattern: "*-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-*"
           path: ${{ runner.temp }}/pairs/
       - name: Assemble qualified platforms and resume an interrupted loopback transfer
         env:

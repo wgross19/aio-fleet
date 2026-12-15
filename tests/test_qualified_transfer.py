@@ -1,3 +1,4 @@
+import fnmatch
 import json
 import shutil
 import zipfile
@@ -163,6 +164,25 @@ def test_separate_transfer_job():
         if "download-artifact@" in s.get("uses", "")
     ]
     assert downloads == [
-        k + "-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-*"
-        for k in ["candidate", "observation"]
+        "*-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-*"
     ]
+    # One matching artifact is flattened. Even a one-platform app must
+    # receive the two artifacts in one invocation.
+    for app in qt.FIXTURES:
+        pattern = (
+            downloads[0]
+            .replace("${{ github.run_id }}", "42")
+            .replace("${{ github.run_attempt }}", "1")
+            .replace("${{ matrix.app }}", app)
+        )
+        all_names = [
+            f"{kind}-42-1-{row['app']}-{row['arch']}"
+            for row in qt.matrix()["include"]
+            for kind in ("candidate", "observation")
+        ]
+        matches = fnmatch.filter(
+            all_names + ["candidate-42-2-" + app + "-amd64", "transfer-42-1-" + app],
+            pattern,
+        )
+        assert len(matches) == (2 if app == "fastcrw-aio" else 4)
+        assert all("-42-1-" + app + "-" in m for m in matches)
