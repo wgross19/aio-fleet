@@ -62,6 +62,10 @@ def test_no_external_copy(monkeypatch, runner, host):
         "duplicate",
         "tool_error",
         "unstructured",
+        "no_schema",
+        "disagree",
+        "invalid_json",
+        "claimed_schema",
         "search",
         "render",
         "success",
@@ -103,6 +107,11 @@ def test_mcp_handshake_and_results(monkeypatch, fault):
             if fault == "duplicate":
                 names.append("crw_search")
             result = {"tools": [{"name": name} for name in names]}
+            for desc in result["tools"]:
+                if (
+                    desc["name"] == "crw_search" and fault != "no_schema"
+                ) or fault == "claimed_schema":
+                    desc["outputSchema"] = {"type": "object"}
         else:
             assert method == "tools/call"
             request = params["params"]
@@ -121,8 +130,15 @@ def test_mcp_handshake_and_results(monkeypatch, fault):
             data["success"] = fault != "success"
             result = {
                 "isError": fault == "tool_error",
-                "structuredContent": None if fault == "unstructured" else data,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "bad" if fault == "invalid_json" else json.dumps(data),
+                    }
+                ],
             }
+            if request["name"] == "crw_search" and fault != "unstructured":
+                result["structuredContent"] = {} if fault == "disagree" else data
         doc = {
             "jsonrpc": "2.0",
             "id": True if fault == "boolean" else 9 if fault == "id" else params["id"],

@@ -144,13 +144,35 @@ def verify_mcp(name, workloads):
         if names.count(tool) != 1:
             raise RuntimeError("Missing or ambiguous MCP tool " + tool)
         result = rpc(name, "tools/call", {"name": tool, "arguments": request}, ident)
-        data = result.get("structuredContent")
+        # This server sends a JSON text block for both tools. Only tools
+        # with an output schema promise a second, structured representation.
+        descriptor = tools[names.index(tool)]
+        blocks = result.get("content", [])
         if (
             result.get("isError", False) is not False
-            or not isinstance(data, dict)
-            or data.get("success", True) is not True
+            or not isinstance(blocks, list)
+            or len(blocks) != 1
+            or blocks[0].get("type") != "text"
+            or not isinstance(blocks[0].get("text"), str)
         ):
             raise RuntimeError("MCP tool failed " + tool)
+        try:
+            data = json.loads(blocks[0]["text"])
+        except ValueError:
+            raise RuntimeError("Invalid MCP text result " + tool) from None
+        if (
+            not isinstance(data, dict)
+            or data.get("success", True) is not True
+            or (
+                tool == "crw_search"
+                and not isinstance(descriptor.get("outputSchema"), dict)
+            )
+            or (
+                ("outputSchema" in descriptor or "structuredContent" in result)
+                and result.get("structuredContent") != data
+            )
+        ):
+            raise RuntimeError("Inconsistent MCP tool result " + tool)
         payload = data.get("markdown") if endpoint == "scrape" else json.dumps(data)
         if not isinstance(payload, str) or not all(
             marker in payload for marker in markers
