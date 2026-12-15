@@ -74,7 +74,13 @@ def verify(name, url):
         ("search", {"query": "orbital", "limit": 1}, ["OrbitalFixture572"]),
         (
             "scrape",
-            {"url": url + "/article", "formats": ["markdown"]},
+            {
+                "url": url + "/article",
+                "formats": ["markdown"],
+                "renderJs": True,
+                "waitFor": 250,
+                "onlyMainContent": False,
+            },
             ["FlightMarker223", "DynamicMarker917"],
         ),
     ]:
@@ -127,6 +133,10 @@ def exercise(candidate, version, ref):
             "CRW_SEARCH__SEARXNG_URL=" + url,
             "-e",
             "CRW_RENDERER__MODE=lightpanda",
+            # Upstream's explicit integration-test mode. This isolated network
+            # contains only the test fixture. No ports are published to the host.
+            "-e",
+            "CRW_ALLOW_LOOPBACK_FOR_TESTS=1",
         ]
         for path in ("/config", "/data"):
             volume = docker("volume", "create", key + path[1:])
