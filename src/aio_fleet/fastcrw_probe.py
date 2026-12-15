@@ -159,7 +159,56 @@ def verify_mcp(name, workloads):
         print("Verified MCP", tool, flush=True)
 
 
-def verify(name, url):
+def verify_keyed(name, api_key, workloads):
+    # Only this disposable, isolated instance uses the generated test key.
+    def post(item, token):
+        endpoint, request, _ = item
+        auth = ["-H", "Authorization: Bearer " + token] if token else []
+        raw = docker(
+            "exec",
+            name,
+            "curl",
+            "--max-time",
+            "60",
+            "--max-filesize",
+            "1048576",
+            "-sS",
+            "-H",
+            "Content-Type: application/json",
+            *auth,
+            "--write-out",
+            r"\n%{http_code}",
+            "-d",
+            json.dumps(request),
+            "http://127.0.0.1:3000/v1/" + endpoint,
+        )
+        body, _, status = raw.rpartition("\n")
+        return status, body
+
+    search, scrape = workloads
+    for token in (None, "invalid-fixture"):
+        if post(scrape, token)[0] != "401":
+            raise RuntimeError("Expected protected REST endpoint")
+    status, body = post(search, api_key)
+    disabled = json.loads(body)
+    if (
+        status != "503"
+        or disabled.get("success") is not False
+        or disabled.get("errorCode") != "search_disabled"
+    ):
+        raise RuntimeError("Expected missing search provider")
+    status, body = post(scrape, api_key)
+    result = json.loads(body)
+    if (
+        status != "200"
+        or result.get("success") is not True
+        or not all(marker in result["data"]["markdown"] for marker in scrape[2])
+    ):
+        raise RuntimeError("Authenticated scrape failed without search")
+    print("Verified API key enforcement and rendering without search", flush=True)
+
+
+def verify(name, url, *, api_key=None):
     workloads = [
         ("search", {"query": "orbital", "limit": 1}, ["OrbitalFixture572"]),
         (
@@ -174,6 +223,8 @@ def verify(name, url):
             ["FlightMarker223", "DynamicMarker917"],
         ),
     ]
+    if api_key:
+        return verify_keyed(name, api_key, workloads)
     for endpoint, request, markers in workloads:
         print(f"Checking {endpoint}", flush=True)
         raw = docker(
@@ -251,7 +302,7 @@ def restore_fixture(source, candidate):
     ]
 
 
-def exercise(candidate, version, ref, *, legacy=False):
+def exercise(candidate, version, ref, *, legacy=False, keyed=False):
     with ExitStack() as stack:
         key = "trial-" + secrets.token_hex(8)
         docker("network", "create", "--internal", key)
@@ -263,6 +314,7 @@ def exercise(candidate, version, ref, *, legacy=False):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
         url = f"http://{gateway}:{server.server_port}"
+        api_key = secrets.token_hex(24) if keyed else None
         args = [
             "--network",
             key,
@@ -273,7 +325,9 @@ def exercise(candidate, version, ref, *, legacy=False):
             "--memory-swap",
             "3g",
             "-e",
-            "CRW_SEARCH__SEARXNG_URL=" + url,
+            "CRW_AUTH__API_KEYS=" + api_key
+            if api_key
+            else "CRW_SEARCH__SEARXNG_URL=" + url,
             "-e",
             "CRW_RENDERER__MODE=lightpanda",
             # Upstream's explicit integration-test mode. This isolated network
@@ -340,7 +394,7 @@ def exercise(candidate, version, ref, *, legacy=False):
                         if docker("exec", key, "cat", path) != expected:
                             raise RuntimeError("Storage continuity failed")
                 docker("exec", key, "aio", "doctor", "--json")
-                verify(key, url)
+                verify(key, url, api_key=api_key)
                 print("after workload", sample(key, APP), flush=True)
                 docker(
                     "exec",
@@ -372,7 +426,7 @@ def main():
     candidate = docker("image", "inspect", "-f", "{{.Id}}", "rehearsal:local")
     print("Local image config ID", candidate, flush=True)
     failures = []
-    cases = [("clean", None, False)]
+    cases = [("clean", None, False), ("keyed", None, False)]
     cases.extend((v, d, legacy) for v, d in PRIOR.items() for legacy in (False, True))
     for version, digest, legacy in cases:
         if legacy:
@@ -383,6 +437,7 @@ def main():
                 version,
                 "dub19/fastcrw-aio@" + digest if digest else None,
                 legacy=legacy,
+                keyed=version == "keyed",
             )
         except (
             RuntimeError,

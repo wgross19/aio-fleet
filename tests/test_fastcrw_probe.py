@@ -145,3 +145,49 @@ def test_mcp_handshake_and_results(monkeypatch, fault):
             "tools/call",
             "tools/call",
         ]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "unauthenticated", "wrong_key", "provider", "error", "scrape", "render"],
+)
+def test_keyed_without_search(monkeypatch, fault):
+    calls = []
+
+    def docker(*args):
+        calls.append(args[-1])
+        if len(calls) <= 2:
+            assert ("Authorization: Bearer invalid-fixture" in args) == (
+                len(calls) == 2
+            )
+            if (len(calls) == 1 and fault == "unauthenticated") or (
+                len(calls) == 2 and fault == "wrong_key"
+            ):
+                return "{}\n200"
+            return "{}\n401"
+        assert "Authorization: Bearer trial" in args
+        if args[-1].endswith("/search"):
+            if fault == "error":
+                return '{"success":false,"errorCode":"unavailable"}\n503'
+            return '{"success":false,"errorCode":"search_disabled"}\n' + (
+                "200" if fault == "provider" else "503"
+            )
+        if fault == "render":
+            return '{"success":true,"data":{"markdown":"FlightMarker223"}}\n200'
+        return (
+            '{"success":true,"data":{"markdown":"FlightMarker223 DynamicMarker917"}}\n'
+            + ("401" if fault == "scrape" else "200")
+        )
+
+    monkeypatch.setattr(probe, "docker", docker)
+    if fault:
+        with pytest.raises(RuntimeError):
+            probe.verify("trial", "http://fixture", api_key="trial")
+    else:
+        probe.verify("trial", "http://fixture", api_key="trial")
+        assert [url.rsplit("/", 1)[1] for url in calls] == [
+            "scrape",
+            "scrape",
+            "search",
+            "scrape",
+        ]
