@@ -6,6 +6,8 @@ on:
       - .github/workflows/channel-audit.yml
       - src/aio_fleet/channel_audit.py
       - tests/test_channel_audit.py
+      - src/aio_fleet/image_statements.py
+      - tests/test_image_statements.py
       - docs/legacy-channels.json
 permissions:
   contents: read
@@ -34,7 +36,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            python -m aio_fleet.channel_audit --inventory
+            python -m aio_fleet.channel_audit --inventory --statements
           else
             python -m aio_fleet.channel_audit
           fi

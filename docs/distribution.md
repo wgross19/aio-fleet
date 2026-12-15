@@ -118,3 +118,19 @@ queue values and reject cancellation on a multi-entry queue.
 This serializes these two Fleet jobs only. It cannot fence old workflow
 revisions, another repository or a direct credential holder. The production
 controller still needs exclusive credentials and a durable channel lock.
+
+## Check published image statements
+
+With the catalog checkout used by the channel audit workflow, run
+`python -m aio_fleet.channel_audit --inventory --statements`. This reads
+the pinned historical indexes and the attached BuildKit statements on
+both registries. It verifies descriptor sizes and hashes, platform
+subjects, SPDX package presence, SLSA provenance, the claimed Fleet
+builder and the source commit against the GitHub release and tag.
+For manual builds it also checks the recorded publishing run ID.
+Only summary fields and digests are reported.
+
+Treat these as historical observations. Matching unsigned statements
+cannot prove who produced an artifact or that the software inventory is
+complete. Require an independently trusted build receipt and test the
+same immutable platform image before any future promotion.

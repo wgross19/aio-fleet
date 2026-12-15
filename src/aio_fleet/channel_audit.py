@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from aio_fleet.image_statements import audit
 from aio_fleet.manifest import load_manifest
 from aio_fleet.nightly import prior_releases
 from aio_fleet.promotion import Hold, Skopeo, verify
@@ -113,6 +114,11 @@ def main():
         action="store_true",
         help="Include the separately pinned November manual publishes. No cutover.",
     )
+    parser.add_argument(
+        "--statements",
+        action="store_true",
+        help="Check SPDX and provenance against exact public platform and source digests.",
+    )
     args = parser.parse_args()
     legacy = (
         json.loads(Path("docs/legacy-channels.json").read_text())
@@ -133,6 +139,8 @@ def main():
             report = inspect_channel(
                 repo, prior_releases(repo), rows, Skopeo().read, legacy.get(app)
             )
+            if args.statements:
+                report["observed_statements"] = audit(repo, report, legacy.get(app))
             if report["additional_upgrade_required"]:
                 print(
                     f"::warning::{app} production held. Additional upgrade required from {legacy[app]['source_tag']}."
