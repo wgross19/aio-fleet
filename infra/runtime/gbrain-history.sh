@@ -32,6 +32,25 @@ trial() (
       -e POSTGRES_USER=gbrain -e POSTGRES_DB=gbrain -e POSTGRES_PASSWORD \
       -e GBRAIN_ADMIN_BOOTSTRAP_TOKEN -e GBRAIN_LAN_BIND=127.0.0.1 \
       -e GBRAIN_PUBLIC_URL=https://127.0.0.1:3132 "$1"
+    # This exact historical image cannot serve HTTPS on native ARM64.
+    # Prove the defect and seed the database it actually started. Require
+    # HTTPS on both replacement boots and never report the old image healthy.
+    if [[ "$1" == "$source_image" && "$arch" == arm64 &&
+          "${2:-}" == v0.60.607.0-aio.1 ]]; then
+      machine="$(docker exec "$name" od -An -tu2 -j18 -N2 /usr/bin/caddy | tr -d '[:space:]')"
+      echo "Old Caddy ELF machine $machine"
+      test "$machine" = 62
+      for _ in {1..60}; do
+        if [[ "$(sql 'SHOW data_directory' 2>/dev/null || true)" == /data/aio/data/postgres ]] &&
+           docker logs "$name" 2>&1 | grep -i 'exec format error' >/dev/null; then
+          echo "::warning::Historical arm64 HTTPS is broken. Testing recovery of its populated storage only."
+          return 0
+        fi
+        sleep 2
+      done
+      echo "No reproducible legacy cluster and architecture failure" >&2
+      return 1
+    fi
     for _ in {1..90}; do
       if docker exec "$name" curl -kfsS --max-time 3 https://127.0.0.1:3132/health >/dev/null 2>&1; then
         return 0
@@ -50,7 +69,7 @@ trial() (
     docker stop "$name"
     docker rm -v "$name"
   }
-  start "$source_image"
+  start "$source_image" "$1"
   sql 'CREATE TABLE history_probe AS SELECT 301 AS proof'
   docker exec "$name" gosu gbrain sh -ec 'echo original >/source/brain/history.md'
   stop
@@ -66,7 +85,11 @@ trial() (
   test "$(docker exec "$name" gosu gbrain cat /source/brain/after.md)" = retained
   docker exec "$name" aio doctor --json
   stop
-  echo "Verified $1 $arch including recreation"
+  if [[ "$1" == v0.60.607.0-aio.1 && "$arch" == arm64 ]]; then
+    echo "Recovered $1 arm64 storage after failed HTTPS startup and verified recreation"
+  else
+    echo "Verified $1 $arch including recreation"
+  fi
 )
 failed=0
 while read -r version amd64 arm64; do
