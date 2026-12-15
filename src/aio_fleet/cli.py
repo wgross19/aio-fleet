@@ -60,6 +60,7 @@ from aio_fleet.checks import (
     check_external_id,
     check_run_payload,
     check_run_satisfied,
+    existing_check_run,
     upsert_check_run,
 )
 from aio_fleet.cleanup import CleanupFinding, cleanup_findings, remove_cleanup_findings
@@ -1182,6 +1183,9 @@ def cmd_check_run(args: argparse.Namespace) -> int:
 
 def cmd_poll(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
+    unseen = getattr(args, "unseen_prs_only", False)
+    if unseen and (not args.no_main or args.no_prs or args.create_checks):
+        raise ValueError("Unseen checks require PR-only discovery without writes")
     targets = poll_targets(
         manifest,
         include_prs=not args.no_prs,
@@ -1189,7 +1193,12 @@ def cmd_poll(args: argparse.Namespace) -> int:
     )
     emitted: list[dict[str, object]] = []
     for target in targets:
-        if args.missing_checks_only and check_run_satisfied(
+        if unseen:
+            if target.event != "pull_request" or target.publish or target.publish_components:
+                raise ValueError("Unexpected non-PR or publishing target")
+            if existing_check_run(target.repo, sha=target.sha, event=target.event) is not None:
+                continue
+        elif args.missing_checks_only and check_run_satisfied(
             target.repo, sha=target.sha, event=target.event
         ):
             continue
@@ -6215,6 +6224,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     poll = sub.add_parser("poll")
     poll.add_argument("--no-prs", action="store_true")
+    poll.add_argument("--unseen-prs-only", action="store_true")
     poll.add_argument("--no-main", action="store_true")
     poll.add_argument("--create-checks", action="store_true")
     poll.add_argument("--missing-checks-only", action="store_true")

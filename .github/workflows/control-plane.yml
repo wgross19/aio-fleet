@@ -3,6 +3,13 @@ name: AIO Fleet Control Plane
 #checkov:skip=CKV_GHA_7:workflow_dispatch inputs are the intentional control-plane entry point; repo and sha are validated before checkout
 #checkov:skip=CKV_SECRET_6:poll checkout auth is a runtime-generated masked GitHub App token, not a literal secret
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/control-plane.yml
+      - src/aio_fleet/validators.py
+      - src/aio_fleet/control_plane.py
+      - src/aio_fleet/ca_quality.py
   schedule:
     - cron: 17 * * * *
     - cron: 43 10 * * *
@@ -133,7 +140,7 @@ jobs:
 
       - name: Resolve GitHub App token
         id: app-token
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'alert-test') || github.event_name == 'issues' }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wgross19/aio-fleet') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'alert-test') || github.event_name == 'issues' }}
         env:
           AIO_FLEET_APP_CLIENT_ID: ${{ vars.AIO_FLEET_APP_CLIENT_ID }}
           AIO_FLEET_APP_ID: ${{ secrets.AIO_FLEET_APP_ID }}
@@ -227,17 +234,20 @@ jobs:
 
       - name: Poll active repos
         id: poll
-        if: ${{ github.event.schedule == '17 * * * *' || inputs.mode == 'poll' }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wgross19/aio-fleet') || github.event.schedule == '17 * * * *' || inputs.mode == 'poll' }}
         env:
           CREATE_CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.create_checks || false }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
-          RUN_CHECKS: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+          RUN_CHECKS: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wgross19/aio-fleet') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           AIO_FLEET_CHECK_TOKEN: ${{ steps.app-token.outputs.token }}
         #checkov:skip=CKV_SECRET_6:the script handles a masked runtime GitHub App token for checkout auth
         run: |
           set -euo pipefail
           args=(poll --format json)
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            args+=(--no-main --unseen-prs-only)
+          fi
           if [[ "${RUN_CHECKS}" == "true" ]]; then
             args+=(--missing-checks-only)
           fi
@@ -1921,7 +1931,7 @@ jobs:
     needs:
       - control-plane
       - poll-checks
-    if: ${{ always() && needs.control-plane.outputs.poll_run_checks == 'true' && needs.control-plane.outputs.poll_has_publish_targets == 'true' && needs.poll-checks.result == 'success' }}
+    if: ${{ always() && github.event_name != 'push' && needs.control-plane.outputs.poll_run_checks == 'true' && needs.control-plane.outputs.poll_has_publish_targets == 'true' && needs.poll-checks.result == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: registry-publish
