@@ -1,0 +1,40 @@
+name: Public image observations
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - src/aio_fleet/baselines.py
+      - .github/workflows/baselines.yml
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [fastcrw-aio, honcho-aio, gbrain-aio]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        exclude:
+          - app: fastcrw-aio
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - name: Observe prior images on an isolated runner
+        env:
+          APP: ${{ matrix.app }}
+        run: python -m aio_fleet.baselines "$APP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: observations-${{ matrix.app }}-${{ matrix.runner }}
+          path: observations.json
+          retention-days: 30
+          if-no-files-found: error
