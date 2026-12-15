@@ -135,6 +135,16 @@ cannot prove who produced an artifact or that the software inventory is
 complete. Require an independently trusted build receipt and test the
 same immutable platform image before any future promotion.
 
+## Waiting for publisher review
+
+The app publishers check Fleet main after checkout, before registry login and
+before the publish action. The action separately checks the app checkout
+against app main. The private identity check verifies Fleet main before
+using the replacement credentials. If the reviewed revision is stale or
+cannot be confirmed, validate a new run on current main. Existing workflow
+runs retain their original code. These checks cannot lock the branch or
+prevent concurrent writes during a transfer.
+
 ## Staging a replacement Docker Hub publisher
 
 The public images stay in the owner's personal namespace. Use a dedicated

@@ -1045,7 +1045,7 @@ jobs:
     # Kept inline with poll-registry-publish because both jobs must bind their
     # own protected registry-publish environment and job-scoped package writer.
     needs: control-plane
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'control-check' && inputs.publish && !inputs.dry_run && needs.control-plane.outputs.manual_control_check_outcome == 'success' }}
+    if: ${{ github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'control-check' && inputs.publish && !inputs.dry_run && needs.control-plane.outputs.manual_control_check_outcome == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: registry-publish
@@ -1061,6 +1061,9 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Require current Fleet main after review
+        run: bash .github/scripts/require-current-publisher.sh
 
       # Do not cache in publish jobs; avoids release-path cache poisoning.
       - name: Set up Python
@@ -1090,6 +1093,9 @@ jobs:
           fi
           echo "::add-mask::${token}"
           printf 'token=%s\n' "${token}" >> "${GITHUB_OUTPUT}"
+
+      - name: Require current Fleet main before registry login
+        run: bash .github/scripts/require-current-publisher.sh
 
       - name: Prepare Docker auth config
         run: |
@@ -1224,6 +1230,9 @@ jobs:
           set -euo pipefail
           git -C app-repo reset --hard "${TARGET_SHA}"
           git -C app-repo clean -ffd
+
+      - name: Require current Fleet main before image publication
+        run: bash .github/scripts/require-current-publisher.sh
 
       - name: Publish registry images
         id: registry-publish
@@ -1945,7 +1954,7 @@ jobs:
     needs:
       - control-plane
       - poll-checks
-    if: ${{ always() && github.event_name != 'push' && needs.control-plane.outputs.poll_run_checks == 'true' && needs.control-plane.outputs.poll_has_publish_targets == 'true' && needs.poll-checks.result == 'success' }}
+    if: ${{ github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && always() && github.event_name != 'push' && needs.control-plane.outputs.poll_run_checks == 'true' && needs.control-plane.outputs.poll_has_publish_targets == 'true' && needs.poll-checks.result == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: registry-publish
@@ -1970,6 +1979,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Require current Fleet main after review
+        run: bash .github/scripts/require-current-publisher.sh
+
       # Do not cache in publish jobs; avoids release-path cache poisoning.
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -1980,6 +1992,9 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -e ".[dev]"
+
+      - name: Require current Fleet main before registry login
+        run: bash .github/scripts/require-current-publisher.sh
 
       - name: Prepare Docker auth config
         run: |
@@ -2170,6 +2185,9 @@ jobs:
           set -euo pipefail
           git -C app-repo reset --hard "${TARGET_SHA}"
           git -C app-repo clean -ffd
+
+      - name: Require current Fleet main before image publication
+        run: bash .github/scripts/require-current-publisher.sh
 
       - name: Publish registry images
         id: poll-registry-publish

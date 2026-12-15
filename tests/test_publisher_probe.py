@@ -16,9 +16,16 @@ def test_trusted_manual_only():
     job = flow["jobs"]["verify"]
     assert job["environment"] == "registry-publish"
     assert "refs/heads/main" in job["if"] and "wgross19/aio-fleet" in job["if"]
-    checkout, verify = job["steps"]
+    checkout, guard, verify = job["steps"]
     assert checkout["with"]["persist-credentials"] is False
-    assert checkout["with"]["sparse-checkout"] == "src/aio_fleet/publisher_probe.py"
+    assert checkout["with"]["sparse-checkout"].splitlines() == [
+        "src/aio_fleet/publisher_probe.py",
+        ".github/scripts/require-current-publisher.sh",
+    ]
+    assert guard == {
+        "name": "Require current Fleet main after review",
+        "run": "bash .github/scripts/require-current-publisher.sh",
+    }
     assert "secrets.DOCKERHUB_" not in text and "github.token" not in text
     assert (
         text.count("secrets.") == 2
