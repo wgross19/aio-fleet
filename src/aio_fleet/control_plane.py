@@ -140,6 +140,28 @@ def central_check_steps(
     install = _install_test_dependencies_step(repo.path)
     if registry_publish_enabled and include_publish_steps:
         steps.append(_registry_publish_preflight_step(manifest_args))
+    # Fail static policy before installing app dependencies or starting Docker.
+    if include_app_checks and include_trunk:
+        steps.append(
+            Step(
+                "trunk",
+                [
+                    sys.executable,
+                    "-m",
+                    "aio_fleet.cli",
+                    *manifest_args,
+                    "trunk",
+                    "run",
+                    "--repo",
+                    repo.name,
+                    "--repo-path",
+                    str(repo.path),
+                    "--no-fix",
+                ],
+                trusted_cwd,
+                inherit_secrets=False,
+            )
+        )
     if include_app_checks and install is not None:
         steps.append(Step(**{**install.__dict__, "inherit_secrets": False}))
     generator = str(repo.get("generator_check_command", "") or "").strip()
@@ -198,27 +220,6 @@ def central_check_steps(
                 timeout_seconds=_repo_timeout_seconds(
                     repo, "integration_timeout_seconds", default=1800
                 ),
-                inherit_secrets=False,
-            )
-        )
-    if include_app_checks and include_trunk:
-        steps.append(
-            Step(
-                "trunk",
-                [
-                    sys.executable,
-                    "-m",
-                    "aio_fleet.cli",
-                    *manifest_args,
-                    "trunk",
-                    "run",
-                    "--repo",
-                    repo.name,
-                    "--repo-path",
-                    str(repo.path),
-                    "--no-fix",
-                ],
-                trusted_cwd,
                 inherit_secrets=False,
             )
         )

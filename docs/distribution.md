@@ -1,0 +1,28 @@
+# Public CA release readiness
+
+The product is the installable, recoverable application delivered through Unraid Community Applications. A successful build alone establishes very little about a user's next update. Do not remove the existing production reviewer to activate automatic releases.
+
+## What runs today
+
+- The [stable checkpoint](../.github/workflows/stable-checkpoint.yml) resolves release metadata. The [daily window](daily-release-preview.md) closes at midnight Eastern. A checkpoint records an observation. It does not replace the release ledger.
+- The [control plane](../.github/workflows/control-plane.yml) checks app pull requests through the existing GitHub App. Trusted changes on Fleet main to the workflow or validation policy can also pick up unseen PRs. This event ignores main-branch app commits, existing check runs and all publishing jobs.
+- The [catalog report](https://github.com/wgross19/awesome-unraid/actions/workflows/reliability.yml) distinguishes an attempted candidate, a verified release, the served CA fields and change notes in linked XML. A missing receipt stays unverified.
+- Review the [historical image observations](https://github.com/wgross19/awesome-unraid/blob/main/docs/image-observations.md). The prior GBrain arm64 release and Honcho offline startup failures need a documented, tested recovery route. Keep old saved settings unchanged during replay. A boot that needs a new variable fails the compatibility gate.
+
+## Evidence and limits
+
+| Exercise | What it verifies | What still requires a real candidate |
+|---|---|---|
+| [Credentials and diagnostics](../infra/runtime/aio.rs) | Profile-specific output, local listener and mount checks, fixed diagnostic fields | Provider auth, integration requests and user storage continuity |
+| [Recovery](../infra/runtime/recovery-test.sh) | PostgreSQL 17 restore, recovered Redis data and files, independent writes after restart | Populated app API, all supported saved templates, interrupted migration |
+| [Distribution](../tests/test_promotion.py) | Exact OCI manifest copy, rejected conflicts and restart after one registry moves | Production lock, scope and provenance verification, destination pulls and service probes |
+| [Release decision](../src/aio_fleet/public_release.py) | Reject missing or inconsistent observations | A trusted collector must supply facts. A JSON flag from an app never authorizes publication. |
+
+## Cutover order
+
+1. Freeze a candidate per app and local day with the verified stable floor, upstream commit, dependency pins and both previous releases. Reject a moved or withdrawn tag. Keep the last successful watermark until the transaction closes.
+2. Produce signed, allowlisted source and release changes. Validate the exact bot, base, head and Fleet check issuer. Revalidate the resulting merge SHA.
+3. Build each native platform once in isolation. Bind SBOM, provenance, tests, resources and upgrade receipts to those digests. Require real service operations, retention of existing credentials, supported historical XML and populated backup recovery. FastCRW goes first, then Honcho and GBrain.
+4. Reconcile outstanding protected publisher requests before enabling a mutually exclusive publishing path. Never approve an old run to clear a queue. Preserve existing protection for unrelated changes and keep registry credentials out of app code.
+5. With a per-channel lock, copy both versioned manifests before moving either stable tag. Re-read both registries after any ambiguous failure. Resume a partial update using the same digests. Never rebuild to reconcile delayed metadata.
+6. Verify public pulls, release notes, merged catalog content and the independent CA listing. Keep catalog propagation pending until verified. A late morning deadline cannot waive a failed gate.
