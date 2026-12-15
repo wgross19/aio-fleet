@@ -147,7 +147,7 @@ def copy_restore(image, app, point, recovery, target):
     )
     # The data helper has only the read-only staged restore and empty, new volumes.
     script = """
-        for dir do test -z "$(ls -A "$dir")" || exit 1; done
+        for dir do test -z "$(ls -A "$dir")" || { echo 'Target not empty' >&2; exit 1; }; done
         cd "/input/$POINT"
     """
     if app == GBRAIN:
@@ -175,7 +175,16 @@ def copy_restore(image, app, point, recovery, target):
         "POINT=" + point,
         "-v",
         recovery + ":/input:ro",
-        *mounts(target),
+        # Docker populates empty volumes with image files (including skeleton
+        # files in Honcho's home) unless copying is disabled on the first mount.
+        *(
+            value
+            for path, volume in target.items()
+            for value in (
+                "--mount",
+                f"type=volume,src={volume},dst={path},volume-nocopy",
+            )
+        ),
         image,
         "-ec",
         script,

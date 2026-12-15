@@ -145,3 +145,16 @@ def test_gbrain_edits_must_supply_the_read_revision(monkeypatch):
     trial.write_page("restored", "new", "known-revision")
     assert calls[0][-2:] == ("--expected-revision", "known-revision")
     assert "--force" not in calls[0]
+
+
+@pytest.mark.parametrize("app", [trial.HONCHO, trial.GBRAIN])
+def test_copy_only_into_empty_volumes(monkeypatch, app):
+    calls = []
+    monkeypatch.setattr(trial, "docker", lambda *args: calls.append(args))
+    target = {path: str(i) for i, path in enumerate(trial.MOUNTS[app])}
+    trial.copy_restore("image", app, "20261215T120000Z-manual", "input", target)
+    (command,) = calls
+    assert "input:/input:ro" in command
+    for path, vol in target.items():
+        assert f"type=volume,src={vol},dst={path},volume-nocopy" in command
+    assert any("Target not empty" in arg for arg in command)
