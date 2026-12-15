@@ -82,3 +82,29 @@ def test_lock_and_invalid_inputs(storage):
             b.stamp(name)
     with pytest.raises(ValueError):
         b.retention([], -1, 0)
+
+
+def test_live_service_sockets_are_ephemeral(tmp_path, monkeypatch):
+    import os
+    import socket
+
+    monkeypatch.chdir(tmp_path)
+    src = tmp_path / "state"
+    src.mkdir()
+    (src / "persist").write_text("keep")
+    with socket.socket(socket.AF_UNIX) as endpoint:
+        endpoint.bind("state/runtime.sock")
+        with pytest.raises(ValueError, match="special"):
+            b.checked_copy(src, tmp_path / "user-data")
+        target = tmp_path / "copy"
+        b.checked_copy(src, target, live_service=True)
+        assert (target / "persist").read_text() == "keep"
+        assert not (target / "runtime.sock").exists()
+        assert (src / "runtime.sock").is_socket()
+        (src / "link").symlink_to("runtime.sock")
+        with pytest.raises(ValueError, match="Linked"):
+            b.checked_copy(src, tmp_path / "linked", live_service=True)
+        (src / "link").unlink()
+        os.mkfifo(src / "pipe")
+        with pytest.raises(ValueError, match="special"):
+            b.checked_copy(src, tmp_path / "fifo", live_service=True)

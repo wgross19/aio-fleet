@@ -1,0 +1,31 @@
+name: Stateful recovery on packaged images
+on:
+  pull_request:
+    paths:
+      - .github/workflows/app-recovery.yml
+      - infra/runtime/app-recovery.sh
+      - infra/runtime/backup.py
+permissions:
+  contents: read
+jobs:
+  gbrain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/gbrain-aio
+          ref: cddd2f2620b873581900c84d0fb787e5f3ec7f13
+          path: app
+          persist-credentials: false
+      - run: docker build -t recovery:base app
+      - name: Test this revision of the backup helper in the packaged app
+        run: |
+          docker build -t recovery:app -f - infra/runtime <<'DOCKER'
+          FROM recovery:base
+          COPY backup.py /usr/local/lib/aio-backup.py
+          DOCKER
+      - run: bash infra/runtime/app-recovery.sh
