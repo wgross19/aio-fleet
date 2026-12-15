@@ -4,6 +4,9 @@ on:
     paths:
       - .github/workflows/promotion-rehearsal.yml
       - src/aio_fleet/promotion.py
+      - src/aio_fleet/public_release.py
+      - src/aio_fleet/source_evidence.py
+      - tests/test_public_release.py
       - src/aio_fleet/release_ledger.py
       - tests/test_release_ledger.py
       - tests/test_promotion.py

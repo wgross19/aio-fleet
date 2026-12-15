@@ -62,7 +62,17 @@ def example():
 
 
 @pytest.mark.parametrize(
-    "fault", ["unqualified", "lock", "conflict", "moved", "source", "architecture"]
+    "fault",
+    [
+        "unqualified",
+        "lock",
+        "conflict",
+        "moved",
+        "source",
+        "architecture",
+        "issuer",
+        "merge",
+    ],
 )
 def test_holds_before_writes(fault):
     args = example()
@@ -80,9 +90,33 @@ def test_holds_before_writes(fault):
         store.data[store.source] += b"x"
     if fault == "architecture":
         del state["candidate"]["linux/arm64"]
+    if fault == "issuer":
+        state["source_pr"]["merged_issuer"] = 1
+    if fault == "merge":
+        del state["release_pr"]["merged_check_sha"]
     with pytest.raises(Hold):
         reconcile(**args)
     assert not store.moves
+
+
+def test_lost_authority_between_stable_writes_requires_revalidation():
+    args = example()
+    store = args["registry"]
+    args["guard"] = lambda: "first:latest" not in store.moves
+    with pytest.raises(Hold, match="Channel lock"):
+        reconcile(**args)
+    assert store.moves[-1] == "first:latest"
+    assert store.data["second:latest"] == b"old"
+    args["guard"] = lambda: True
+    proposal = args["state"]["release_pr"]
+    proposal["merged_status"] = "failure"
+    with pytest.raises(Hold, match="Qualification"):
+        reconcile(**args)
+    assert store.data["second:latest"] == b"old"
+    proposal["merged_status"] = "success"
+    reconcile(**args)
+    assert store.moves.count("first:latest") == 1
+    assert store.moves.count("second:latest") == 1
 
 
 @pytest.mark.parametrize("after", [1, 2, 3, 4])
