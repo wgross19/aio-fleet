@@ -4,6 +4,9 @@ on:
     paths:
       - .github/workflows/promotion-rehearsal.yml
       - src/aio_fleet/promotion.py
+      - src/aio_fleet/publisher_probe.py
+      - .github/workflows/publisher-probe.yml
+      - tests/test_publisher_probe.py
       - src/aio_fleet/public_release.py
       - src/aio_fleet/source_evidence.py
       - tests/test_public_release.py
@@ -41,4 +44,4 @@ jobs:
       - name: Simulate a lost acknowledgement between stable tag updates
         env:
           AIO_LOOPBACK_REGISTRIES: "1"
-        run: python -m pytest -vv tests/test_promotion.py
+        run: python -m pytest -vv tests/test_promotion.py tests/test_publisher_probe.py

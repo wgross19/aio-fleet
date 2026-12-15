@@ -134,3 +134,40 @@ Treat these as historical observations. Matching unsigned statements
 cannot prove who produced an artifact or that the software inventory is
 complete. Require an independently trusted build receipt and test the
 same immutable platform image before any future promotion.
+
+## Staging a replacement Docker Hub publisher
+
+The public images stay in the owner's personal namespace. Use a dedicated
+Docker ID controlled by the owner, with no unrelated grants. A personal
+token inherits the account's repository access. See Docker's
+[permissions reference](https://docs.docker.com/security/access-tokens/reference/)
+and [collaborator guide](https://docs.docker.com/docker-hub/repos/manage/access/).
+
+1. In the dedicated account create a private repository named
+   `aio-fleet-rehearsal`. Generate an expiring Repo Read & Write personal
+   token without Delete or Cloud Sandboxes access. Keep the original
+   publisher available through verification.
+2. Store the Docker ID as `FLEET_DOCKERHUB_USERNAME` and the token as
+   `FLEET_DOCKERHUB_TOKEN` in Fleet's protected `registry-publish`
+   environment. Use those names only there. Confirm neither name exists
+   in repository or inherited organization secrets before dispatch.
+3. Run [Verify replacement publisher](../.github/workflows/publisher-probe.yml)
+   on reviewed main in private mode. Check the ref before approving the
+   deployment. The probe checks repository identity and privacy, pushes
+   one non-executable synthetic image with a random probe tag, downloads
+   it and compares the manifest, config and layer bytes. It leaves that
+   tag in the private repository and requires no delete permission.
+4. After success, the owner may add that exact Docker ID as a collaborator
+   on `dub19/aio-base`, `dub19/fastcrw-aio`, `dub19/gbrain-aio` and
+   `dub19/honcho-aio`. Confirm invitations and review all account grants.
+   Run the same protected workflow in grants mode. It reads Hub permission
+   metadata for these four repositories and rejects missing write access
+   or admin rights. It cannot prove absence of unrelated access.
+5. Review explicit cutover changes for all three publishing jobs and avoid
+   a base image push triggered solely by a workflow edit. Keep cleanup's
+   existing username and separate deletion credential independent.
+   Verify restricted placement and rollback readiness before removing
+   the old repository token and revoking it at the issuer with approval.
+
+This manual check grants no release authority. It does not switch live
+credentials or test GHCR. Never paste credentials into logs, issues or chat.
