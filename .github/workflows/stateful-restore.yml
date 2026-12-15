@@ -15,10 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        app: [gbrain-aio]
+        app: [gbrain-aio, honcho-aio]
         include:
           - app: gbrain-aio
             sha: 37319e9f87f172fed1b14826dd6de0de178db9e8
+          - app: honcho-aio
+            sha: d9cdc943979421567f317d0c284e985e2763e4d4
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:

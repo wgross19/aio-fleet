@@ -28,19 +28,22 @@ def require(ok, detail):
 
 
 def docker(*args, stdin=None, timeout=180):
-    result = subprocess.run(
-        ["docker", *args],
-        input=stdin or "",
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["docker", *args],
+            input=stdin or "",
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Docker {args[0]} timed out") from None
     if result.returncode:
         # Avoid dumping arguments, upstream exceptions or arbitrary application logs.
         hints = set(
             re.findall(
-                r"recovery_required|permission denied|authentication failed|linked or special file|files changed|no such file|already exists|connection refused|could not resolve|certificate problem|missing or linked|not found|no persistent|unrecognized option|invalid scope|invalid grant",
+                r"recovery_required|permission denied|authentication failed|linked or special file|files changed|no such file|already exists|connection refused|could not resolve|certificate problem|missing or linked|not found|no persistent|unrecognized option|invalid scope|invalid grant|[a-z]+error:|config.json exists|first boot|registering source|federating existing source|error:|already registered|owned by|reserved|conflict|already bound|fatal:|git init|unsafe|no database|not a git|not writable|failed|existing|unknown|not allowed|database|refused|not configured|locked|command not found|requires|invalid|not empty|permission|timeout",
                 (result.stderr + result.stdout).lower(),
             )
         )
@@ -354,6 +357,183 @@ class Brain:
         self.check(name, True)
 
 
+class Memory:
+    app = HONCHO
+    api = "http://127.0.0.1:8000/v3/workspaces"
+    messages = api + "/flight/sessions/record/messages"
+    colors = ("indigo813", "saffron419")
+
+    def __init__(self, image, stack):
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        from fixture_provider import Provider
+
+        # Obtain the two tokenizer tables before isolating the service. The
+        # pinned app's tokenizer verifies the model data in this empty cache.
+        cache = volumes(stack, ("/tables",))["/tables"]
+        print("Priming tokenizer tables outside the workload", flush=True)
+        docker(
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/opt/honcho/.venv/bin/python",
+            "-e",
+            "TIKTOKEN_CACHE_DIR=/tables",
+            "-v",
+            cache + ":/tables",
+            image,
+            "-c",
+            "import tiktoken; tiktoken.get_encoding('cl100k_base'); tiktoken.get_encoding('o200k_base')",
+        )
+        self.extra = ["-v", cache + ":/tables:ro"]
+        self.network = "fixture-" + secrets.token_hex(10)
+        docker("network", "create", "--internal", self.network)
+        stack.callback(docker, "network", "rm", self.network)
+        gateway = docker(
+            "network",
+            "inspect",
+            "-f",
+            "{{(index .IPAM.Config 0).Gateway}}",
+            self.network,
+        )
+        server = stack.enter_context(ThreadingHTTPServer((gateway, 0), Provider))
+        server.key = secrets.token_hex(20)
+        server.counts = {"/v1/embeddings": 0, "/v1/chat/completions": 0}
+        server.rejected = 0
+        self.server = server
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.shutdown)
+        self.env = {
+            "CHAT_MODEL": "local/fixture-chat",
+            "EMBEDDING_MODEL": "local/fixture-embedding",
+            "LOCAL_BASE_URL": f"http://{gateway}:{server.server_port}/v1",
+            "LOCAL_API_KEY": server.key,
+            "EMBEDDING_VECTOR_DIMENSIONS": "768",
+            "AUTH_USE_AUTH": "true",
+            "TIKTOKEN_CACHE_DIR": "/tables",
+            "DERIVER_REPRESENTATION_BATCH_WORK_UNIT_TARGET_TOKENS": "0",
+            "DERIVER_POLLING_STARTUP_JITTER_SECONDS": "0",
+            "DERIVER_POLLING_BACKOFF_ENABLED": "false",
+        }
+        self.keys = []
+
+    def authenticated(self, name, url, body=None):
+        status, data = request(name, url, body, token=self.token)
+        require(status in (200, 201), f"Authenticated Honcho request returned {status}")
+        return json.loads(data)
+
+    def seed(self, name):
+        print("Creating authenticated workspace and session", flush=True)
+        self.token = docker(
+            "exec",
+            name,
+            "bash",
+            "-ec",
+            """
+            . /usr/local/lib/honcho-aio-lib.sh
+            load_runtime
+            cd /opt/honcho
+            gosu honcho /opt/honcho/.venv/bin/python -c 'from src.security import create_admin_jwt; print(create_admin_jwt())'
+        """,
+        ).splitlines()[-1]
+        require(self.token.count(".") == 2, "Missing temporary application token")
+        for path, item in (
+            ("", "flight"),
+            ("/flight/peers", "pilot"),
+            ("/flight/sessions", "record"),
+        ):
+            self.authenticated(name, self.api + path, {"id": item})
+        self.write(name, 0)
+        self.check(name)
+
+    def stored(self, name, which):
+        # Only internal test markers can enter these fixed, read-only queries.
+        color = self.colors[which]
+        sql = f"""SELECT
+          EXISTS(SELECT 1 FROM message_embeddings WHERE workspace_name='flight'
+            AND content LIKE '%{color}%' AND vector_dims(embedding)=768),
+          EXISTS(SELECT 1 FROM documents WHERE workspace_name='flight'
+            AND content LIKE '%{color}%' AND vector_dims(embedding)=768 AND deleted_at IS NULL),
+          EXISTS(SELECT 1 FROM queue WHERE workspace_name='flight' AND error IS NOT NULL)"""
+        return docker(
+            "exec",
+            name,
+            "gosu",
+            "postgres",
+            "psql",
+            "-d",
+            "honcho",
+            "-AtqX",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            sql,
+        )
+
+    def write(self, name, which):
+        previous = self.server.counts.copy()
+        text = "I prefer " + self.colors[which] + " for the cabin."
+        result = self.authenticated(
+            name, self.messages, {"messages": [{"peer_id": "pilot", "content": text}]}
+        )
+        rows = result if isinstance(result, list) else result["messages"]
+        require(
+            len(rows) == 1 and re.fullmatch("[a-zA-Z0-9_-]+", rows[0]["id"]),
+            "Expected stored message",
+        )
+        self.keys.append((rows[0]["id"], text))
+        print("Waiting for message embedding and derived observation", flush=True)
+        for _ in range(45):
+            evidence = self.stored(name, which)
+            if evidence == "t|t|f" and all(
+                v > previous[k] for k, v in self.server.counts.items()
+            ):
+                print(
+                    "Verified authenticated message and derived 768d vectors",
+                    which,
+                    self.server.counts,
+                    flush=True,
+                )
+                return
+            time.sleep(2)
+        print(
+            "Vector flags and queue error",
+            evidence,
+            self.server.counts,
+            "rejected",
+            self.server.rejected,
+            flush=True,
+        )
+        diagnostics(name)
+        raise RuntimeError("Background work not verified")
+
+    def check(self, name, edited=False):
+        require(
+            request(name, self.api + "/flight")[0] in (401, 403),
+            "Expected a protected workspace",
+        )
+        require(self.server.rejected == 0, "Unexpected model requests")
+        for i, (key, text) in enumerate(self.keys):
+            if i and not edited:
+                require(
+                    request(name, self.messages + "/" + key, token=self.token)[0]
+                    == 404,
+                    "Restored write affected original",
+                )
+                continue
+            msg = self.authenticated(name, self.messages + "/" + key)
+            require(
+                msg["content"] == text and msg["id"] == key, "Message was not preserved"
+            )
+            require(self.stored(name, i) == "t|t|f", "Restored vector or worker error")
+        print("Verified original token, session and derived documents", flush=True)
+
+    def edit(self, name):
+        self.write(name, 1)
+        self.check(name, True)
+
+
 def exercise(case, image, stack):
     app = case.app
     original = volumes(stack, MOUNTS[app])
@@ -390,6 +570,28 @@ def exercise(case, image, stack):
         wait_ready(name, app)
         return name
 
+    if app == GBRAIN:
+        docker(
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "sh",
+            "-v",
+            original["/source/brain"] + ":/source/brain",
+            image,
+            "-ec",
+            r"""
+            cd /source/brain
+            mkdir notes
+            printf '%s\n' '---' 'title: Welcome' 'type: note' '---' '# Welcome' 'Flight plan' > notes/welcome.md
+            git init -q -b main
+            git add notes
+            git -c user.email=fixture@invalid.local -c user.name=fixture commit -qm fixture
+            chown -R 99:100 /source/brain
+            """,
+        )
     source = boot({**original, **staging})
     case.seed(source)
     print("Creating and verifying populated backup", flush=True)
@@ -435,8 +637,9 @@ def main():
     )
     print("Candidate", arch, image, flush=True)
     with ExitStack() as stack:
-        require(os.environ["APP"] == GBRAIN, "Unknown rehearsal")
-        exercise(Brain(), image, stack)
+        app = os.environ["APP"]
+        require(app in MOUNTS, "Unknown rehearsal")
+        exercise(Brain() if app == GBRAIN else Memory(image, stack), image, stack)
 
 
 if __name__ == "__main__":
