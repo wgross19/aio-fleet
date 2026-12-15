@@ -175,7 +175,9 @@ if os.getenv("AIO_LOOPBACK_REGISTRIES") == "1":
         # Recreate both adapters, with only the Git ledger and live registries.
         resumed = Ledger(repo)
         assert len(resumed.data["active"]["verified"]) == 2
-        resumed.distribute(*args, Skopeo(True), lambda: True)
+        verified = resumed.distribute(*args, Skopeo(True), lambda: True)
+        state.update(verified)
+        state["stable_tags"] = verified
         assert all(registry.read(n + ":latest") == raw for n in names)
         resumed.close(key, state)
         assert Ledger(repo).data["floor"] == state["version"]
