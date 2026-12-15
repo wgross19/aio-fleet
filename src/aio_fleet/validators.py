@@ -15,6 +15,7 @@ from defusedxml.common import DefusedXmlException
 
 from aio_fleet.catalog import validate_catalog_asset_path
 from aio_fleet.manifest import FleetManifest, RepoConfig
+from aio_fleet.ca_quality import quality
 from aio_fleet.saved_template import saved_template_failures
 
 ACTION_REF = re.compile(r"^\s*(?:-\s*)?uses:\s*([^@\s]+)@([^\s#]+)", re.MULTILINE)
@@ -257,6 +258,7 @@ def template_metadata_failures(repo: RepoConfig, manifest: FleetManifest) -> lis
 
         failures.extend(_repository_registry_failures(repo, source, root))
         failures.extend(saved_template_failures(repo, source, root))
+        failures.extend(quality(repo, source, root))
 
         if repo.publish_profile == "template":
             continue
@@ -728,6 +730,7 @@ def catalog_repo_failures(manifest: FleetManifest, catalog_path: Path) -> list[s
             )
 
             failures.extend(saved_template_failures(repo, f"catalog {target}", root))
+            failures.extend(quality(repo, f"catalog {target}", root))
             expected_template_url = f"{CATALOG_RAW_PREFIX}{catalog_repo}/main/{target}"
             template_url = (root.findtext("TemplateURL") or "").strip()
             if template_url != expected_template_url:

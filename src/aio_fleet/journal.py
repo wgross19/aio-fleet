@@ -14,6 +14,7 @@ import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from aio_fleet.customer_notes import markdown
 from aio_fleet.daily_release import EASTERN
 from aio_fleet.manifest import load_manifest
 from aio_fleet.nightly import SHA, discover
@@ -122,7 +123,7 @@ def advance(repo, entry, now):
             not check["candidate"]
             or any(
                 choice[k] != check["candidate"][k]
-                for k in ("tag", "upstream_sha", "included_tags")
+                for k in ("tag", "upstream_sha", "included_tags", "history")
             )
             or check["previous"] != plan["previous"]
         ):
@@ -170,6 +171,16 @@ def main():
     errors = collect(
         load_manifest(Path("fleet.yml")), state, datetime.now(timezone.utc)
     )
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
+            for name, entry in state["apps"].items():
+                if name in errors or not entry["plan"]["candidate"]:
+                    continue
+                try:
+                    draft = markdown(entry["plan"])
+                except (ValueError, KeyError):
+                    draft = f"## {name} held pending complete upstream notes"
+                print(draft, file=output)
     if args.record and canonical(state) != original:
         parent = write(parent, state)
     print(json.dumps({"checkpoint": parent, "errors": errors, **state}, indent=2))
