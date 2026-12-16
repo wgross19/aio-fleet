@@ -16,6 +16,7 @@ from settings_replay import (
     PORT,
     Fixture,
     boot,
+    engine_refused,
     messages,
     verify_history,
 )
@@ -49,7 +50,17 @@ def healthy(cid, config, port, keys):
         )
         time.sleep(1)
     else:
-        raise RuntimeError("Image health check failed")
+        try:
+            live = request(cid, f"http://127.0.0.1:{port}/health")[0] == 200
+        except RuntimeError:
+            live = False
+        if live:
+            raise RuntimeError("Docker health check failed with a working API")
+        if engine_refused(messages(cid)):
+            raise RuntimeError(
+                "Listener failed because the engine settings reached the parser"
+            )
+        raise RuntimeError("Both Docker health and listener check failed")
     url = f"http://127.0.0.1:{port}"
     require(request(cid, url + "/health")[0] == 200, "Listener failed")
     if port != "3000":
@@ -98,6 +109,14 @@ def trial(config, stack):
         port = changes.get(PORT) or "3000"
         with boot(config, network, data, {**saved, **changes}, HEALTH) as cid:
             healthy(cid, config, port, keys)
+            checks = json.loads(docker("exec", cid, "aio", "doctor", "--json"))[
+                "checks"
+            ]
+            require(
+                {c["name"] for c in checks if c["status"] == "pass"}
+                >= {"api", "api-port", "renderer", "storage"},
+                "Incorrect port or missing listener in doctor",
+            )
             if label == "defaults":
                 docker(
                     "exec",
@@ -112,7 +131,7 @@ def trial(config, stack):
                     "Missing retained marker",
                 )
             print(
-                "Verified Docker health, protected search and storage",
+                "Verified Docker health, doctor, protected search and storage",
                 label,
                 port,
                 flush=True,

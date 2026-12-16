@@ -26,7 +26,7 @@ jobs:
           - version: v0.56.2
             digest: 8482fb344c8f2e4a5d8c223e61cd6181aacf5c2c1865ccb1e5695b55d9989119
     env:
-      WRAPPER: f0f112a1c995f233e7782b9ef5c8e1ac5ee9c7ab
+      WRAPPER: 02798b3faf32d4f72be428451a9b4af9a307cb56
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:

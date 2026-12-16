@@ -16,7 +16,7 @@ def test_inputs_and_scope(probe):
     job = wf["jobs"]["upgrade"]
     assert wf["permissions"] == {"contents": "read"}
     assert job["runs-on"] == "ubuntu-24.04"
-    assert job["env"]["WRAPPER"] == "f0f112a1c995f233e7782b9ef5c8e1ac5ee9c7ab"
+    assert job["env"]["WRAPPER"] == "02798b3faf32d4f72be428451a9b4af9a307cb56"
     assert [s["version"] for s in job["strategy"]["matrix"]["include"]] == [
         "v0.49.3",
         "v0.56.2",
