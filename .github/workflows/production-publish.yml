@@ -13,7 +13,7 @@ on:
         required: true
         type: choice
         default: status
-        options: [status, inventory, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, recover]
+        options: [status, inventory, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, recover]
       reservation:
         description: Active release key for source, release and promotion
         type: string
@@ -25,6 +25,9 @@ on:
         type: string
       archive_run:
         description: Verified archive and recovery run for promote
+        type: string
+      smoke_run:
+        description: Completed public pulls run for verify-smoke
         type: string
       recover:
         description: Exact reviewed ledger commit for a stopped writer
@@ -39,6 +42,7 @@ env:
   SOURCE_PR: ${{ inputs.source_pr }}
   RELEASE_PR: ${{ inputs.release_pr }}
   ARCHIVE_RUN: ${{ inputs.archive_run }}
+  SMOKE_RUN: ${{ inputs.smoke_run }}
   RECOVERY_HEAD: ${{ inputs.recover }}
   PYTHONPATH: src
   FLEET_ACTIVE_POLICY: ${{ vars.FLEET_ACTIVE_POLICY }}

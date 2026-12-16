@@ -106,6 +106,25 @@ reads primary storage, verifies the restored graph and signed evidence,
 takes ownership, binds the build and publishes the retained bytes. No
 release is closed by transfer alone.
 
+## Verify public service
+
+After distribution has released its claim, dispatch [Verify public release
+pulls](../.github/workflows/release-smoke.yml) with the application and
+reservation. Each platform and registry uses a fresh hosted runner. The
+worker verifies the native manifest, runtime configuration, source and
+version labels. It pulls anonymously by digest with a new Docker config
+and tests the service using disposable volumes. For a stateful application
+it backs up, restores to separate volumes, changes the restored data and
+checks recreation. An unavailable public pull or an incomplete platform
+matrix keeps acceptance pending.
+
+Use the controller operation `verify-smoke` with the reservation and
+`smoke_run` ID. Review the artifact and job list from preflight. The
+controller independently checks the issuer, digests, runtime reports and
+all eight tags again. It binds the observations without registry write
+permission. The default `trial` uses one historical FastCRW image and
+cannot qualify a release.
+
 ## Stop and resume
 
 When a dispatch loses a response, read `status`, the exact ledger commit,

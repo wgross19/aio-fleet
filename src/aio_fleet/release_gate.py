@@ -20,6 +20,7 @@ from aio_fleet.sealed_transfer import _unique
 from aio_fleet.upstream import http_json
 
 ARCHIVE = ".github/workflows/archive-release.yml"
+SMOKE = ".github/workflows/release-smoke.yml"
 REGISTRY = 20148459623
 MAIN_RULE = 29607968
 CONTROL = "release-control"
@@ -123,7 +124,7 @@ def check_context(workflow, env, read=http_json):
     fleet = env["GITHUB_SHA"]
     run = positive(int(env["GITHUB_RUN_ID"]))
     if (
-        workflow not in (ARCHIVE, WORKFLOW)
+        workflow not in (ARCHIVE, WORKFLOW, SMOKE)
         or not SHA.fullmatch(fleet)
         or env["GITHUB_WORKFLOW_REF"] != f"{REPOSITORY}/{workflow}@refs/heads/main"
         or env["GITHUB_REPOSITORY"] != REPOSITORY
@@ -188,8 +189,15 @@ def check_root():
 def gate(app, workflow, purpose, *, approved=False, read=http_json):
     doc = policy()
     enrolled(app, doc)
-    if os.environ.get("FLEET_ACTIVE_POLICY") != transaction(doc) or purpose not in (
-        {"ingest", "restore"} if workflow == ARCHIVE else {"control", "read"}
+    allowed = {
+        ARCHIVE: {"ingest", "restore"},
+        WORKFLOW: {"control", "read"},
+        SMOKE: {"read"},
+    }
+    if (
+        os.environ.get("FLEET_ACTIVE_POLICY") != transaction(doc)
+        or purpose not in allowed.get(workflow, set())
+        or (workflow == SMOKE and approved)
     ):
         raise Hold("Release policy is inactive or changed")
     check_root()

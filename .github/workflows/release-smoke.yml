@@ -1,0 +1,83 @@
+name: Verify public release pulls
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-smoke.yml
+      - src/aio_fleet/release_smoke.py
+      - src/aio_fleet/release_readback.py
+      - tests/test_release_smoke.py
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Reserved release or historical FastCRW trial
+        type: choice
+        required: true
+        default: trial
+        options: [trial, fastcrw-aio, gbrain-aio, honcho-aio]
+      reservation:
+        description: Active distributed release key (empty for trial)
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    if: github.repository == 'wgross19/aio-fleet' && github.run_attempt == 1 && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      subject: ${{ steps.plan.outputs.subject }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Resolve released index from the protected ledger
+        id: plan
+        env:
+          PYTHONPATH: src
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ACTIVE_POLICY: ${{ vars.FLEET_ACTIVE_POLICY }}
+          APP: ${{ inputs.app || 'trial' }}
+          RESERVATION: ${{ inputs.reservation }}
+        run: python -P -m aio_fleet.release_smoke plan
+  pull:
+    name: Public ${{ matrix.registry }} ${{ matrix.arch }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Pull publicly by digest and exercise the native service
+        env:
+          PYTHONPATH: src:infra/runtime
+          REGISTRY: ${{ matrix.registry }}
+          ARCH: ${{ matrix.arch }}
+          RELEASE_SUBJECT: ${{ needs.plan.outputs.subject }}
+        run: python -P -m aio_fleet.release_smoke pull
+      - name: Retain public pull observation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-${{ github.run_id }}-1-${{ matrix.registry }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/public.json
+          retention-days: 30
+          if-no-files-found: error
