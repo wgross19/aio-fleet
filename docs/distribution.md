@@ -195,10 +195,24 @@ references. It copies the archive without rebuilding. Docker Hub uses
 
 Editing the workflow alone triggers a PR rehearsal. Main changes under
 `infra/aio-base/` and manual dispatches can request protected publication.
-Check both destinations before approving. If an existing version holds
-different bytes, stop and review the new overlay version and consumer pins.
-A missing or inaccessible GHCR package is not evidence that an upload is
-safe. Rehearsal does not grant production access. Archive retention is one
+Check both destinations before approving. Use the manual
+[read observation](../.github/workflows/registry-readiness.yml) from current
+Fleet main. The job compares anonymous pulls from Docker Hub and GHCR with
+Fleet's read-only GHCR pull of each public index. `hold` means keep the
+channel closed. Inspect the rows even when the observation job succeeds.
+Missing metadata can reflect limited visibility. The job cannot prove write
+access, distinguish all denial cases or authorize enrollment.
+
+Before login and again before each copy, the writer requires both previous
+version tags to match the reviewed SHA-256 in
+[base_transfer.py](../src/aio_fleet/base_transfer.py). Each latest must
+still reference that image or the exact tested replacement. A partially
+moved latest requires both replacement version tags to be intact. Never
+initialize a missing package in this workflow. Stop for separate review if
+the previous image is missing, private or differs, or if a version already
+holds different bytes. Review the new overlay version and consumer pins
+together. Update both baseline constants in a subsequent PR after a
+successful publication. Rehearsal does not grant production access. Archive retention is one
 day, so an expired transfer needs a fresh reviewed build. Rerun all jobs
 together. The current publisher credentials remain unchanged until cutover.
 
