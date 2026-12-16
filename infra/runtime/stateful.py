@@ -159,6 +159,11 @@ def copy_restore(image, app, point, recovery, target):
         cp -a state /data/aio/gbrain-home
         cp -a caddy /data/aio/caddy
         cp -a brain/. /source/brain/
+        # aio's verified staging copy is owned by the recovery process. This
+        # synthetic library had exactly one uid/gid. Reapply it only to the
+        # new, separate fixture volume, including the private writer stamp.
+        chown -R 99:100 /source/brain
+        test "$(stat -c '%u:%g:%a' /source/brain/.gbrain-owner.json)" = '99:100:600'
         """
     else:
         script += """

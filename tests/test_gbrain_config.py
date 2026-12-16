@@ -23,6 +23,28 @@ def trial(monkeypatch):
     return module
 
 
+def test_staged_copy_restores_original_fixture_ownership(trial, monkeypatch):
+    calls = []
+    import stateful
+
+    monkeypatch.setattr(stateful, "docker", lambda *args: calls.append(args))
+    target = {
+        path: f"new-{i}" for i, path in enumerate(stateful.MOUNTS[stateful.GBRAIN])
+    }
+    stateful.copy_restore(
+        "fixture", stateful.GBRAIN, "20261215T120000Z-manual", "staged", target
+    )
+    (args,) = calls
+    assert "staged:/input:ro" in args
+    script = args[args.index("-ec") + 1]
+    assert (
+        script.index("Target not empty")
+        < script.index("cp -a brain/.")
+        < script.index("chown -R 99:100 /source/brain")
+    )
+    assert "99:100:600" in script
+
+
 def test_native_gate_uses_one_build_for_every_stage():
     path = ROOT / ".github/workflows/gbrain-history.yml"
     doc = yaml.safe_load(path.read_text())

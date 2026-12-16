@@ -18,6 +18,7 @@ trial() (
   name="history-$(openssl rand -hex 10)"
   data="$(docker volume create)"
   brain="$(docker volume create)"
+  # shellcheck disable=SC2329 # cleanup is called by the subshell's EXIT trap.
   cleanup() {
     docker rm -fv "$name" >/dev/null 2>&1 || true
     docker volume rm "$data" "$brain" >/dev/null
@@ -59,7 +60,20 @@ trial() (
       sleep 2
     done
     docker inspect -f 'Running={{.State.Running}} OOM={{.State.OOMKilled}}' "$name"
-    docker logs --tail 300 "$name" 2>&1 | grep -Eio 'exec format error|permission denied|migration|authentication failed|database system is ready|invalid|failed|error|missing|timeout|postgres|caddy' | sort | uniq -c || true
+    docker logs --tail 300 "$name" 2>&1 | grep -Eio 'exec format error|permission denied|migration|authentication failed|database system is ready|invalid|failed|error|missing|timeout|postgres|caddy|Existing database without config|Existing config requires|Expected source mount|Unregistered mount|GBrain setup stopped|Check the existing configuration|GBrain writer recovery required|configuration and storage|Invalid or inaccessible state|recovery_required|initialization changed|inactive|archived|read-only source|conflict|pg_tables|already exists|unable to open|psql failed|gbrain sources failed|not a repository|failed to connect|schema version' | sort | uniq -c || true
+    # A failed legacy boot may have served HTTP with a partial setup.
+    # Emit only counts and state categories, never the configuration or URLs.
+    docker exec "$name" gosu postgres psql -AtqX -d gbrain -c "SELECT 'public tables=' || count(*) FROM pg_tables WHERE schemaname='public'" 2>/dev/null || true
+    docker exec "$name" gosu postgres psql -AtqX -d gbrain -c "SELECT 'sources=' || count(*), 'mounted=' || count(*) FILTER (WHERE local_path='/source/brain'), 'internal=' || count(*) FILTER (WHERE local_path LIKE '%/.gbrain/content/%'), 'unbound=' || count(*) FILTER (WHERE local_path IS NULL) FROM sources" 2>/dev/null || true
+    docker exec "$name" gosu gbrain python3 -I -c '
+import json
+from pathlib import Path
+home=Path("/data/aio/gbrain-home/.gbrain")
+cfg=home/"config.json"
+print("home config",cfg.is_file(),"journal",(home/"aio-setup.json").is_file())
+if cfg.is_file():
+    print("postgres config",json.loads(cfg.read_bytes()).get("engine")=="postgres")
+' 2>/dev/null || true
     return 1
   }
   sql() { docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -c "$1"; }
@@ -95,7 +109,9 @@ failed=0
 while read -r version amd64 arm64; do
   # Run outside an if/|| chain so errexit remains active inside the trial.
   set +e
-  trial "$version" "${!arch}"
+  digest="$amd64"
+  if [[ "$arch" == arm64 ]]; then digest="$arm64"; fi
+  trial "$version" "$digest"
   result=$?
   set -e
   if [[ "$result" != 0 ]]; then
