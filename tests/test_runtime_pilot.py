@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -42,6 +43,7 @@ def test_diagnostic_binary(app, tmp_path):
     def run(*args, **extra):
         result = subprocess.run(
             [str(binary), *args],
+            check=False,
             capture_output=True,
             text=True,
             env={"POSTGRES_PASSWORD": sentinel, "AIO_APPDATA": sentinel, **extra},
@@ -77,6 +79,27 @@ def test_diagnostic_binary(app, tmp_path):
     if app == "fastcrw-aio":
         assert any(
             c["name"] == "search-configured" and c["status"] == "notice" for c in checks
+        )
+
+        for port in ("0", "9222", "65536", "03311", "+1", sentinel):
+            result = run("config", "validate", "--json", CRW_SERVER__PORT=port)
+            assert any(
+                c["name"] == "api-port" and c["status"] == "fail"
+                for c in json.loads(result.stdout)["checks"]
+            )
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            override = str(listener.getsockname()[1])
+            result = run("doctor", "--json", CRW_SERVER__PORT=override)
+            assert any(
+                c["name"] == "api" and c["status"] == "pass"
+                for c in json.loads(result.stdout)["checks"]
+            )
+        result = run("doctor", "--json", CRW_SERVER__PORT=override)
+        assert any(
+            c["name"] == "api" and c["status"] == "fail"
+            for c in json.loads(result.stdout)["checks"]
         )
 
         def median_ms(command):

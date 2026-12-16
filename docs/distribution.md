@@ -278,3 +278,57 @@ The compact evidence omits the runtime layers. It cannot recreate an image,
 authorize a release, or prove that another build is equivalent. Production
 still needs a trusted evidence collector and retention of all artifacts
 needed for a digest-only transfer, with a separate writer lock.
+
+## Retaining a qualified image for transfer
+
+The transfer library is disconnected from the live publishing jobs. It accepts
+a verified local OCI layout. It has no build command. The protected controller
+must independently attest the source, test results, approved index and registry
+ownership before it can use that library. No app check may approve itself.
+
+1. Collect the exact tested index and every referenced blob. Use
+   `sealed_transfer.retain` with an `EvidenceStore` and an independently
+   verified index digest. Store the original build and qualification reports as
+   well. Verify their external digests while streaming. Replicate the evidence
+   to a separately protected backup before an expiring artifact disappears.
+2. Verify a restore using `sealed_transfer.recover`. It reconstructs a private
+   layout from the index, checks the size and hash of every referenced blob,
+   checks platform identity and the BuildKit statements, and compares the
+   source revision and build run. Statement consistency alone cannot authenticate
+   the collector. Keep the approval pin outside the store.
+3. Use the existing Git ledger reservation. Write a canonical JSON receipt with
+   `EvidenceStore.receipt`. Bind the returned digest and size exactly once under
+   `<scope>-<app>-<reservation>`. Keep the following fields in the receipt.
+
+| Field | Meaning |
+|---|---|
+| scope | Either rehearsal or production. Each uses separate bindings and destinations. |
+| repo | Exact enrolled GitHub repository including owner |
+| reservation | Existing ledger claim ID |
+| qualification | Independently collected release policy inputs before staging, with platform test receipts |
+| build_run | String ID of the verified Fleet build |
+| index and size | SHA-256 and byte length of the exact approved OCI index |
+| previous | Last good index digests under dockerhub and ghcr |
+
+4. Supply the independently approved receipt pin to `sealed_transfer.distribute`.
+   Its default is a loopback rehearsal. The authority callback receives the
+   app, reservation and pin and must freshly check the approved release, current
+   main, reviewer gate and exclusive writer authority. Return true only while
+   each still holds. Never supply an unconditional approval in production.
+5. Use one private 0700 lock directory per controller shared by all participants,
+   with a common UID and working POSIX locks. Both registries and every tag of
+   one app share a lock. Keep the directory and files in place. Separate hosted
+   runners with their own disks cannot provide mutual exclusion. Stop competing
+   jobs and out-of-band writers first. Supervise the copy subprocesses so a
+   crashed controller cannot leave a detached writer.
+6. The adapter reads by digest and compares every recovered object before it
+   accepts the destination. A timeout requires fresh observation under the same
+   binding. A different image, version conflict, missing proof or lost authority
+   stops progress. The call leaves the ledger open for independent public smoke,
+   release and catalog verification.
+
+The evidence API never overwrites a binding. Its private POSIX directory uses
+create-only links and filesystem sync. Administrators can still modify storage.
+Use a separate retention policy and backups. Protect the ledger from force pushes
+and deletion independently. No new workflow has registry credentials or uses
+the live adapter.
