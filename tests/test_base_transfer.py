@@ -94,18 +94,50 @@ def test_transfer_identity(monkeypatch, tmp_path, fault):
         assert b.verify_archive(path, checksum, expected) == raw
 
 
-@pytest.mark.parametrize("fault", ["conflict", "stale", "lost", "corrupt", None])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "conflict",
+        "stale",
+        "lost",
+        "corrupt",
+        "missing",
+        "unseen",
+        "foreign",
+        "partial",
+        "late",
+        "race",
+        "old",
+        None,
+    ],
+)
 def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
-    tag = "s6-3.2.1.0"
+    tag = "s6-3.2.1.1"
     targets = ["docker://" + n + ":" + v for v in (tag, "latest") for n in b.PUBLIC]
-    data = {}
+    old = ["docker://" + n + ":" + b.BASELINE for n in b.PUBLIC]
+    data = dict.fromkeys(old + targets[2:], b"old")
+    monkeypatch.setattr(b, "PREVIOUS", "sha256:" + hashlib.sha256(b"old").hexdigest())
     copies = []
     if fault == "conflict":
         data[targets[1]] = b"other"
+    if fault == "missing":
+        del data[targets[3]]
+    if fault == "unseen":
+        del data[old[1]]
+    if fault == "old":
+        data[old[0]] = b"older"
+    if fault == "foreign":
+        data[targets[2]] = b"unknown"
+    if fault == "partial":
+        data[targets[3]] = b"new"
 
     def check():
         if fault == "stale":
             raise RuntimeError("advanced")
+        if fault == "late" and len(copies) == 2:
+            data[targets[3]] = b"other"
+        if fault == "race":
+            data[targets[0]] = b"other"
 
     def run(cmd, **kwargs):
         assert "--preserve-digests" in cmd and "--all" in cmd
@@ -122,11 +154,19 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
     def publish():
         b.transfer(tmp_path, b"new", tag, publish=True)
 
-    if fault in ("conflict", "stale", "corrupt"):
+    if fault not in ("lost", None):
         with pytest.raises(RuntimeError):
             publish()
-        assert copies == (targets[:1] if fault == "corrupt" else [])
+        assert copies == (
+            targets[:1]
+            if fault == "corrupt"
+            else targets[:2]
+            if fault == "late"
+            else []
+        )
         return
+    b.transfer(tmp_path, b"new", tag, publish=True, preflight=True)
+    assert not copies
     if fault == "lost":
         with pytest.raises(TimeoutError):
             publish()

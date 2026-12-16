@@ -1,0 +1,29 @@
+name: Observe registry read access
+on:
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+jobs:
+  observe:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.actor == 'wgross19' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Compare anonymous reads with Fleet package reads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: python -P -m aio_fleet.registry_readiness

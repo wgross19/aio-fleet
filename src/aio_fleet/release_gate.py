@@ -21,6 +21,7 @@ from aio_fleet.upstream import http_json
 
 ARCHIVE = ".github/workflows/archive-release.yml"
 SMOKE = ".github/workflows/release-smoke.yml"
+READINESS = ".github/workflows/registry-readiness.yml"
 REGISTRY = 20148459623
 MAIN_RULE = 29607968
 CONTROL = "release-control"
@@ -124,7 +125,7 @@ def check_context(workflow, env, read=http_json):
     fleet = env["GITHUB_SHA"]
     run = positive(int(env["GITHUB_RUN_ID"]))
     if (
-        workflow not in (ARCHIVE, WORKFLOW, SMOKE)
+        workflow not in (ARCHIVE, WORKFLOW, SMOKE, READINESS)
         or not SHA.fullmatch(fleet)
         or env["GITHUB_WORKFLOW_REF"] != f"{REPOSITORY}/{workflow}@refs/heads/main"
         or env["GITHUB_REPOSITORY"] != REPOSITORY

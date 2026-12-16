@@ -11,6 +11,10 @@ from pathlib import Path
 PUBLIC = ("docker.io/dub19/aio-base", "ghcr.io/wgross19/aio-base")
 LOCAL = ("127.0.0.1:5111/factory/base", "127.0.0.1:5112/factory/base")
 REPO = "wgross19/aio-fleet"
+# Review both pins in a PR after each completed base release. A missing
+# package or first publication requires a separate enrollment procedure.
+BASELINE = "s6-3.2.1.0"
+PREVIOUS = "sha256:203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126"
 
 
 def check_main():
@@ -85,7 +89,21 @@ def verify_archive(path, checksum, digest):
     return raw
 
 
-def transfer(path, raw, tag, *, publish=False):
+def baseline(read, raw, tag):
+    moved = False
+    for name in PUBLIC:
+        old = read(name, BASELINE)
+        if not old or "sha256:" + hashlib.sha256(old).hexdigest() != PREVIOUS:
+            raise RuntimeError("Unverified previous version. Stop for enrollment.")
+        current = read(name, "latest")
+        if current not in (old, raw):
+            raise RuntimeError("Unreviewed previous latest")
+        moved |= current != old
+    if moved and any(read(name, tag) != raw for name in PUBLIC):
+        raise RuntimeError("Partial move without both verified versions")
+
+
+def transfer(path, raw, tag, *, publish=False, preflight=False):
     if not re.fullmatch(r"s6-[0-9]+(?:\.[0-9]+){3}", tag):
         raise RuntimeError("Unexpected version tag")
     targets = PUBLIC if publish else LOCAL
@@ -93,11 +111,15 @@ def transfer(path, raw, tag, *, publish=False):
     def read(name, version):
         return inspect("docker://" + name + ":" + version, local=not publish)
 
+    if publish:
+        baseline(read, raw, tag)
     for name in targets:
         if read(name, tag) not in (None, raw):
             raise RuntimeError(
                 "Existing version differs. Review and bump the base version."
             )
+    if preflight:
+        return
     for version in (tag, "latest"):
         for name in targets:
             if version == "latest" and any(read(t, tag) != raw for t in targets):
@@ -110,6 +132,9 @@ def transfer(path, raw, tag, *, publish=False):
             cmd = ["/usr/bin/skopeo", "copy", "--all", "--preserve-digests"]
             if publish:
                 check_main()
+                baseline(read, raw, tag)
+                if read(name, version) != prior:
+                    raise RuntimeError("Destination changed before transfer")
             else:
                 cmd.append("--dest-tls-verify=false")
             subprocess.run(
@@ -134,8 +159,13 @@ def main():
     path = Path(os.environ["RUNNER_TEMP"]) / "overlay.tar"
     digest = os.environ["INDEX_DIGEST"]
     raw = verify_archive(path, os.environ["ARCHIVE_SHA"], digest)
-    if not args.preflight:
-        transfer(path, raw, os.environ["TAG"], publish=args.publish)
+    transfer(
+        path,
+        raw,
+        os.environ["TAG"],
+        publish=args.publish or args.preflight,
+        preflight=args.preflight,
+    )
     print("Verified", digest)
 
 
