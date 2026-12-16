@@ -25,8 +25,10 @@ jobs:
             digest: a07087f21b428b1dcfcbb76aa942ab8b8235c3dfb735b8611d9edd85cf1bb16c
           - version: v0.56.2
             digest: 8482fb344c8f2e4a5d8c223e61cd6181aacf5c2c1865ccb1e5695b55d9989119
+          - version: v0.56.3
+            digest: 749b00f0572c37d9f3a31e56ad8c577ad892e957bf88f77dc1962f7c4c4866e4
     env:
-      WRAPPER: 02798b3faf32d4f72be428451a9b4af9a307cb56
+      WRAPPER: 6eceb2516423129a1fea4b330ec846edd66de472
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:

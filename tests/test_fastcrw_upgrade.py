@@ -8,7 +8,7 @@ import yaml
 @pytest.fixture
 def probe(monkeypatch):
     monkeypatch.syspath_prepend(str(Path("infra/runtime").resolve()))
-    return importlib.import_module("fastcrw_upgrade")
+    return importlib.import_module("settings_replay")
 
 
 def test_inputs_and_scope(probe):
@@ -16,10 +16,18 @@ def test_inputs_and_scope(probe):
     job = wf["jobs"]["upgrade"]
     assert wf["permissions"] == {"contents": "read"}
     assert job["runs-on"] == "ubuntu-24.04"
-    assert job["env"]["WRAPPER"] == "02798b3faf32d4f72be428451a9b4af9a307cb56"
+    wrapper = "6eceb2516423129a1fea4b330ec846edd66de472"
+    assert job["env"]["WRAPPER"] == wrapper
+    other = yaml.safe_load(Path(".github/workflows/settings-replay.yml").read_text())
+    includes = other["jobs"]["replay"]["strategy"]["matrix"]["include"]
+    assert [item["sha"] for item in includes if item["app"] == probe.FAST] == [wrapper]
+    assert job["strategy"]["matrix"]["include"][-1]["digest"] == (
+        "749b00f0572c37d9f3a31e56ad8c577ad892e957bf88f77dc1962f7c4c4866e4"
+    )
     assert [s["version"] for s in job["strategy"]["matrix"]["include"]] == [
         "v0.49.3",
         "v0.56.2",
+        "v0.56.3",
     ]
     assert all(
         s["with"]["persist-credentials"] is False
@@ -37,7 +45,21 @@ def test_no_external_runtime(probe, monkeypatch, env):
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
     monkeypatch.setenv(env, "other")
     with pytest.raises(RuntimeError, match="Disposable"):
-        probe.main()
+        importlib.import_module("fastcrw_upgrade").main()
+
+
+def test_qualification_uses_the_same_probe(probe, monkeypatch):
+    launcher = importlib.import_module("fastcrw_upgrade")
+    assert launcher.fast is probe.fast
+    calls = []
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    for name in ("DOCKER_HOST", "DOCKER_CONTEXT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(launcher.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(launcher, "image", lambda tag, arch: (tag, arch))
+    monkeypatch.setattr(launcher, "fast", lambda config, _stack: calls.append(config))
+    launcher.main()
+    assert calls == [("compat:local", "amd64")]
 
 
 @pytest.mark.parametrize("fault", [None, "health", "public", "key", "image", "marker"])

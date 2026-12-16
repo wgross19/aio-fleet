@@ -59,7 +59,17 @@ and reconcile subsequent writes separately before any rollback.
 
 A [later compatibility run](https://github.com/wgross19/aio-fleet/actions/runs/49691916235) replayed all five revisions on AMD64 builds with v0.49.3 and v0.56.2. The updated wrapper preserves an allowed internal port, strips obsolete default engine strings and refuses custom lists before rewriting configuration. Confirm the destination image contains this fix and that the container and host mapping agree. A custom list still requires a decision. Test on a copy and keep the previous image usable.
 
-The earlier manual workaround below applies to the earlier wrapper. Do not delete saved settings blindly or assume Docker Manager applied the new fields.
+### How to check an updated wrapper
+
+The [v0.56.3 trial](https://github.com/wgross19/aio-fleet/actions/runs/49850665053) reused the [native build artifact](https://github.com/wgross19/aio-fleet/actions/runs/49845270405) on AMD64. It verified Docker health, `aio doctor`, protected search with two keys and retained files with the original defaults, an internal listener on 3311, blank fields and current fields. Both custom engine settings stopped startup separately. Restoring the original defaults recovered access.
+
+For an existing installation, keep the host mapping and the saved internal listener consistent. Verify both Docker health and the API on that port. A closed port 3000 is expected when the application listens on 3311. With the current template, use 3000 inside the container and choose the host port in Unraid. Check the [upgrade guide](https://github.com/wgross19/fastcrw-aio/blob/main/docs/upgrading.md) before recreating either volume.
+
+The [saved-settings rehearsal](../.github/workflows/settings-replay.yml) and [release qualification](../.github/workflows/qualified-build.yml) use the same [FastCRW probe](../infra/runtime/settings_replay.py). These runs use disposable settings. Test the actual release and the saved Unraid template separately.
+
+### Earlier wrappers with a fixed health check
+
+The following workaround applies to the earlier wrapper. Keep a copy of the saved settings and confirm the actual fields in Docker Manager.
 
 The [native settings rehearsal](https://github.com/wgross19/aio-fleet/actions/runs/49684897081/job/153043556906)
 used the v0.56.2 candidate at `831cdc4`. The two earliest template revisions
