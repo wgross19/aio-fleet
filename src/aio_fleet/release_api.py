@@ -17,6 +17,8 @@ from aio_fleet.release_owner import REPOSITORY
 from aio_fleet.sealed_transfer import _unique
 from aio_fleet.source_evidence import ISSUER, bot
 
+ACTIONS = 15368
+
 CREATE = """mutation Create($input:CreateCommitOnBranchInput!) {
   createCommitOnBranch(input:$input) {commit {oid}}
 }"""
@@ -59,7 +61,7 @@ def request(token, method, path, payload=None, *, missing=False):
         client.close()
 
 
-def installation(app, number, key, repo, *, call=request):
+def installation(app, number, key, repo, *, call=request, release_only=False):
     """Scope each token to one repository. Never fall back to the workflow identity."""
     github(repo)
     if (
@@ -69,10 +71,11 @@ def installation(app, number, key, repo, *, call=request):
         or number <= 0
         or not key
         or (repo == REPOSITORY) == (app == ISSUER)
+        or (release_only and repo in (REPOSITORY, CATALOG))
     ):
         raise Hold("Invalid installation or writer role")
     permissions = {"contents": "write"}
-    if repo != REPOSITORY:
+    if repo != REPOSITORY and not release_only:
         permissions["pull_requests"] = "write"
     jwt = _create_jwt(str(app), key)
     record = call(
@@ -132,7 +135,7 @@ def ledger_access(doc):
 
 
 @contextmanager
-def editor(repo, guard):
+def editor(repo, guard, *, release_only=False):
     if repo == REPOSITORY:
         raise Hold("Release editor cannot target Fleet")
     guard()
@@ -141,10 +144,15 @@ def editor(repo, guard):
         int(os.environ["FLEET_EDITOR_INSTALLATION"]),
         os.environ.pop("FLEET_EDITOR_KEY"),
         repo,
+        release_only=release_only,
     )
 
     def call(method, path, data=None, **kwargs):
         if method != "GET":
+            if release_only and (
+                method != "POST" or path != "/repos/" + repo + "/releases"
+            ):
+                raise Hold("Release token only permits a new release")
             guard()
         return request(token, method, path, data, **kwargs)
 
@@ -250,7 +258,7 @@ def merge(repo, proposal, key, phase, call, title, *, main=tip):
         or not SHA.fullmatch(proposal["sha"])
         or proposal["checked_sha"] != proposal["sha"]
         or proposal["status"] != "success"
-        or proposal["issuer"] != ISSUER
+        or proposal["issuer"] != (ACTIONS if repo == CATALOG else ISSUER)
         or any(
             proposal[k] is not True
             for k in ("allowed_diff", "verified_bot", "current_base")

@@ -102,6 +102,7 @@ class Owner:
             "evidence",
             "distribution",
             "smoke",
+            "github_release",
             "listing",
         ):
             raise Hold("Unknown publication phase")
@@ -117,7 +118,8 @@ class Owner:
             "evidence": "build",
             "distribution": "evidence",
             "smoke": "distribution",
-            "listing": "smoke",
+            "github_release": "smoke",
+            "listing": "github_release",
         }.get(phase)
         if predecessor and predecessor not in records:
             raise Hold("Missing prior publication phase")
