@@ -20,7 +20,7 @@ jobs:
         app: [gbrain-aio, honcho-aio]
         include:
           - app: gbrain-aio
-            sha: 37319e9f87f172fed1b14826dd6de0de178db9e8
+            sha: 25c3b33e42f32854807ad340b2a870deda8e9e6c
           - app: honcho-aio
             sha: d9cdc943979421567f317d0c284e985e2763e4d4
     runs-on: ${{ matrix.runner }}
@@ -39,6 +39,8 @@ jobs:
           ref: ${{ matrix.sha }}
           path: baseline
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Build native baseline
         env:
           APP_SHA: ${{ matrix.sha }}

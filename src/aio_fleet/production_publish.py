@@ -1,7 +1,8 @@
 """Release only independently restored images under a protected channel claim.
 
-The approved GitHub receipt pins a retention-locked inventory. Once recorded
-in the ledger this exact receipt also supports recovery after artifact expiry.
+The reviewed policy selects either locked cloud recovery or a signed NAS
+readback with replay of the original live Actions artifacts. Only the cloud
+route can recover automatically after the original artifacts expire.
 The transfer process needs neither cloud credentials nor an application checkout.
 """
 
@@ -11,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from aio_fleet import archive_release as archive
 from aio_fleet import locked_archive as locked
+from aio_fleet import nas_release, release_gate
 from aio_fleet import release_chain as chain
 from aio_fleet import release_controller as control
 from aio_fleet import release_origin as origin
@@ -76,6 +78,17 @@ def receipt(ledger, policy, fleet, key, run):
         if set(records) != {"source"} or ledger.data["active"]["image"]:
             raise Hold("Incomplete prior transfer")
         with TemporaryDirectory() as tmp:
+            if release_gate.single_host(policy):
+                return nas_release.receipt(
+                    EvidenceStore(Path(tmp) / "custody"),
+                    repo,
+                    key,
+                    source,
+                    policy,
+                    fleet,
+                    ledger.head,
+                    run,
+                )
             return archive.custody(
                 EvidenceStore(Path(tmp) / "custody"),
                 repo,
@@ -96,11 +109,14 @@ def receipt(ledger, policy, fleet, key, run):
             and ("distribution" in records or ledger.data["active"]["image"])
         )
         or issuer["id"] != run
-        or issuer["path"] != ARCHIVE
+        or issuer["path"]
+        != (release_gate.NAS_ARCHIVE if release_gate.single_host(policy) else ARCHIVE)
         or issuer["attempt"] != 1
         or not SHA.fullmatch(issuer["fleet"])
     ):
         raise Hold("Different archived build or issuer")
+    if release_gate.single_host(policy):
+        return nas_release.prior(repo, key, source, policy, row, run)
     archive._custody(
         {k: v for k, v in row.items() if k != "issuer"},
         repo,
@@ -120,6 +136,8 @@ def match_approval(row, expected):
 
 def verify_local(store, repo, key, source, policy, row):
     """Rehash retained bytes and revalidate the attestation in the write process."""
+    if release_gate.single_host(policy):
+        nas_release.prior(repo, key, source, policy, row, row["archive"])
     data = locked._document(store, row["inventory"])
     envelope, proof = locked.verify_bundle(store, repo, key, data, row["policy"])
     if (
@@ -170,10 +188,15 @@ def publish(ledger, policy, fleet, run, key, archive_run, recover, expected, sto
         repo, "read", policy, fleet, run, source["state"]["main_sha"]
     )
     live.full()
-    credentials = grants(repo)
-    with control.claim(ledger, live, recover) as owner:
+    if "build" not in ledger.data["active"]["records"]:
+        # A changed source must not consume the one-time build slot.
         refresh(ledger, policy, key)
-        owner.bind(key, "build", build)
+    credentials = grants(repo)
+    # Pin the original build with the writer claim. A NAS signature binds
+    # the pre-claim ledger head and cannot be reissued by this controller.
+    with control.claim(ledger, live, recover, promotion=(key, build)) as owner:
+        refresh(ledger, policy, key)
+        match_approval(receipt(ledger, policy, fleet, key, archive_run), expected)
         owner.bind(key, "evidence", row)
         live.full()
         pin = tuple(row["envelope"])

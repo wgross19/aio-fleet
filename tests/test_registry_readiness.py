@@ -108,11 +108,9 @@ def test_read_scopes_and_redaction(monkeypatch, case):
     for key, row in doc["targets"].items():
         assert row["public_metadata"] == (not key.startswith("aio-base:"))
         assert row["fleet_read"] == (case not in ("malformed", "redirect"))
-        ok = case is None or (
-            case == "different_baseline" and not key.startswith("aio-base:")
-        )
+        ok = case in (None, "different_baseline") and row["public_metadata"]
         assert row["result"] == ("reads-verified" if ok else "hold")
-        if not row["identical"]:
+        if not row["identical"] or not row["public_metadata"]:
             assert row["public_digest"] is None
     assert all(s not in str(doc) for s in ("workflow-secret", "limited", "hidden"))
     assert len(requests) == (29 if case in ("malformed", "redirect") else 34)
@@ -132,3 +130,24 @@ def test_identity_before_access(monkeypatch):
     monkeypatch.setattr(r, "check_context", fail)
     with pytest.raises(r.Hold, match="Unapproved"):
         r.main()
+
+
+@pytest.mark.parametrize("owner", [None, {"login": "other"}, {"login": "wgross19"}])
+def test_visibility_and_pinned_base_are_separate_checks(monkeypatch, owner):
+    monkeypatch.setattr(
+        r,
+        "github",
+        lambda path, *_: {
+            "name": path.rsplit("/", 1)[1],
+            "package_type": "container",
+            "visibility": "public",
+            "owner": owner,
+        },
+    )
+    monkeypatch.setattr(r, "pull", lambda *args: r.PREVIOUS)
+    visible = owner == {"login": "wgross19"}
+    for row in r.observe("fixture")["targets"].values():
+        assert row["public_digest"] == (r.PREVIOUS if visible else None)
+        assert row["result"] == ("reads-verified" if visible else "hold")
+    monkeypatch.setattr(r, "pull", lambda *args: r.digest(b"different"))
+    assert r.observe("fixture")["targets"]["aio-base:latest"]["result"] == "hold"

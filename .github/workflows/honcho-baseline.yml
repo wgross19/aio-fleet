@@ -22,4 +22,6 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install .
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - run: python infra/runtime/honcho-baseline.py

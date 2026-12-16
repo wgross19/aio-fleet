@@ -29,6 +29,10 @@ def require(ok, detail):
         raise RuntimeError(detail)
 
 
+class WriterStatusChanged(RuntimeError):
+    """The read-only inspection overlapped a change in writer state."""
+
+
 def docker(*args, stdin=None, timeout=180):
     try:
         result = subprocess.run(
@@ -49,6 +53,14 @@ def docker(*args, stdin=None, timeout=180):
                 (result.stderr + result.stdout).lower(),
             )
         )
+        if (
+            result.returncode == 1
+            and args[0] == "exec"
+            and args[3:9] == ("gosu", "gbrain", "gbrain", "sources", "writer", "status")
+            and args[-1] == "--json"
+            and hints == {"writer_admin_state_changed"}
+        ):
+            raise WriterStatusChanged("Writer changed during read-only status check")
         raise RuntimeError(
             f"Docker {args[0]} exited {result.returncode} {sorted(hints)}"
         )
@@ -159,6 +171,11 @@ def copy_restore(image, app, point, recovery, target):
         cp -a state /data/aio/gbrain-home
         cp -a caddy /data/aio/caddy
         cp -a brain/. /source/brain/
+        # aio's verified staging copy is owned by the recovery process. This
+        # synthetic library had exactly one uid/gid. Reapply it only to the
+        # new, separate fixture volume, including the private writer stamp.
+        chown -R 99:100 /source/brain
+        test "$(stat -c '%u:%g:%a' /source/brain/.gbrain-owner.json)" = '99:100:600'
         """
     else:
         script += """
@@ -803,6 +820,134 @@ def interrupted_transaction(name, app):
     print("Verified rollback of interrupted synthetic DDL", flush=True)
 
 
+# HTTP readiness precedes graph extraction and the doctor's atomic file
+# replacements. This fresh, tracked, offline fixture has no Ollama endpoint.
+# Its sync marker intentionally remains pending until a provider is configured.
+FIRST_BOOT_RECEIPT = """
+if test ! -e "$1/gbrain_index.py" && test ! -e "$1/gbrain_setup.py"; then
+    echo legacy
+    exit 0
+fi
+test -f "$1/gbrain_index.py" && test -f "$1/gbrain_setup.py" || exit 1
+cd "$2"
+if test -s aio-status.json && test -f graph-backfill.done && test -f first-doctor.done &&
+   test -s last-doctor.json && test ! -e last-doctor.json.tmp &&
+   test ! -e need-graph-backfill && test ! -e need-first-doctor; then
+    cat aio-status.json
+fi
+"""
+
+
+def wait_for_snapshot_source(name):
+    """Quiesce only the restore fixture before seeding a new page."""
+    for _ in range(100):
+        raw = docker(
+            "exec",
+            name,
+            "sh",
+            "-ec",
+            FIRST_BOOT_RECEIPT,
+            "_",
+            "/usr/local/lib",
+            "/data/aio/gbrain-home/.gbrain",
+        )
+        if raw == "legacy":
+            # Only the pinned historical wrapper predates the new receipts.
+            script = "/usr/local/bin/gbrain-first-sync-post"
+            require(
+                docker("exec", name, "sha256sum", script)
+                == "51b39cefc7806fce3d3b10195553fc264b63e2babc491f8b6a7f3c988fdbca19  "
+                + script,
+                "Unrecognized GBrain wrapper without first-index receipts",
+            )
+            return
+        if raw:
+            report = json.loads(raw)
+            require(
+                report.get("state") == "waiting_for_ollama"
+                and report.get("source") == "brain",
+                "Unexpected GBrain restore fixture state or source",
+            )
+            print("Verified first sync, graph and doctor before backup", flush=True)
+            return
+        time.sleep(2)
+    raise RuntimeError("GBrain first sync, graph and doctor did not settle")
+
+
+# Probe the same three trees and socket policy as the packaged backup helper.
+# Keep all file names and their contents inside the disposable container.
+STORAGE_SAMPLE = """
+import hashlib, json, runpy, sys
+from pathlib import Path
+inventory = runpy.run_path(sys.argv[1])["inventory"]
+result = {}
+for label, path in zip(("home", "caddy", "brain"), sys.argv[2:], strict=True):
+    root = Path(path)
+    try:
+        files = inventory(root, live_service=label != "brain")
+    except FileNotFoundError:
+        # A child disappeared between directory listing and hashing. This
+        # preliminary read produced no recovery point and cannot prove stability.
+        if not root.is_dir() or root.is_symlink():
+            raise
+        result[label] = None
+    else:
+        result[label] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+print(json.dumps(result))
+"""
+
+
+def wait_for_snapshot_storage(name):
+    """Require three identical observations after seeding, before creating a point."""
+    previous = None
+    consecutive = 0
+    changing = set()
+    for attempt in range(16):
+        if attempt:
+            time.sleep(2)
+        raw = docker(
+            "exec",
+            name,
+            "python3",
+            "-IB",
+            "-c",
+            STORAGE_SAMPLE,
+            "/usr/local/lib/aio-backup.py",
+            "/data/aio/gbrain-home",
+            "/data/aio/caddy",
+            "/source/brain",
+        )
+        current = json.loads(raw)
+        require(
+            isinstance(current, dict)
+            and set(current) == {"home", "caddy", "brain"}
+            and all(
+                v is None or (isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v))
+                for v in current.values()
+            ),
+            "Invalid snapshot inventory",
+        )
+        changing.update(
+            key
+            for key, value in current.items()
+            if value is None or (previous is not None and previous[key] != value)
+        )
+        if None in current.values():
+            consecutive = 0
+        else:
+            consecutive = consecutive + 1 if current == previous else 1
+        if consecutive == 3:
+            print(
+                "Verified stable GBrain file inventories",
+                attempt + 1,
+                sorted(changing),
+                flush=True,
+            )
+            return
+        previous = current
+    raise RuntimeError("GBrain source files did not settle before backup")
+
+
 def exercise(case, image, stack):
     app = case.app
     original = volumes(stack, MOUNTS[app])
@@ -863,7 +1008,11 @@ def exercise(case, image, stack):
             """,
         )
     source = boot({**original, **staging})
+    if app == GBRAIN:
+        wait_for_snapshot_source(source)
     case.seed(source)
+    if app == GBRAIN:
+        wait_for_snapshot_storage(source)
     print("Creating and verifying populated backup", flush=True)
     for attempt in range(3):
         try:

@@ -53,12 +53,18 @@ def test_search_requires_both_keys_and_rejects_anonymous(replay, monkeypatch, fa
         return 200, '{"data": ["OrbitalFixture572"]}'
 
     monkeypatch.setattr(replay, "request", fake)
-    args = ("test", ["first", "second"], "3000")
+
+    def docker(op, flag, field, cid):
+        assert (op, flag, cid) == ("inspect", "-f", "test")
+        return {"{{.Image}}": "expected", "{{.State.Health.Status}}": "healthy"}[field]
+
+    monkeypatch.setattr(replay, "docker", docker)
+    args = ("test", "expected", "3000", ["first", "second"])
     if failure:
         with pytest.raises(RuntimeError):
-            replay.check_fast(*args)
+            replay.healthy(*args)
     else:
-        replay.check_fast(*args)
+        replay.healthy(*args)
         assert calls == [None, "invalid-fixture", "first", "second"]
 
 

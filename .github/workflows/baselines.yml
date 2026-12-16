@@ -27,6 +27,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install .
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Observe prior images on an isolated runner
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import time
 from contextlib import ExitStack
+from functools import cache
 from urllib.parse import quote
 
 IMAGES = {
@@ -29,6 +30,39 @@ RECOVERY_SEEDS = {
 }
 
 
+class PullFailure(RuntimeError):
+    """A failed transport operation. Never include raw registry output."""
+
+
+def pull_error(stderr):
+    message = stderr.lower()
+    for category, markers in (
+        (
+            "integrity",
+            (
+                "digest mismatch",
+                "checksum",
+                "failed verification",
+                "invalid digest",
+                "does not match",
+                "unexpected digest",
+            ),
+        ),
+        ("local storage", ("no space left", "disk quota", "read-only file system")),
+        ("rate limit", ("too many requests", "ratelimit", "toomanyrequests", "429")),
+        ("timeout", ("timed out", "timeout", "deadline exceeded")),
+        (
+            "availability",
+            ("manifest unknown", "not found", "unavailable", "connection", "eof"),
+        ),
+    ):
+        if any(key in message for key in markers):
+            if category in {"integrity", "local storage"}:
+                return RuntimeError("Historical pull failed: " + category)
+            return PullFailure(category)
+    return PullFailure("registry or network")
+
+
 def docker(*args, timeout=120):
     result = subprocess.run(
         ["docker", *args],
@@ -39,8 +73,47 @@ def docker(*args, timeout=120):
         stdin=subprocess.DEVNULL,
     )
     if result.returncode:
+        if args[0] == "pull":
+            raise pull_error(result.stderr)
         raise RuntimeError("Docker operation failed: " + args[0])
     return result.stdout.strip()
+
+
+@cache
+def historical_image(arch, tag):
+    """Resolve a native digest once per runner, including repeated recovery seeds."""
+    if tag not in IMAGES.get(arch, {}):
+        raise ValueError("Unknown historical platform or version")
+    pin = "@sha256:" + IMAGES[arch][tag]
+    for source in ("dub19/honcho-aio", "ghcr.io/wgross19/honcho-aio"):
+        ref = source + pin
+        try:
+            docker("pull", "-q", ref, timeout=300)
+        except (PullFailure, subprocess.TimeoutExpired) as exc:
+            reason = str(exc) if isinstance(exc, PullFailure) else "timeout"
+            print(f"::warning::Historical pull failed for {ref} ({reason})", flush=True)
+            continue
+        native, _, raw = docker(
+            "image",
+            "inspect",
+            "-f",
+            "{{.Os}}/{{.Architecture}} {{json .RepoDigests}}",
+            ref,
+        ).partition(" ")
+        refs = json.loads(raw)
+        if (
+            native != "linux/" + arch
+            or not isinstance(refs, list)
+            or not any(
+                value == ref
+                or (source.startswith("dub19/") and value == "docker.io/" + ref)
+                for value in refs
+            )
+        ):
+            raise RuntimeError("Unexpected historical platform or digest")
+        print("Verified historical pull", arch, ref, flush=True)
+        return ref
+    raise RuntimeError("Neither registry supplied the pinned historical image")
 
 
 def exercise(arch, version, candidate):
@@ -48,13 +121,6 @@ def exercise(arch, version, candidate):
         raise ValueError("Unknown historical platform or version")
     seed_version = RECOVERY_SEEDS.get((arch, version), version)
     name = "history-" + secrets.token_hex(8)
-
-    def image(tag):
-        ref = "dub19/honcho-aio@sha256:" + IMAGES[arch][tag]
-        docker("pull", "-q", ref, timeout=600)
-        if docker("image", "inspect", "-f", "{{.Architecture}}", ref) != arch:
-            raise RuntimeError("Unexpected architecture")
-        return ref
 
     def api(path, body=None):
         args = (
@@ -94,6 +160,7 @@ def exercise(arch, version, candidate):
         docker("network", "create", name)
         resources.callback(docker, "network", "rm", name)
         flags = [
+            "--pull=never",
             "--network",
             name,
             "--name",
@@ -137,7 +204,7 @@ def exercise(arch, version, candidate):
         # A previously non-booting image cannot seed an installation. Prove
         # recovery after the failed start using a working sibling as the seed.
         with ExitStack() as seed:
-            boot(image(seed_version), seed)
+            boot(historical_image(arch, seed_version), seed)
             for path, value in (
                 ("/v3/workspaces", "replay"),
                 (ws + "/peers", "user"),
@@ -149,7 +216,7 @@ def exercise(arch, version, candidate):
             docker("stop", name)
         if seed_version != version:
             with ExitStack() as failure:
-                docker("run", "-d", *flags, image(version))
+                docker("run", "-d", *flags, historical_image(arch, version))
                 failure.callback(docker, "rm", "-fv", name)
                 status = docker("wait", name, timeout=40)
                 logs = subprocess.run(

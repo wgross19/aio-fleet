@@ -4,6 +4,7 @@ import io
 import json
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 import test_field_evidence as fields
@@ -228,3 +229,124 @@ def test_operator_packet_delivery_only_if_current(tmp_path, monkeypatch, changed
             check["rollback"] is None
             for check in form["platforms"][PLATFORM]["upgrades"].values()
         )
+
+
+@pytest.mark.parametrize("app", packet.APPS)
+def test_single_trial_is_independently_replayable(tmp_path, monkeypatch, app):
+    from test_archive_audit import make_pair
+
+    from aio_fleet import archive_audit
+
+    # FastCRW's qualified-build trial uses a different historical pin from
+    # candidate-rehearsal. Generate the synthetic archive for the former.
+    revision = packet.TRIAL[app]
+    monkeypatch.setitem(archive_audit.FIXTURES, app, (revision, "example:local"))
+    jobs, names, records = actions(app)
+    downloads = {}
+    for item in records["runs/42/artifacts?per_page=100"]["artifacts"]:
+        arch = item["name"].split("-")[-1]
+        pair = make_pair(
+            tmp_path,
+            None,
+            app,
+            arch,
+            labels={
+                "org.opencontainers.image.revision": revision,
+                "org.opencontainers.image.version": "trial",
+            },
+        )
+        if item["name"].startswith("candidate-"):
+            raw = pair["build"].read_bytes()
+        else:
+            with zipfile.ZipFile(pair["observation"]) as z:
+                facts = json.loads(z.read("candidate.json"))
+            raw = archive(
+                {
+                    "native.json": _canonical(
+                        {
+                            "facts": facts,
+                            "reservation": "trial",
+                            "version": "trial",
+                            "workload": metrics(app, facts["config"]),
+                        }
+                    )
+                }
+            )
+        item.update(digest=digest(raw), size_in_bytes=len(raw))
+        downloads[f"artifacts/{item['id']}/zip"] = raw
+
+    def observe(run, workflow, fleet, actual_jobs, actual_names):
+        assert (actual_jobs, actual_names) == (jobs, names)
+        return hosted.observe(
+            run, workflow, fleet, actual_jobs, actual_names, records.__getitem__
+        )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected network or production path")
+
+    monkeypatch.setattr(packet, "packet", forbidden)
+    monkeypatch.setattr(packet, "observe", observe)
+    monkeypatch.setattr(hosted, "response", lambda path: io.BytesIO(downloads[path]))
+    root = tmp_path / "trial"
+    args = [f"trial-{app}", "42", SHA, str(root)]
+    packet.main(args)
+    report = root / "trial.json"
+    pin = digest(report.read_bytes())
+    doc = json.loads(report.read_bytes())
+    assert doc["scope"] == "trial" and list(doc["apps"]) == [app]
+    assert doc["apps"][app]["source"] == revision
+    assert not (root / "form.json").exists() and not (root / "candidate").exists()
+    monkeypatch.setattr(packet, "observe", forbidden)
+    monkeypatch.setattr(hosted, "response", forbidden)
+    offline = ["--offline-digest", pin]
+    packet.main(args + offline)
+    bindings = root / "evidence" / "bindings"
+    bindings.rmdir()  # File-only transports omit empty directories.
+    packet.main(args + offline)
+    assert not bindings.exists()
+
+    # A one-app rehearsal has exactly as many jobs as a reserved build.
+    # The original ZIPs must still fail the reserved observation check.
+    store = EvidenceStore(root / "evidence")
+    repo = packet.load_manifest(Path("fleet.yml")).repo(app)
+    with pytest.raises(Hold, match="Wrong reserved native report"):
+        hosted.collect(
+            store,
+            repo,
+            {"reservation": KEY, "version": "v1.2.3-aio.1", "source": revision},
+            42,
+            doc["identity"],
+        )
+
+    for change in (
+        [app, *args[1:]],
+        ["trial", *args[1:]],
+        [args[0], "43", *args[2:]],
+        [*args[:2], "a" * 40, args[3]],
+    ):
+        with pytest.raises(Hold):
+            packet.main(change + offline)
+    with pytest.raises(Hold, match="Untrusted trial report"):
+        packet.main(args + ["--offline-digest", digest(b"other")])
+    raw = report.read_bytes()
+    doc["identity"]["jobs"].pop("plan")
+    report.write_bytes(_canonical(doc))
+    with pytest.raises(Hold, match="artifact set"):
+        packet.main(args + ["--offline-digest", digest(report.read_bytes())])
+    report.write_bytes(b"null")
+    with pytest.raises(Hold, match="Invalid trial report"):
+        packet.main(args + ["--offline-digest", digest(b"null")])
+    report.write_bytes(raw)
+    index = store.root / "objects" / doc["apps"][app]["index"][7:]
+    moved = tmp_path / "index"
+    index.rename(moved)
+    with pytest.raises(Hold):
+        packet.main(args + offline)
+    assert not index.exists()
+    moved.rename(index)
+    candidate = next(
+        v for k, v in doc["identity"]["artifacts"].items() if k.startswith("candidate-")
+    )
+    (store.root / "objects" / candidate["digest"][7:]).unlink()
+    with pytest.raises(Hold):
+        packet.main(args + offline)

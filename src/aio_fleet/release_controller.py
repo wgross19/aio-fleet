@@ -261,7 +261,7 @@ class Authority:
         )
 
 
-def claim(ledger, authority, recover):
+def claim(ledger, authority, recover, *, promotion=None):
     if recover and not re.fullmatch("[0-9a-f]{40}", recover):
         raise Hold("Expected reviewed recovery commit")
     return own(
@@ -271,6 +271,7 @@ def claim(ledger, authority, recover):
         fleet=authority.fleet,
         authorized=authority,
         recover=recover or None,
+        promotion=promotion,
         read_run=lambda n: http_json(chain.github(REPOSITORY) + f"/actions/runs/{n}"),
     )
 

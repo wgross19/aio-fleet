@@ -45,6 +45,14 @@ jobs:
           repository: wgross19/${{ matrix.app }}
           ref: ${{ matrix.sha }}
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$(mktemp -d "$RUNNER_TEMP/fleet-public.XXXXXXXX")"
+          printf '%s\n' '{"auths":{}}' > "$config/config.json"
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s/config.json\n' "$config" "$config" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
       - name: Build one native archive with statements
         env:
@@ -86,6 +94,8 @@ jobs:
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/candidate/
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Verify archive, platform, source, SBOM, provenance and runtime config
         env:
           APP: ${{ matrix.app }}
@@ -154,6 +164,8 @@ jobs:
         with:
           pattern: "*-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-*"
           path: ${{ runner.temp }}/pairs/
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Assemble qualified platforms and resume an interrupted loopback transfer
         env:
           APP: ${{ matrix.app }}

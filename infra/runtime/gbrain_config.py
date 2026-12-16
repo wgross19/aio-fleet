@@ -1,0 +1,696 @@
+"""Check packaged first boot, local vector transport and MCP on isolated native runners."""
+
+import json
+import os
+import platform
+import re
+import secrets
+import time
+import uuid
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+from stateful import (
+    CERT,
+    GBRAIN,
+    MOUNTS,
+    ORIGIN,
+    Brain,
+    WriterStatusChanged,
+    diagnostics,
+    docker,
+    gcli,
+    mounts,
+    request,
+    require,
+    rpc_result,
+    volumes,
+    wait_ready,
+)
+
+HOME = "/data/aio/gbrain-home"
+NOTE = "---\ntitle: Alpine record\ntype: note\n---\n\n# Alpine record\n\nThe ranger tagged a snow finch with amberwing463.\n"
+# Reuse the deterministic 768-dimensional fixture. No provider, user text or
+# credentials leave the application container. This is transport, not quality.
+PROVIDER = r"""
+from http.server import HTTPServer
+from pathlib import Path
+
+class Local(Provider):
+    def do_POST(self):
+        try:
+            size = int(self.headers["Content-Length"])
+            if not 0 < size < 1048576 or self.path != "/v1/embeddings":
+                raise ValueError
+            body = json.loads(self.rfile.read(size))
+            if body["model"] != "embeddinggemma":
+                raise ValueError
+            body["model"] = "fixture-embedding"
+            result = reply(self.path,body)
+            result["model"] = "embeddinggemma"
+            if "task: search result | query: " in json.dumps(body["input"]):
+                Path("/tmp/fixture-prefix").touch()
+            payload=json.dumps(result).encode()
+        except (KeyError, ValueError, TypeError):
+            Path("/tmp/fixture-unexpected").touch()
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length",str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+HTTPServer(("127.0.0.1",11434),Local).serve_forever()
+"""
+
+
+def first_status(name, wanted, source="default"):
+    path = HOME + "/.gbrain/aio-status.json"
+    for _ in range(100):
+        data = docker(
+            "exec", name, "sh", "-ec", 'if test -s "$1"; then cat "$1"; fi', "_", path
+        )
+        if data:
+            result = json.loads(data)
+            if result["state"] == wanted:
+                require(result["source"] == source, "Unexpected first-index source")
+                return result
+            require(
+                result["state"]
+                not in ("index_incomplete", "recovery_required", "unregistered_mount"),
+                "Index or ownership check stopped",
+            )
+        time.sleep(2)
+    raise RuntimeError("Missing first-index receipt")
+
+
+@contextmanager
+def boot(image, paths, env, online=False):
+    name = "config-" + secrets.token_hex(10)
+    if online:
+        env = {**env, "OLLAMA_BASE_URL": "http://127.0.0.1:11434"}
+    docker(
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--memory",
+        "3g",
+        "--memory-swap",
+        "3g",
+        "--cpus",
+        "2",
+        *(x for k, v in env.items() for x in ("-e", k + "=" + v)),
+        *mounts(paths),
+        image,
+    )
+    try:
+        if online:
+            program = (
+                Path(__file__).with_name("fixture_provider.py").read_text()
+                + "\n"
+                + PROVIDER
+            )
+            docker(
+                "exec", "-d", "--user", "99:100", name, "python3", "-I", "-c", program
+            )
+        wait_ready(name, GBRAIN)
+        yield name
+    except Exception:
+        diagnostics(name)
+        raise
+    finally:
+        docker("stop", "--time", "45", name)
+        docker("rm", "-v", name)
+
+
+def writer_snapshot(name, source):
+    # Status compares the topology before and after its own inspection.
+    # Never retry an administrative action or accept a stale result.
+    for attempt in range(3):
+        try:
+            return json.loads(
+                gcli(name, "sources", "writer", "status", source, "--json")
+            )
+        except WriterStatusChanged:
+            if attempt == 2:
+                raise
+            time.sleep(1)
+
+
+def source_identity(name, source="default", *, scheduled=False):
+    doc = writer_snapshot(name, source)
+    (binding,) = doc["bindings"]
+    require(
+        binding["local_path"] == "/source/brain"
+        and binding["source_id"] == source
+        and binding["owner_host_id"] == doc["local_host_id"]
+        and binding["state"] == "active"
+        and [
+            r["state"] for r in doc["onboarding"]["sources"] if r["source_id"] == source
+        ]
+        == ["ready"],
+        "Writer not ready",
+    )
+    docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        r"""
+        set -- /source/.gbrain-owner-*.json
+        test "$#" = 1 && test -s "$1" && test ! -L "$1"
+        cmp -s "$1" /data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
+    """,
+    )
+    timer = docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        "if test -e /run/gbrain-aio/scheduled; then echo yes; else echo no; fi",
+    )
+    if scheduled is not None:
+        require(timer == ("yes" if scheduled else "no"), "Unexpected scheduling policy")
+    return (
+        doc["brain_id"],
+        binding["worktree_id"],
+        binding["owner_host_id"],
+        docker(
+            "exec",
+            name,
+            "sha256sum",
+            CERT,
+            HOME + "/.gbrain/config.json",
+            HOME + "/.gbrain/persistence/source-parent-reservation.json",
+        ),
+    )
+
+
+def client(name, source="default"):
+    data = gcli(
+        name,
+        "auth",
+        "register-client",
+        "config-check",
+        "--source",
+        source,
+        "--scopes",
+        "read write",
+        "--token-endpoint-auth-method",
+        "client_secret_post",
+    )
+    return [
+        re.search(r"Client " + key + r":\s+(\S+)", data)[1] for key in ("ID", "Secret")
+    ]
+
+
+def mcp(name, pair, phase, source="default"):
+    start = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "fixture", "version": "1"},
+        },
+    }
+    require(
+        request(name, ORIGIN + "/mcp", start)[0] in (401, 403), "MCP open before login"
+    )
+    code, raw = request(
+        name,
+        ORIGIN + "/token",
+        {
+            "grant_type": "client_credentials",
+            "client_id": pair[0],
+            "client_secret": pair[1],
+            "scope": "read write",
+        },
+        form=True,
+    )
+    require(code == 200, "Scoped OAuth token rejected")
+    token = json.loads(raw)["access_token"]
+    code, raw = request(name, ORIGIN + "/mcp", start, token=token)
+    require(
+        code == 200 and "tools" in rpc_result(raw, 1)["capabilities"],
+        "MCP handshake failed",
+    )
+    require(
+        request(
+            name,
+            ORIGIN + "/mcp",
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            token=token,
+        )[0]
+        in (200, 202, 204),
+        "MCP initialization failed",
+    )
+
+    def call(n, op, **params):
+        code, raw = request(
+            name,
+            ORIGIN + "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": n,
+                "method": "tools/call",
+                "params": {"name": op, "arguments": params},
+            },
+            token=token,
+        )
+        require(code == 200, "Unexpected MCP status")
+        return rpc_result(raw, n)
+
+    if phase in ("after", "again"):
+        previous = call(
+            2,
+            "get_page",
+            slug="trial-before" if phase == "after" else "trial-after",
+            source_id=source,
+            include_content=True,
+        )
+        require(
+            not previous.get("isError") and "amberwing463" in str(previous),
+            "Lost scoped page",
+        )
+    slug = "trial-" + phase
+    text = NOTE + (
+        "\n\nFlight pinecone779.\n" if phase == "before" else "\n\nRecovered.\n"
+    )
+    written = call(
+        3,
+        "put_page",
+        slug=slug,
+        content=text,
+        source_id=source,
+        request_id=str(uuid.uuid4()),
+        content_origin="tool_output",
+    )
+    require(not written.get("isError"), "Scoped MCP write failed")
+    read = call(4, "get_page", slug=slug, source_id=source, include_content=True)
+    require(
+        not read.get("isError")
+        and "amberwing463" in str(read)
+        and "amberwing463"
+        in docker("exec", name, "cat", "/source/brain/" + slug + ".md"),
+        "MCP page not durable on the declared mount",
+    )
+    denied = call(
+        5, "get_page", slug="sealed-note", source_id="secondary", include_content=True
+    )
+    require("amberwing463" not in str(denied), "Client could read the secondary source")
+    blocked = call(
+        6,
+        "put_page",
+        slug="outside-grant",
+        source_id="secondary",
+        content=NOTE,
+        request_id=str(uuid.uuid4()),
+        content_origin="tool_output",
+    )
+    require(
+        blocked.get("isError")
+        and docker(
+            "exec",
+            name,
+            "gosu",
+            "postgres",
+            "psql",
+            "-XAtq",
+            "-d",
+            "gbrain",
+            "-c",
+            "SELECT count(*) FROM pages WHERE slug='outside-grant'",
+        )
+        == "0",
+        "Out-of-scope write succeeded",
+    )
+
+
+def plain_import(image, stack):
+    """A fresh database must not silently normalize a pre-existing folder."""
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {
+        **Brain().env,
+        "POSTGRES_PASSWORD": secrets.token_hex(24),
+        "AIO_BACKGROUND_TASKS": "true",
+    }
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "sh",
+        "-v",
+        paths["/source/brain"] + ":/source/brain",
+        image,
+        "-ec",
+        "cd /source/brain && echo original >history.md && chown 99:100 . history.md",
+    )
+    check = r"""
+        cd /source/brain
+        printf 'original\n' | cmp - history.md
+        for marker in ready source path scheduled; do
+          test ! -e "/run/gbrain-aio/$marker"
+        done
+    """
+    for restart in (False, True):
+        with boot(image, paths, env) as name:
+            first_status(name, "awaiting_import", "brain")
+            docker("exec", name, "sh", "-ec", check)
+            receipt = json.loads(
+                gcli(
+                    name,
+                    "sync",
+                    "--source",
+                    "brain",
+                    "--no-pull",
+                    "--dry-run",
+                    "--no-embed",
+                    "--no-extract",
+                    "--json",
+                )
+            )
+            require(
+                receipt["source_id"] == "brain"
+                and receipt["sync_status"] == "dry_run"
+                and receipt["added"] == 1
+                and receipt["embedded"] == 0,
+                "Unexpected import preview",
+            )
+            if restart:
+                docker(
+                    "exec",
+                    name,
+                    "/usr/local/bin/gbrain-first-boot",
+                    "--accept-plain-import",
+                )
+            docker("exec", name, "sh", "-ec", check)
+    # Keep the subsequent indexed state deterministic. Schedules were explicitly
+    # requested above to test that they too wait for consent.
+    env["AIO_BACKGROUND_TASKS"] = "false"
+    with boot(image, paths, env) as name:
+        first_status(name, "waiting_for_ollama", "brain")
+        source_identity(name, "brain")
+        require(
+            docker(
+                "exec",
+                name,
+                "gosu",
+                "postgres",
+                "psql",
+                "-XAtq",
+                "-d",
+                "gbrain",
+                "-c",
+                "SELECT count(*) FROM pages WHERE slug='history' AND source_id='brain' AND compiled_truth LIKE '%original%'",
+            )
+            == "1",
+            "Approved document missing from the selected source",
+        )
+        print(
+            "Verified plain files through two previews and explicit first import",
+            flush=True,
+        )
+
+
+def exercise(image, stack):
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {
+        **Brain().env,
+        "POSTGRES_PASSWORD": secrets.token_hex(24),
+        "CHAT_MODEL": "old-template:cloud",
+    }
+    with boot(image, paths, env) as name:
+        first_status(name, "waiting_for_ollama")
+        docker(
+            "exec",
+            name,
+            "python3",
+            "-I",
+            "-c",
+            r"""
+import json, pathlib, sys
+cfg = json.loads(pathlib.Path("/data/aio/gbrain-home/.gbrain/config.json").read_text())
+sys.exit(0 if cfg.get("embedding_model")=="ollama:embeddinggemma" and
+         cfg.get("embedding_dimensions")==768 and not any(cfg.get(k) for k in
+         ("chat_model","expansion_model","models")) else 1)
+""",
+        )
+        other = HOME + "/secondary"
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "gbrain",
+            "sh",
+            "-ec",
+            'mkdir "$1"; echo secondary >"$1/start.md"',
+            "_",
+            other,
+        )
+        gcli(name, "sources", "add", "secondary", "--path", other, "--no-federated")
+        for slug, args in (
+            ("first-write", ()),
+            ("sealed-note", ("--source-id", "secondary")),
+        ):
+            gcli(
+                name,
+                "put",
+                slug,
+                *args,
+                "--content-origin",
+                "tool_output",
+                "--request-id",
+                str(uuid.uuid4()),
+                stdin=NOTE,
+            )
+        for path in ("/source/brain/first-write.md", other + "/sealed-note.md"):
+            require(
+                "amberwing463" in docker("exec", name, "cat", path),
+                "Unexpected write placement",
+            )
+        keys = client(name)
+        mcp(name, keys, "before")
+        initial = source_identity(name)
+        print(
+            "Empty mount, deferred provider, secondary isolation and first scoped write verified",
+            flush=True,
+        )
+    with boot(image, paths, env, online=True) as name:
+        receipt = first_status(name, "indexed")
+        require(
+            receipt["chunks"] >= 2
+            and receipt["min_width"] == receipt["max_width"] == 768
+            and receipt["missing"] == 0,
+            "Incomplete vector coverage",
+        )
+        require(
+            source_identity(name) == initial,
+            "Unexpected change in config, TLS or ownership",
+        )
+        mcp(name, keys, "after")
+        result = json.loads(
+            gcli(
+                name,
+                "query",
+                "pinecone779",
+                "--no-expand",
+                "--source",
+                "default",
+                "--json",
+            )
+        )
+        require(
+            any(
+                r["source_id"] == "default" and r["slug"] == "trial-before"
+                for r in result
+            ),
+            "Known-document retrieval failed",
+        )
+        gcli(
+            name,
+            "query",
+            "Which bird did the ranger tag?",
+            "--no-expand",
+            "--source",
+            "default",
+            "--json",
+        )
+        docker("exec", name, "test", "-f", "/tmp/fixture-prefix")
+        docker("exec", name, "test", "!", "-e", "/tmp/fixture-unexpected")
+        print(
+            "Container replacement, scoped OAuth, TLS, prefix, vector coverage and retrieval verified",
+            flush=True,
+        )
+
+
+# The newest public manual image. Use the exact platform objects also replayed
+# by gbrain-history.sh. This additional exercise starts with a working named
+# source, a deliberate default elsewhere and an already issued client.
+HISTORICAL = {
+    "amd64": "0a6567426e9fc7c5c3a0948973e09d1e3c7f75b8e8b6b015c7dfef4408a90843",
+    "arm64": "b2ee4b25ad067985eb0fde15d4e1eb06f2b38a59302c3d16832bbad565e9c17a",
+}
+
+
+def legacy_identity(name, source, *, old=False):
+    return (
+        *source_identity(name, source, scheduled=None if old else True),
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "postgres",
+            "psql",
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            "gbrain",
+            "-c",
+            "SELECT id,local_path,config->>'federated',archived FROM sources ORDER BY id;"
+            "SELECT key,value FROM config WHERE key IN ('sources.default','embedding_query_prefix') ORDER BY key",
+        ),
+    )
+
+
+def legacy(image, arch, stack):
+    old = "dub19/gbrain-aio@sha256:" + HISTORICAL[arch]
+    docker("pull", "-q", old)
+    require(
+        docker("image", "inspect", "-f", "{{.Architecture}}", old) == arch,
+        "Wrong historical platform",
+    )
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {**Brain().env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
+    source = "my-brain"
+    with boot(old, paths, env) as name:
+        # Operator setup on disposable volumes. The original wrapper served
+        # HTTP with its empty library still unbound. Preserve the parent
+        # record issued by GBrain itself before retiring the old container.
+        print("Establishing named source on historical image", arch, flush=True)
+        docker("exec", name, "chown", "99:100", "/source")
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "gbrain",
+            "sh",
+            "-ec",
+            r"""
+            cd /source/brain
+            test ! -e .gbrain-owner.json
+            if test ! -d .git; then git init -q -b main; fi
+            printf '%s\n' '---' 'title: Origin' 'type: note' '---' '# Origin' > origin.md
+            git add origin.md
+            git -c user.name=fixture -c user.email=fixture@invalid.local commit -qm origin
+            mkdir /data/aio/gbrain-home/secondary
+            echo test >/data/aio/gbrain-home/secondary/initial.md
+        """,
+        )
+        gcli(
+            name, "sources", "add", source, "--path", "/source/brain", "--no-federated"
+        )
+        gcli(
+            name,
+            "sources",
+            "add",
+            "secondary",
+            "--path",
+            HOME + "/secondary",
+            "--no-federated",
+        )
+        gcli(name, "sources", "default", "default")
+        gcli(name, "config", "set", "embedding_query_prefix", "preserved: ")
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "gbrain",
+            "sh",
+            "-ec",
+            r"""
+            set -- /source/.gbrain-owner-*.json
+            test "$#" = 1 && test -s "$1" && test ! -L "$1" || exit 1
+            dir=/data/aio/gbrain-home/.gbrain/persistence
+            mkdir -p "$dir"
+            dest="$dir/source-parent-reservation.json"
+            test ! -L "$dest"
+            if test ! -e "$dest"; then install -m 600 "$1" "$dest"; fi
+            cmp -s "$1" "$dest"
+        """,
+        )
+        gcli(
+            name,
+            "put",
+            "sealed-note",
+            "--source-id",
+            "secondary",
+            "--content-origin",
+            "tool_output",
+            "--request-id",
+            str(uuid.uuid4()),
+            stdin=NOTE,
+        )
+        keys = client(name, source)
+        mcp(name, keys, "before", source)
+        before = legacy_identity(name, source, old=True)
+        print(
+            "Verified old client and saved the original writer reservation", flush=True
+        )
+    saved = {
+        **env,
+        "SOURCE_NAME": "brain",
+        "EMBEDDING_MODEL": "none",
+        "CHAT_MODEL": "ignored:cloud",
+    }
+    for phase in ("after", "again"):
+        with boot(image, paths, saved) as name:
+            require(
+                legacy_identity(name, source) == before,
+                "Legacy configuration or source identity changed",
+            )
+            require(
+                docker("exec", name, "cat", "/run/gbrain-aio/source") == source,
+                "Template name overrode the saved source",
+            )
+            mcp(name, keys, phase, source)
+            print(
+                "Verified old scoped client, saved defaults, writer and new write",
+                phase,
+                flush=True,
+            )
+
+
+def main():
+    require(
+        os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and not os.environ.get("DOCKER_HOST")
+        and not os.environ.get("DOCKER_CONTEXT"),
+        "Requires an isolated native runner",
+    )
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    image = docker("image", "inspect", "-f", "{{.Id}}", "gbrain-replay:local")
+    require(
+        re.fullmatch("sha256:[a-f0-9]{64}", image)
+        and docker("image", "inspect", "-f", "{{.Architecture}}", image) == arch,
+        "Unexpected native image",
+    )
+    print("Testing native configuration", arch, image, flush=True)
+    with ExitStack() as stack:
+        exercise(image, stack)
+    with ExitStack() as stack:
+        legacy(image, arch, stack)
+    with ExitStack() as stack:
+        plain_import(image, stack)
+
+
+if __name__ == "__main__":
+    main()

@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,11 +51,12 @@ def simulate(
 
     def docker(*args, **kwargs):
         if args[0] == "image":
-            return cpu
+            return "linux/" + cpu + " " + json.dumps([args[-1]])
         if args[:2] == ("volume", "create"):
             mounts.append(f"volume-{len(mounts)}")
             return mounts[-1]
         if args[0] == "run":
+            assert "--pull=never" in args
             assert len(mounts) == 3
             assert all(any(arg.startswith(m + ":") for arg in args) for m in mounts)
             images.append(args[-1])
@@ -132,3 +134,90 @@ def test_new_write_must_survive_recreation(history, monkeypatch):
     simulate(history, monkeypatch, "amd64", corrupt=True)
     with pytest.raises(RuntimeError, match="Incorrect persisted message"):
         history.exercise("amd64", "v3.1.0-aio.1", "candidate")
+
+
+@pytest.mark.parametrize("cpu", ["amd64", "arm64"])
+@pytest.mark.parametrize(
+    "reason", ["429 Too Many Requests", "unexpected EOF", "unknown", "deadline"]
+)
+def test_second_registry_requires_same_historical_digest(
+    history, monkeypatch, capsys, cpu, reason
+):
+    tag = "v3.1.0-aio.1"
+    pin = "@sha256:" + history.IMAGES[cpu][tag]
+    primary, mirror = ("dub19/honcho-aio" + pin, "ghcr.io/wgross19/honcho-aio" + pin)
+    calls = []
+
+    def run(argv, **opts):
+        calls.append(argv)
+        assert opts["stdin"] is subprocess.DEVNULL
+        if argv[-1] == primary:
+            if reason == "deadline":
+                raise subprocess.TimeoutExpired("untrusted-output", 300)
+            return SimpleNamespace(returncode=1, stderr=reason + " untrusted-output")
+        assert argv[-1] == mirror
+        value = "linux/" + cpu + " " + json.dumps(["other/alias" + pin, mirror])
+        return SimpleNamespace(returncode=0, stdout=value if argv[1] == "image" else "")
+
+    monkeypatch.setattr(history.subprocess, "run", run)
+    for _ in range(3):
+        assert history.historical_image(cpu, tag) == mirror
+    assert calls[:2] == [["docker", "pull", "-q", ref] for ref in (primary, mirror)]
+    assert len(calls) == 3 and calls[2][1:3] == ["image", "inspect"]
+    log = capsys.readouterr().out
+    assert "untrusted-output" not in log
+    assert "Verified historical pull " + cpu + " " + mirror in log
+
+
+@pytest.mark.parametrize(
+    "fault,attempts",
+    [
+        ("manifest unknown", 2),
+        ("checksum failed", 1),
+        ("digest mismatch", 1),
+        ("no space left", 1),
+    ],
+)
+def test_missing_or_invalid_pinned_history_never_runs(
+    history, monkeypatch, fault, attempts
+):
+    calls = []
+
+    def run(argv, **opts):
+        calls.append(argv)
+        return SimpleNamespace(returncode=1, stderr=fault)
+
+    monkeypatch.setattr(history.subprocess, "run", run)
+    with pytest.raises(RuntimeError):
+        history.historical_image("arm64", "v3.1.0-aio.1")
+    assert len(calls) == attempts
+    assert all(
+        row[1] == "pull"
+        and row[-1].endswith("@sha256:" + history.IMAGES["arm64"]["v3.1.0-aio.1"])
+        for row in calls
+    )
+
+
+@pytest.mark.parametrize(
+    "platform, wrong",
+    [("linux/arm64", False), ("windows/amd64", False), ("linux/amd64", True)],
+)
+def test_unexpected_historical_content_is_terminal(
+    history, monkeypatch, platform, wrong
+):
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "pull":
+            return ""
+        return (
+            platform
+            + " "
+            + json.dumps([args[-1].replace("dub19/", "other/") if wrong else args[-1]])
+        )
+
+    monkeypatch.setattr(history, "docker", docker)
+    with pytest.raises(RuntimeError, match="Unexpected historical"):
+        history.historical_image("amd64", "v3.1.0-aio.1")
+    assert [args[0] for args in calls] == ["pull", "image"]

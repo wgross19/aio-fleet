@@ -260,3 +260,25 @@ def test_require_private_storage(store, part):
     (store.root / part).chmod(0o755)
     with pytest.raises(Hold, match="Private"):
         EvidenceStore(store.root)
+
+
+def test_read_only_objects_need_no_binding_directory(store, tmp_path):
+    key = store.receipt({"trial": True})
+    bindings = store.root / "bindings"
+    bindings.rmdir()
+    reader = EvidenceStore(store.root, read_only=True)
+    assert reader.verify(*key) == store.verify(*key)
+    with pytest.raises(Hold):
+        reader.resolve("absent")
+    with pytest.raises(Hold):
+        reader.bind("forbidden", *key)
+    with pytest.raises(Hold):
+        reader.receipt({"other": True})
+    assert not bindings.exists()
+    assert len(list((store.root / "objects").iterdir())) == 1
+    bindings.symlink_to(tmp_path / "missing")
+    with pytest.raises(Hold):
+        EvidenceStore(store.root, read_only=True)
+    with pytest.raises(Hold):
+        EvidenceStore(tmp_path / "missing", read_only=True)
+    assert not (tmp_path / "missing").exists()

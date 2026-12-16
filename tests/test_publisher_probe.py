@@ -265,3 +265,40 @@ if os.getenv("AIO_LOOPBACK_REGISTRIES") == "1":
         assert digest == "sha256:" + p.sha(
             (tmp_path / "source" / "manifest.json").read_bytes()
         )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_REF_PROTECTED",
+        "GITHUB_ACTOR",
+        "GITHUB_TRIGGERING_ACTOR",
+        None,
+    ],
+)
+def test_probe_only_after_owner_dispatch(monkeypatch, field):
+    for key, value in {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_WORKFLOW_REF": p.WORKFLOW,
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_ACTOR": "wgross19",
+        "GITHUB_TRIGGERING_ACTOR": "wgross19",
+        "PROBE_MODE": "grants",
+        "PUBLISHER_ID": "dub19",
+        "PUBLISHER_TOKEN": "example",
+    }.items():
+        monkeypatch.setenv(key, value)
+    calls = []
+    monkeypatch.setattr(p, "probe", lambda *args: calls.append(args))
+    if field:
+        monkeypatch.setenv(field, "other")
+        with pytest.raises(SystemExit, match="Protected"):
+            p.main()
+        assert not calls
+    else:
+        p.main()
+        assert calls == [("grants", "dub19", "example")]

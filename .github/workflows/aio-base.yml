@@ -32,6 +32,14 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: infra/aio-base
+      - name: Isolate public container reads from runner credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$(mktemp -d "$RUNNER_TEMP/fleet-public.XXXXXXXX")"
+          printf '%s\n' '{"auths":{}}' > "$config/config.json"
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s/config.json\n' "$config" "$config" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392
       - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
       - name: Build one OCI archive without a registry login
@@ -62,6 +70,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: build
+    outputs:
+      approval_ready: ${{ steps.preflight.outcome }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -72,6 +82,14 @@ jobs:
         with:
           name: overlay-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}
+      - name: Isolate public container reads from runner credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$(mktemp -d "$RUNNER_TEMP/fleet-public.XXXXXXXX")"
+          printf '%s\n' '{"auths":{}}' > "$config/config.json"
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s/config.json\n' "$config" "$config" >> "$GITHUB_ENV"
       - name: Verify both local copies and repeat without rebuilding
         env:
           ARCHIVE_SHA: ${{ needs.build.outputs.archive }}
@@ -86,8 +104,18 @@ jobs:
           python3 -I src/aio_fleet/base_transfer.py
           python3 -I src/aio_fleet/base_transfer.py
 
+      - name: Check public predecessors and candidate before deployment review
+        id: preflight
+        if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          ARCHIVE_SHA: ${{ needs.build.outputs.archive }}
+          INDEX_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 -I src/aio_fleet/base_transfer.py --preflight
+
   publish-aio-base:
-    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.rehearse.outputs.approval_ready == 'success'
     needs: [build, rehearse]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -116,11 +144,17 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I src/aio_fleet/base_transfer.py --preflight
+      - name: Require the dedicated Fleet publisher
+        env:
+          PUBLISHER_ID: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          test "$PUBLISHER_ID" = dub19
       - name: Log in to Docker Hub
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_PUBLISH_TOKEN }}
+          username: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.FLEET_DOCKERHUB_TOKEN }}
       - name: Log in to GHCR
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with:

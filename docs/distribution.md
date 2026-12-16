@@ -30,7 +30,7 @@ The [protected controller runbook](production.md) describes the sealed route. It
 
 1. Freeze a candidate per app and local day with the verified stable floor, upstream commit, dependency pins and both previous releases. Reject a moved or withdrawn tag. Keep the last successful watermark until the transaction closes.
 2. Produce signed, allowlisted source and release changes. Validate the exact bot, base, head and Fleet check issuer. Revalidate the resulting merge SHA.
-3. Build each native platform once in isolation. Bind SBOM, provenance, tests, resources and upgrade receipts to those digests. Require real service operations, retention of existing credentials, supported historical XML and populated backup recovery. FastCRW goes first, then Honcho and GBrain.
+3. Build each native platform once in isolation. Bind SBOM, provenance, tests, resources and upgrade receipts to those digests. Require real service operations, retention of existing credentials, supported historical XML and populated backup recovery. Qualify each application independently.
 4. Reconcile outstanding protected publisher requests before enabling a mutually exclusive publishing path. Never approve an old run to clear a queue. Preserve existing protection for unrelated changes and keep registry credentials out of app code.
 5. With a per-channel lock, copy both versioned manifests before moving either stable tag. Re-read both registries after any ambiguous failure. Resume a partial update using the same digests. Never rebuild to reconcile delayed metadata.
 6. Verify public pulls, release notes, merged catalog content and the independent CA listing. Keep catalog propagation pending until verified. A late morning deadline cannot waive a failed gate.
@@ -185,7 +185,7 @@ repository exposure. Verify its scope and expiry in the owner interface.
    tested immutable transfers before switching writers. Verify rollback
    readiness and other consumers before separately revoking old credentials.
 
-The probe cannot authorize a release. Existing publishers still use their
+The probe cannot authorize a release. Legacy app publishers still use their
 original credentials. A successful check does not validate GHCR access.
 
 ## Shared base overlay
@@ -193,9 +193,23 @@ original credentials. A successful check does not validate GHCR access.
 The [base workflow](../.github/workflows/aio-base.yml) builds a multi-platform
 OCI archive on an unprivileged job. A second job uses the same archive to
 rehearse a two-registry transfer and an idempotent retry on loopback.
-Only a reviewed main deployment can enter the writer job. The writer checks
-the archive SHA-256, image index digest, architectures and attached manifest
-references. It copies the archive without rebuilding. Docker Hub uses
+On a main push or manual run, the rehearsal job then checks the current
+main revision, the same archive, both public predecessors and any existing
+version tags without a registry login. The writer requests deployment
+approval only after that step succeeds. A failed or skipped check keeps
+the writer closed. Pull requests use only the loopback registries.
+
+After approval the writer repeats the preflight before login. This catches
+changes while review was pending. Only the protected job uses the dedicated
+`FLEET_DOCKERHUB_USERNAME` and `FLEET_DOCKERHUB_TOKEN` pair. It requires
+the `dub19` identity and has no fallback to the legacy publishing token.
+Keep this pair in `registry-publish` only. Check placement with
+`python -P -m aio_fleet.release_setup inspect` from the trusted checkout
+with `PYTHONPATH=src` before approving the job.
+
+The writer verifies the archive SHA-256, index,
+architectures and attached manifest references before copying the tested
+bytes without rebuilding. Docker Hub uses
 `dub19/aio-base` and GHCR uses `ghcr.io/wgross19/aio-base`.
 
 Editing the workflow or [base guide](../infra/aio-base/README.md) triggers a PR rehearsal. A main push changing only that guide and files outside `infra/aio-base/` does not request publication. Any other changed file inside `infra/aio-base/` still requests the protected workflow, even when the README also changes. Manual dispatches retain the same gates.
@@ -246,7 +260,18 @@ Keep the report alongside the archive. A rebuild from the same source
 does not establish byte identity. This trial neither enrolls a new package
 nor changes visibility, tags or production permissions.
 
+Use the [private enrollment procedure](base-enrollment.md) only for the
+missing original GHCR package. It requires a new owner inspection and two
+separate deployment approvals. It cannot make a package public.
+
 ## Isolated application rehearsal
+
+Public-image tests start with an empty Docker and Skopeo configuration in
+a private runner directory. The [shared setup](../.github/scripts/public-container-reads.sh)
+runs from the Fleet checkout. Jobs with only an app or a sparse checkout
+use the same inline commands. Keep publishing tokens out of those jobs.
+If anonymous reads fail, check the affected registry and wait for service
+recovery before a fresh qualification. Preserve the original failed run.
 
 [Native archive rehearsal](../.github/workflows/candidate-rehearsal.yml)
 uses the same pinned app revisions as the historical upgrade exercises.
@@ -272,6 +297,13 @@ the expected executable-format error. It uses data from `v3.3.0-aio.2`
 and records recovery separately. A generic timeout or a different error
 fails the exercise. Check the original message and a new write again after
 recreating the candidate on the same volumes.
+
+The history check pulls each pinned native manifest once per runner. If the
+Docker Hub pull fails, the check can use the same digest from the public
+GHCR copy. It records the source, verifies the local platform and digest,
+and runs without further pulls. A wrong platform, digest verification error
+or missing copy on both registries stops the check. This fallback tests the
+historical application. Publication still requires both registry readbacks.
 
 ## Offline comparison of native rehearsal artifacts
 

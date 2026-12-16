@@ -93,7 +93,8 @@ def observe(secret):
             and meta.get("name") == name
             and meta.get("visibility") == "public"
             and meta.get("package_type") == "container"
-            and meta.get("owner", {}).get("login") == "wgross19"
+            and isinstance(meta.get("owner"), dict)
+            and meta["owner"].get("login") == "wgross19"
         )
         for tag in tags:
             hub = attempt(pull, name, tag, HOSTS[0])
@@ -107,8 +108,10 @@ def observe(secret):
                 "fleet_read": bool(fleet),
                 "public_metadata": visible,
                 "identical": matched,
-                "public_digest": hub if matched else None,
-                "result": "reads-verified" if matched and pinned else "hold",
+                "public_digest": hub if matched and visible else None,
+                "result": "reads-verified"
+                if matched and pinned and visible
+                else "hold",
             }
     return {"targets": report, "write_access": "untested"}
 

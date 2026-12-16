@@ -1,5 +1,6 @@
 import base64
 import json
+import sys
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -33,6 +34,8 @@ def fixture(doc):
         "default_branch": "main",
         "permissions": {"admin": True},
     }
+    for status in setup.OPEN:
+        data[setup.QUEUE + f"?status={status}&per_page=100"] = page("workflow_runs", [])
     data["/actions/oidc/customization/sub"] = {
         "use_default": True,
         "use_immutable_subject": True,
@@ -57,7 +60,7 @@ def fixture(doc):
     }
     if doc["controller"]:
         controller = doc["controller"]
-        for name, rule in setup.rule_plans(controller["app"]).items():
+        for name, rule in setup.gate.rule_plans(controller["app"]).items():
             key = controller[name]
             data[f"/rulesets/{key}"] = {**rule, **shared, "id": key}
         for a in setup.APPS:
@@ -128,9 +131,9 @@ def test_local_plan_is_data_only(tmp_path, monkeypatch):
     ]
     with pytest.raises(FileExistsError):
         setup.render(991122, dest)
-    for app in (0, True, "201", setup.ISSUER, 15368):
+    for app in (0, True, "201", setup.gate.ISSUER, 15368):
         with pytest.raises(Hold):
-            setup.rule_plans(app)
+            setup.gate.rule_plans(app)
 
 
 @pytest.mark.parametrize(
@@ -167,7 +170,7 @@ def test_full_owner_snapshot(fault):
     if fault == "hidden":
         del ledger["bypass_actors"]
     if fault == "wrong-writer":
-        ledger["bypass_actors"][0]["actor_id"] = setup.ISSUER
+        ledger["bypass_actors"][0]["actor_id"] = setup.gate.ISSUER
     if fault == "force":
         data["/rulesets/60"]["bypass_actors"] = ledger["bypass_actors"]
     if fault == "scope":
@@ -230,6 +233,9 @@ def test_unconfigured_report_and_no_unrelated_data():
     data["/environments/registry-publish/secrets?per_page=100"] = page("secrets", [])
     result = inspect(doc, data)
     assert not result["pin_matches"]
+    assert (
+        setup.ARCHIVE not in result["environments"]["registry-publish"]["missing_names"]
+    )
     assert {
         "missing-environment/archive-ingest",
         "legacy-docker-credentials-still-present",
@@ -237,6 +243,152 @@ def test_unconfigured_report_and_no_unrelated_data():
         "missing-protected-configuration/registry-publish",
     } <= set(result["configuration_findings"])
     assert "sensitive" not in str(result) and "OTHER_PRIVATE_NAME" not in str(result)
+
+
+LEGACY_NAMES = (
+    "DOCKERHUB_PUBLISH_TOKEN",
+    "DOCKERHUB_DELETE_TOKEN",
+    "DOCKERHUB_TOKEN",
+    "DOCKERHUB_USERNAME",
+)
+LOCATIONS = (
+    "actions",
+    "environments/registry-publish",
+    "environments/release-control",
+    "environments/archive-ingest",
+    "environments/archive-recovery",
+    "environments/unrelated",
+)
+
+
+def add_unrelated(data):
+    rows = data["/environments?per_page=100"]["environments"]
+    data["/environments?per_page=100"] = page(
+        "environments", [*rows, {"name": "unrelated", "id": 99}]
+    )
+    for kind in ("secrets", "variables"):
+        data[f"/environments/unrelated/{kind}?per_page=100"] = page(kind, [])
+
+
+def add_setting(data, scope, kind, name):
+    path = f"/{scope}/{kind}?per_page=100"
+    record = {"name": name}
+    if kind == "variables":
+        record["value"] = "fixture-private"
+    data[path] = page(kind, [*data[path][kind], record])
+
+
+@pytest.mark.parametrize("scope", LOCATIONS)
+@pytest.mark.parametrize("name", LEGACY_NAMES)
+def test_find_legacy_publisher_in_every_scope(scope, name):
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, scope, "secrets", name)
+    result = inspect(doc, data)
+    assert result["configuration_findings"] == [
+        "legacy-docker-credentials-still-present"
+    ]
+    assert f'"{name}"' not in json.dumps(result)
+
+
+def test_case_aliases_cannot_hide_a_legacy_token():
+    doc = config()
+    data = fixture(doc)
+    add_setting(
+        data, "environments/registry-publish", "secrets", "dockerhub_publish_token"
+    )
+    assert inspect(doc, data)["configuration_findings"] == [
+        "legacy-docker-credentials-still-present"
+    ]
+
+
+def test_legacy_copies_count_once_without_listing_unrelated_names():
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    for scope in LOCATIONS:
+        add_setting(data, scope, "secrets", "DOCKERHUB_PUBLISH_TOKEN")
+    add_setting(data, "environments/unrelated", "secrets", "SOMETHING_ELSE")
+    add_setting(data, "environments/unrelated", "variables", "UNRELATED_VARIABLE")
+    result = inspect(doc, data)
+    assert result["configuration_findings"] == [
+        "legacy-docker-credentials-still-present"
+    ]
+    assert all(
+        v not in str(result)
+        for v in (
+            "SOMETHING_ELSE",
+            "UNRELATED_VARIABLE",
+            "fixture-private",
+            "unrelated",
+        )
+    )
+
+
+@pytest.mark.parametrize("scope", LOCATIONS)
+@pytest.mark.parametrize(
+    "name", [*LEGACY_NAMES, *sorted(setup.ISOLATED), "AIO_FLEET_APP_PRIVATE_KEY"]
+)
+def test_credential_variable_outside_reviewed_scope(scope, name):
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, scope, "variables", name.lower())
+    with pytest.raises(Hold) as exc:
+        inspect(doc, data)
+    assert "fixture-private" not in str(exc.value) and name.lower() not in str(
+        exc.value
+    )
+
+
+def test_environment_outside_placement_cannot_override_active_policy():
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, "environments/unrelated", "variables", "fleet_active_policy")
+    with pytest.raises(Hold):
+        inspect(doc, data)
+
+
+@pytest.mark.parametrize("kind", ["secrets", "variables", "environments"])
+def test_duplicate_case_aliases_fail_closed(kind):
+    response = page(kind, [{"name": "alias"}, {"name": "ALIAS"}])
+    with pytest.raises(Hold):
+        setup.page(lambda _: response, "/test", kind)
+
+
+@pytest.mark.parametrize("count,name", [(True, "ok"), (1, ""), (1, None), (1, 12)])
+def test_malformed_scope_page_is_incomplete(count, name):
+    response = {"total_count": count, "secrets": [{"name": name}]}
+    with pytest.raises(Hold):
+        setup.page(lambda _: response, "/test", "secrets")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        [],
+        {},
+        {"secrets": [None], "total_count": 1},
+        {"secrets": {}, "total_count": 0},
+    ],
+)
+def test_missing_or_invalid_page_structure_is_incomplete(response):
+    with pytest.raises(Hold):
+        setup.page(lambda _: response, "/test", "secrets")
+
+
+def test_environment_variable_filter_never_returns_values(monkeypatch):
+    def run(args, **kwargs):
+        assert args[:6] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+        assert args[-2] == "--jq"
+        assert ".value" not in args[-1]
+        return SimpleNamespace(returncode=0, stdout=b"{}")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    setup.get(setup.ROOT + "/environments/unrelated/variables?per_page=100")
 
 
 def test_get_only_fixed_repo(monkeypatch):
@@ -258,3 +410,131 @@ def test_get_only_fixed_repo(monkeypatch):
             setup.get(url)
     assert setup.get(setup.ROOT + "/actions/variables?per_page=100") == {}
     assert len(observed) == 1 and "--jq" in observed[0]
+
+
+@pytest.mark.parametrize("scope", LOCATIONS[1:])
+def test_editor_cannot_be_shadowed_by_environment_secrets(scope):
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, scope, "secrets", "aio_fleet_app_private_key")
+    with pytest.raises(Hold, match="editor"):
+        inspect(doc, data)
+
+
+def test_owner_inspection_shows_queue_and_inactive_pin():
+    doc = config()
+    data = fixture(doc)
+    data["/actions/variables?per_page=100"] = page("variables", [])
+    data[setup.QUEUE + "?status=waiting&per_page=100"] = page(
+        "workflow_runs",
+        [
+            {
+                "path": ".github/workflows/control-plane.yml",
+                "head_sha": "a" * 40,
+                "id": 15,
+            }
+        ],
+    )
+    jobs = data["/actions/runs/15/jobs?per_page=100"] = page(
+        "jobs",
+        [
+            {
+                "name": "manual-registry-publish (" + APP + " / aio / sensitive)",
+                "status": "waiting",
+            }
+        ],
+    )
+    result = inspect(doc, data)
+    assert result["configuration_findings"] == [
+        "sealed-policy-not-activated",
+        "legacy-publisher-pending/" + APP,
+    ]
+    assert result["pending_legacy_publishers"][APP] == 1
+    assert result["registry_write_access"] == "untested"
+    assert "sensitive" not in str(result)
+    jobs["total_count"] = 42
+    held = inspect(doc, data)
+    assert held["pending_legacy_publishers"] is None
+    assert "legacy-publisher-drain-unverified" in held["configuration_findings"]
+
+
+def test_only_approved_status_queries(monkeypatch):
+    requests = []
+
+    def run(args, **kwargs):
+        requests.append(args)
+        return SimpleNamespace(returncode=0, stdout=b"{}")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    path = setup.ROOT + setup.QUEUE
+    setup.get(path + "?status=waiting&per_page=100")
+    for query in (
+        "?status=completed&per_page=100",
+        "?status=waiting&per_page=50",
+        "?status=waiting&per_page=100&event=push",
+    ):
+        with pytest.raises(Hold):
+            setup.get(path + query)
+    assert len(requests) == 1 and "GET" in requests[0]
+
+
+@pytest.mark.parametrize("key", ["ledger_rule", "history_rule"])
+def test_hidden_bypass_must_be_checked_by_admin_only(key):
+    doc = config()
+    data = fixture(doc)
+    rid = doc["controller"][key]
+    del data[f"/rulesets/{rid}"]["bypass_actors"]
+    setup.gate.ledger_details(
+        doc["controller"], lambda url: data[url.removeprefix(setup.ROOT)], owner=False
+    )
+    with pytest.raises(Hold, match="bypass"):
+        inspect(doc, data)
+
+
+@pytest.mark.parametrize("job", ["control-plane", "poll-check (fastcrw-aio / main)"])
+def test_old_completed_checks_cannot_substitute_for_publisher_matrix(job):
+    def read(url):
+        if url.endswith("/jobs?per_page=100"):
+            return page("jobs", [{"name": job, "status": "completed"}])
+        rows = (
+            [
+                {
+                    "path": ".github/workflows/control-plane.yml",
+                    "id": 10,
+                    "head_sha": "f" * 40,
+                }
+            ]
+            if "status=in_progress" in url
+            else []
+        )
+        return page("workflow_runs", rows)
+
+    with pytest.raises(Hold, match="matrix expansion"):
+        setup.legacy_queue(read, FLEET)
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "legacy-docker-credentials-still-present",
+        "missing-protected-configuration/registry-publish",
+        "missing-environment/archive-ingest",
+        "editor-identity-unconfigured",
+        "legacy-publisher-drain-unverified",
+        "legacy-publisher-pending/honcho-aio",
+    ],
+)
+def test_owner_inspect_fails_after_printing_sealed_credential_findings(
+    monkeypatch, capsys, issue
+):
+    report = {"routes": {APP: "sealed"}, "configuration_findings": [issue]}
+    monkeypatch.setattr(sys, "argv", ["release_setup", "inspect"])
+    monkeypatch.setattr(setup, "policy", lambda: config())
+    monkeypatch.setattr(setup, "inspect", lambda _: report)
+    with pytest.raises(SystemExit, match="credential"):
+        setup.main()
+    assert json.loads(capsys.readouterr().out) == report
+    report["routes"][APP] = "legacy"
+    setup.main()
+    assert json.loads(capsys.readouterr().out) == report

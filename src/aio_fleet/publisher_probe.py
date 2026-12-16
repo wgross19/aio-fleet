@@ -241,8 +241,9 @@ def copy_check(root, ref, grant, *, loopback=False):
     return digest
 
 
-def probe(mode, user, token):
-    if mode not in ("private", "grants") or user != "dub19" or not token:
+def verified_owner(user, token):
+    """Confirm the actual Hub identity, independent of the configured username."""
+    if user != "dub19" or not token:
         raise ValueError("Expected the Fleet owner and a dedicated publishing token")
     bearer = hub("/v2/auth/token", login={"identifier": user, "secret": token})[
         "access_token"
@@ -253,6 +254,13 @@ def probe(mode, user, token):
         or hub("/v2/user/", bearer=bearer)["username"] != user
     ):
         raise ValueError("Unexpected Hub identity")
+    return bearer
+
+
+def probe(mode, user, token):
+    if mode not in ("private", "grants"):
+        raise ValueError("Unexpected probe")
+    bearer = verified_owner(user, token)
     if mode == "grants":
         for repo in PRODUCTION:
             require_repo(user, repo, bearer, private=False)
@@ -273,6 +281,10 @@ def main():
     if (
         os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch"
         or os.getenv("GITHUB_WORKFLOW_REF") != WORKFLOW
+        or os.getenv("GITHUB_RUN_ATTEMPT") != "1"
+        or os.getenv("GITHUB_REF_PROTECTED") != "true"
+        or os.getenv("GITHUB_ACTOR") != "wgross19"
+        or os.getenv("GITHUB_TRIGGERING_ACTOR") != "wgross19"
         or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
         or os.getenv("GITHUB_REF") != "refs/heads/main"
     ):

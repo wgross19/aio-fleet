@@ -1,5 +1,6 @@
 import hashlib
 import json
+import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -61,6 +62,150 @@ def test_writer_isolated():
     assert b.PUBLIC == ("docker.io/dub19/aio-base", "ghcr.io/wgross19/aio-base")
 
 
+def test_both_registry_checks_precede_approval_and_credential_access():
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[1] / ".github/workflows/aio-base.yml").read_text()
+    )
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"build", "rehearse", "publish-aio-base"}
+    review = jobs["rehearse"]
+    writer = jobs["publish-aio-base"]
+    assert review["needs"] == "build"
+    assert set(review) == {"needs", "runs-on", "timeout-minutes", "steps", "outputs"}
+    assert review["outputs"] == {"approval_ready": "${{ steps.preflight.outcome }}"}
+    condition = (
+        "github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' "
+        "&& (github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+    )
+    assert (
+        writer["if"]
+        == condition + " && needs.rehearse.outputs.approval_ready == 'success'"
+    )
+    assert writer["needs"] == ["build", "rehearse"]
+    assert writer.get("continue-on-error") is None
+    assert set(review["steps"][-1]) == {"name", "if", "id", "run", "env"}
+    assert review["steps"][-1]["id"] == "preflight"
+    assert review["steps"][-1]["if"] == condition
+    assert "login-action" not in str(review)
+    assert "--publish" not in str(review) and "github.token" not in str(review)
+    assert review["steps"][0]["with"] == writer["steps"][0]["with"]
+    assert review["steps"][0]["with"]["persist-credentials"] is False
+    assert review["steps"][1] == writer["steps"][1]
+    assert (
+        review["steps"][-2]["run"].count("python3 -I src/aio_fleet/base_transfer.py\n")
+        == 2
+    )
+    for step in (review["steps"][-1], writer["steps"][2]):
+        assert step["env"] == {
+            "ARCHIVE_SHA": "${{ needs.build.outputs.archive }}",
+            "INDEX_DIGEST": "${{ needs.build.outputs.digest }}",
+        }
+        assert step["run"].strip().splitlines() == [
+            "set -euo pipefail",
+            "python3 -I src/aio_fleet/base_transfer.py --preflight",
+        ]
+    assert "login-action" not in str(writer["steps"][:3])
+    assert "secrets." not in str(writer["steps"][:3])
+    identity, hub, ghcr, transfer = writer["steps"][3:]
+    assert identity["env"] == {
+        "PUBLISHER_ID": "${{ secrets.FLEET_DOCKERHUB_USERNAME }}"
+    }
+    assert identity["run"].strip().splitlines() == [
+        "set -euo pipefail",
+        'test "$PUBLISHER_ID" = dub19',
+    ]
+    assert all("docker/login-action@" in step["uses"] for step in (hub, ghcr))
+    assert hub["with"] == {
+        "username": "${{ secrets.FLEET_DOCKERHUB_USERNAME }}",
+        "password": "${{ secrets.FLEET_DOCKERHUB_TOKEN }}",
+    }
+    assert ghcr["with"] == {
+        "registry": "ghcr.io",
+        "username": "${{ github.actor }}",
+        "password": "${{ github.token }}",
+    }
+    assert str(workflow).count("secrets.FLEET_DOCKERHUB_TOKEN") == 1
+    assert "secrets.DOCKERHUB_" not in str(workflow)
+    assert "--publish" in transfer["run"]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["stale", "checksum", "missing", "denied", "conflict", "latest", "partial", None],
+)
+def test_public_preflight_reads_only(monkeypatch, tmp_path, fault):
+    old = b"previous"
+    new = b"candidate"
+    tag = "s6-3.2.1.1"
+    version, mirror = b.PUBLIC
+    current = {
+        f"docker://{name}:{key}": old
+        for name in b.PUBLIC
+        for key in (b.BASELINE, "latest")
+    }
+    if fault == "missing":
+        del current[f"docker://{mirror}:{b.BASELINE}"]
+    if fault == "conflict":
+        current[f"docker://{mirror}:{tag}"] = b"different"
+    if fault in {"partial", "latest"}:
+        current[f"docker://{version}:latest"] = new if fault == "partial" else b"moved"
+
+    def check():
+        events.append("main")
+        if fault == "stale":
+            raise RuntimeError("stale")
+
+    def archive(path, checksum, index):
+        assert events == ["main"]
+        assert (path, checksum, index) == (
+            tmp_path / "overlay.tar",
+            "checksum",
+            "index",
+        )
+        events.append("archive")
+        if fault == "checksum":
+            raise RuntimeError("changed archive")
+        return new
+
+    def inspect(ref, local):
+        assert local is False and events[:2] == ["main", "archive"]
+        events.append(ref)
+        if fault == "denied" and ref.startswith("docker://ghcr.io/"):
+            raise RuntimeError("unavailable")
+        return current.get(ref)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Preflight attempted an external copy")
+
+    events = []
+    monkeypatch.setattr(b, "PREVIOUS", "sha256:" + hashlib.sha256(old).hexdigest())
+    monkeypatch.setattr(b, "check_main", check)
+    monkeypatch.setattr(b, "verify_archive", archive)
+    monkeypatch.setattr(b, "inspect", inspect)
+    monkeypatch.setattr(b.subprocess, "run", unexpected)
+    monkeypatch.setattr(sys, "argv", ["base_transfer.py", "--preflight"])
+    for name, value in {
+        "TAG": tag,
+        "RUNNER_TEMP": str(tmp_path),
+        "ARCHIVE_SHA": "checksum",
+        "INDEX_DIGEST": "index",
+    }.items():
+        monkeypatch.setenv(name, value)
+    if fault:
+        with pytest.raises(RuntimeError):
+            b.main()
+        assert events[0] == "main"
+        if fault in {"stale", "checksum"}:
+            assert len(events) == (1 if fault == "stale" else 2)
+    else:
+        b.main()
+        assert set(events[2:]) == {
+            f"docker://{name}:{key}"
+            for name in b.PUBLIC
+            for key in (b.BASELINE, "latest", tag)
+        }
+
+
 def test_stale_or_pr_head(monkeypatch):
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
@@ -81,7 +226,16 @@ def test_stale_or_pr_head(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "fault", ["checksum", "digest", "platform", "subject", "duplicate", None]
+    "fault",
+    [
+        "checksum",
+        "digest",
+        "platform",
+        "subject",
+        "duplicate",
+        "shared_attestation",
+        None,
+    ],
 )
 def test_transfer_identity(monkeypatch, tmp_path, fault):
     path = tmp_path / "archive"
@@ -109,6 +263,8 @@ def test_transfer_identity(monkeypatch, tmp_path, fault):
         items[1]["annotations"]["vnd.docker.reference.digest"] = "sha256:" + "9" * 64
     if fault == "duplicate":
         items.append(items[0])
+    if fault == "shared_attestation":
+        items[3]["digest"] = items[1]["digest"]
     raw = json.dumps({"schemaVersion": 2, "manifests": items}).encode()
     monkeypatch.setattr(b, "inspect", lambda ref: raw)
     expected = "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -135,6 +291,7 @@ def test_transfer_identity(monkeypatch, tmp_path, fault):
         "foreign",
         "partial",
         "late",
+        "late_version",
         "race",
         "old",
         None,
@@ -165,6 +322,8 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
             raise RuntimeError("advanced")
         if fault == "late" and len(copies) == 2:
             data[targets[3]] = b"other"
+        if fault == "late_version" and len(copies) == 2:
+            data[targets[1]] = b"other"
         if fault == "race":
             data[targets[0]] = b"other"
 
@@ -190,7 +349,7 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
             targets[:1]
             if fault == "corrupt"
             else targets[:2]
-            if fault == "late"
+            if fault in {"late", "late_version"}
             else []
         )
         return
@@ -202,3 +361,10 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
     publish()
     publish()
     assert copies == targets
+
+
+@pytest.mark.parametrize("tag", ["s6-3.2.0.9", "s6-3.2.01.0", b.BASELINE])
+def test_base_version_cannot_regress_or_change_in_place(monkeypatch, tmp_path, tag):
+    monkeypatch.setattr(b, "inspect", lambda *_args, **_kwargs: pytest.fail("network"))
+    with pytest.raises(RuntimeError, match="newer base"):
+        b.transfer(tmp_path, b"new", tag, publish=True)

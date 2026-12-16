@@ -256,3 +256,14 @@ def test_native_replay_requires_main_and_reviewed_app_revision():
         "github.workflow_ref == 'wgross19/aio-fleet/.github/workflows/native-gbrain.yml@refs/heads/main'"
         in guard
     )
+
+
+def test_loopback_inspection_uses_the_complete_digest_list():
+    for app in ("honcho", "gbrain"):
+        text = (WORKFLOW.parent / f"{app}-arm64-release-qualification.yml").read_text()
+        selection = text.split('candidate="$(docker image inspect', 1)[1].split(
+            "if [[", 1
+        )[0]
+        assert 'grep -F "${repo}@sha256:"' in selection
+        assert "grep -m" not in selection and "|| true" not in selection
+        assert 'if [[ ! "${candidate}" =~ ^127' in text

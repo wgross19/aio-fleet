@@ -4,6 +4,8 @@ on:
     paths:
       - .github/workflows/gbrain-history.yml
       - infra/runtime/gbrain-history.sh
+      - infra/runtime/gbrain_config.py
+      - tests/test_gbrain_config.py
 permissions:
   contents: read
 jobs:
@@ -21,8 +23,20 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: wgross19/gbrain-aio
-          ref: 37319e9f87f172fed1b14826dd6de0de178db9e8
+          ref: 25c3b33e42f32854807ad340b2a870deda8e9e6c
           path: app
           persist-credentials: false
-      - run: docker build -t gbrain-replay:local app
-      - run: bash infra/runtime/gbrain-history.sh
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
+      - id: build
+        run: docker build -t gbrain-replay:local -t restore:local app
+      - name: Test first boot, scoped MCP and provider recovery
+        run: python3 infra/runtime/gbrain_config.py
+      - name: Restore populated storage and verify writer transfer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          APP: gbrain-aio
+        run: python3 infra/runtime/stateful.py
+      - name: Upgrade the exact historical images twice
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash infra/runtime/gbrain-history.sh

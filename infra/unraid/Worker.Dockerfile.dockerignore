@@ -1,0 +1,9 @@
+**
+!infra/unraid/Worker.Dockerfile
+!infra/unraid/entrypoint.py
+!infra/unraid/requirements-linux.txt
+!src/aio_fleet/*.py
+!src/aio_fleet/**/*.py
+!tests/fixtures/catalog-history.yml
+!fleet.yml
+!production.json
