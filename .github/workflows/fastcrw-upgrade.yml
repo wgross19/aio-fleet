@@ -1,0 +1,54 @@
+name: FastCRW saved configuration upgrade
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/fastcrw-upgrade.yml
+      - infra/runtime/fastcrw_upgrade.py
+      - infra/runtime/settings_replay.py
+      - infra/runtime/migration_replay.py
+      - infra/runtime/stateful.py
+      - src/aio_fleet/fastcrw_probe.py
+      - tests/test_fastcrw_upgrade.py
+      - tests/fixtures/catalog-history.yml
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: v0.49.3
+            digest: a07087f21b428b1dcfcbb76aa942ab8b8235c3dfb735b8611d9edd85cf1bb16c
+          - version: v0.56.2
+            digest: 8482fb344c8f2e4a5d8c223e61cd6181aacf5c2c1865ccb1e5695b55d9989119
+    env:
+      WRAPPER: 02798b3faf32d4f72be428451a9b4af9a307cb56
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/fastcrw-aio
+          ref: ${{ env.WRAPPER }}
+          path: baseline
+          persist-credentials: false
+      - name: Build pinned AMD64 fixture
+        env:
+          VERSION: ${{ matrix.version }}
+          ARCHIVE: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = "$WRAPPER"
+          docker build -q -t compat:local --build-arg CRW_VERSION="$VERSION" \
+            --build-arg CRW_TARBALL_SHA256="$ARCHIVE" baseline
+      - name: Recreate on historical settings and verify recovery
+        run: python infra/runtime/fastcrw_upgrade.py
