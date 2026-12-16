@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 from migration_replay import image, seed_brain
 from stateful import (
@@ -67,7 +68,9 @@ def audit(name, app):
 
 
 @contextmanager
-def run(app, config, data, env, network, extra, phase):
+def run(app, config, data, env, network, extra, phase, reports=None):
+    if reports is not None:
+        env = {**env, "FLEET_REDACTION_CANARY": secrets.token_hex(24)}
     start = time.monotonic()
     cid = docker(
         "run",
@@ -108,6 +111,16 @@ def run(app, config, data, env, network, extra, phase):
             "image_bytes": int(docker("image", "inspect", "-f", "{{.Size}}", config)),
             "minimum_established": False,
         }
+        if reports is not None:
+            from aio_fleet.release_build import diagnostics
+
+            markers = [
+                v
+                for k, v in env.items()
+                if k.endswith(("CANARY", "PASSWORD", "KEY", "TOKEN")) and v
+            ]
+            diagnostics(app, cid, markers)
+            reports.append(report)
         docker("stop", "-t", "45", cid)
         print("Capacity", json.dumps(report, sort_keys=True), flush=True)
     finally:
@@ -121,7 +134,7 @@ def exercise(times, check):
         times.append(round((time.monotonic() - start) * 1000, 2))
 
 
-def crawler(config, stack):
+def crawler(config, stack, reports=None):
     network = "capacity-" + secrets.token_hex(12)
     docker("network", "create", "--internal", network)
     stack.callback(docker, "network", "rm", network)
@@ -139,7 +152,10 @@ def crawler(config, stack):
     }
     data = volumes(stack, PATHS[fast.APP])
     for phase in ("install", "recreate"):
-        with run(fast.APP, config, data, env, network, [], phase) as (cid, times):
+        with run(fast.APP, config, data, env, network, [], phase, reports) as (
+            cid,
+            times,
+        ):
             if phase == "install":
                 docker(
                     "exec",
@@ -156,7 +172,7 @@ def crawler(config, stack):
             exercise(times, lambda: fast.verify(cid, url))
 
 
-def stateful(app, config, stack):
+def stateful(app, config, stack, reports=None):
     case = Brain() if app == GBRAIN else Memory(config, stack)
     env = {**case.env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
     data = volumes(stack, PATHS[app])
@@ -169,7 +185,7 @@ def stateful(app, config, stack):
         seed_brain(config, data)
 
     def boot(phase, dirs):
-        return run(app, config, dirs, env, case.network, case.extra, phase)
+        return run(app, config, dirs, env, case.network, case.extra, phase, reports)
 
     with boot("install", {**data, **staging}) as (cid, times):
         case.seed(cid)
@@ -219,11 +235,21 @@ def main():
         "Unsupported fixture",
     )
     config = image("settings:local", arch)
+    reports = [] if os.environ.get("FLEET_CAPACITY_RECEIPT") == "1" else None
+    if reports is not None:
+        require(
+            config == json.loads(Path("candidate.json").read_bytes())["config"],
+            "Capacity image differs",
+        )
     with ExitStack() as stack:
         if app == fast.APP:
-            crawler(config, stack)
+            crawler(config, stack, reports)
         else:
-            stateful(app, config, stack)
+            stateful(app, config, stack, reports)
+    if reports is not None:
+        from aio_fleet.release_build import record
+
+        record(reports)
     print("Completed constrained trial", app, arch, flush=True)
 
 

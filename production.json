@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "channels": {
+    "fastcrw-aio": {"route": "legacy"},
+    "gbrain-aio": {"route": "legacy"},
+    "honcho-aio": {"route": "legacy"}
+  },
+  "archive": null,
+  "attestor": null,
+  "controller": null
+}
