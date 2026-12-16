@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from aio_fleet.changelog import component_config
 from aio_fleet.cleanup import RETIRED_SHARED_PATHS
 from aio_fleet.manifest import RepoConfig
+from aio_fleet.publisher_policy import require_cleanup
 from aio_fleet.release import (
     find_release_target_commit,
     git,
@@ -293,6 +294,7 @@ def delete_dockerhub_tags(
     if dry_run:
         return [{"tag": tag, "state": "would-delete"} for tag in cleaned_tags]
 
+    require_cleanup(namespace, repository, cleaned_tags)
     if not username or not token:
         raise ValueError("DOCKERHUB_USERNAME and DOCKERHUB_DELETE_TOKEN are required")
 
@@ -363,6 +365,10 @@ def dockerhub_delete_scope_preflight_failure(
 
     namespace, repository = parsed
     tag = probe_tag or f"aio-fleet-preflight-missing-{uuid.uuid4().hex}"
+    try:
+        require_cleanup(namespace, repository, [tag], probe=True)
+    except ValueError as exc:
+        return str(exc)
     try:
         auth_token = _dockerhub_login_token(username=username, token=token)
     except RuntimeError as exc:

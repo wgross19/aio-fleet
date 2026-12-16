@@ -78,6 +78,13 @@ independent qualification and owner approvals remain separate checks.
    registry writers, including pending approvals, to drain. Inspect outstanding
    upstream PRs and source changes. A hold disables legacy publication and
    automatic upstream proposals for that channel. Full validation continues.
+   Run maintenance with an up-to-date editable Fleet checkout. Direct CLI
+   publication (including `--force`), legacy release and catalog PR writes,
+   and Docker Hub cleanup also honor the cutover. The installed control-plane
+   worker reads its policy from the matching Fleet main commit. Live cleanup
+   of managed images is restricted to alpha tags even on the legacy route.
+   Older checkouts and independent registry clients are outside this guard.
+   Remove their write access before enabling a replacement channel.
 6. Review a second change setting that route to `sealed` with `activation`
    from the inventory. Set `archive` to the config hash and numeric
    `ingest` and `restore` environment IDs. Set `controller` to numeric

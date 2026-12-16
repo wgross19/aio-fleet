@@ -21,6 +21,7 @@ from aio_fleet.checks import check_run_payload, upsert_check_run
 from aio_fleet.github_writer import commit_paths_to_branch
 from aio_fleet.manifest import RepoConfig
 from aio_fleet.public_text import assert_public_text
+from aio_fleet.publisher_policy import require_legacy_writer
 from aio_fleet.safety import (
     assess_expected_update,
     release_notes_text,
@@ -1526,6 +1527,8 @@ def create_or_update_upstream_pr(
         if blocked:
             action["blockers"] = [result_dict(result) for result in blocked]
         return action
+    if not dry_run:
+        require_legacy_writer(repo)
     floor_state = apply_dependency_floors(repo, results, dry_run=dry_run)
     if floor_state["unresolvable"] and not dry_run:
         return {
