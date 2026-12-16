@@ -226,9 +226,14 @@ def inspect(doc, read=get):
         issues.append("attestor-unconfigured")
     else:
         gate.check_key(doc["attestor"])
-    if archive and (
-        set(archive) != {"ingest", "restore", "policy"}
-        or not re.fullmatch("[0-9a-f]{64}", archive["policy"])
+    local = gate.single_host(doc)
+    if (
+        archive
+        and not local
+        and (
+            set(archive) != {"ingest", "restore", "policy"}
+            or not re.fullmatch("[0-9a-f]{64}", archive["policy"])
+        )
     ):
         raise Hold("Invalid archive configuration")
     identifiers = {ROLES["read"]: gate.REGISTRY}
@@ -271,7 +276,10 @@ def inspect(doc, read=get):
         if identifier != identifiers.get(name, identifier):
             raise Hold("Unexpected environment ID")
         gate.environment(name, identifier, read=read)
-        missing = sorted(PLACEMENT[name] - assigned)
+        if local and ARCHIVE in assigned:
+            raise Hold("Remove cloud configuration before adopting local storage")
+        required = PLACEMENT[name] - ({ARCHIVE} if local else set())
+        missing = sorted(required - assigned)
         if missing:
             issues.append("missing-protected-configuration/" + name)
         results[name] = {

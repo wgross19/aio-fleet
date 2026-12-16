@@ -6,9 +6,10 @@ Fleet manages FastCRW, GBrain and Honcho. The [daily release preview](docs/daily
 
 Use the [protected publishing runbook](docs/production.md) to inspect a
 channel, review the authenticated build, recover a retained image or advance a
-release. The [archive guide](infra/archive/README.md) covers locked storage
-and independent recovery. Each channel starts on its existing route. The
-new controller requires explicit enrollment and owner approval.
+release. The [Unraid archive](docs/unraid-archive.md) keeps the three latest
+published releases per app on one server. The [cloud archive](infra/archive/README.md)
+uses separate accounts and retention locks. Select one policy explicitly.
+Both require reviewed enrollment, verified recovery and owner approval.
 
 ## Is an update ready?
 

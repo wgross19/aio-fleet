@@ -1,5 +1,6 @@
 """Assemble qualified native images and replay an interrupted transfer on loopback."""
 
+import base64
 import hashlib
 import json
 import os
@@ -99,6 +100,22 @@ def assemble(root, layout, app, run, attempt, revision, *, source_sha=None):
                     shutil.copyfileobj(src, dest, 1024**2)
             native = json.loads(tar.extractfile("blobs/sha256/" + index[7:]).read())
             for desc in native["manifests"]:
+                # BuildKit may inline a small config without a separate tar
+                # member. Preserve those bytes as well. Recovery materializes
+                # the same complete graph and requires an exact inventory.
+                manifest = json.loads(read("manifests", desc["digest"]))
+                for item in (manifest["config"], *manifest["layers"]):
+                    if "data" in item:
+                        payload = base64.b64decode(item["data"], validate=True)
+                        if (
+                            digest(payload) != item["digest"]
+                            or len(payload) != item["size"]
+                        ):
+                            raise Hold("Changed inline content")
+                        target = blobs / item["digest"][7:]
+                        if not target.exists():
+                            with target.open("xb") as out:
+                                out.write(payload)
                 if desc["digest"] == facts["subject"]:
                     images.append(desc)
                 else:

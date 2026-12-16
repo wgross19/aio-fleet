@@ -11,6 +11,7 @@ import pytest
 from aio_fleet import archive_audit as audit
 from aio_fleet.image_statements import BUILDKIT, PROVENANCE, SBOM
 from aio_fleet.promotion import Hold
+from aio_fleet.sealed_transfer import INDEX, MANIFEST
 
 
 def sha(data):
@@ -28,8 +29,12 @@ def make_pair(tmp_path, fault, name="fastcrw-aio", arch="amd64", *, labels=None)
 
     source = "b" * 40 if fault == "source" else audit.FIXTURES[name][0]
     image = {"architecture": arch, "os": "linux"}
-    config = save(image if labels is None else {**image, "config": {"Labels": labels}})
-    layer = save("data")
+    config_type = "application/vnd.oci.image.config.v1+json"
+    config = save(
+        image if labels is None else {**image, "config": {"Labels": labels}},
+        mediaType=config_type,
+    )
+    layer = save("data", mediaType="application/vnd.oci.image.layer.v1.tar")
     if fault == "tampered":
         files["blobs/sha256/" + layer["digest"][7:]] = b'"xxxx"'
     if fault == "external":
@@ -37,7 +42,14 @@ def make_pair(tmp_path, fault, name="fastcrw-aio", arch="amd64", *, labels=None)
     if fault == "size":
         layer["size"] += 1
     subject = save(
-        {"schemaVersion": 2, "config": config, "layers": [layer]}, platform=image
+        {
+            "schemaVersion": 2,
+            "mediaType": MANIFEST,
+            "config": config,
+            "layers": [layer],
+        },
+        platform=image,
+        mediaType=MANIFEST,
     )
     evidence = []
     for kind, predicate in [
@@ -80,20 +92,26 @@ def make_pair(tmp_path, fault, name="fastcrw-aio", arch="amd64", *, labels=None)
     att = save(
         {
             "schemaVersion": 2,
+            "mediaType": MANIFEST,
             "config": {
+                "mediaType": config_type,
                 "digest": sha(b"{}"),
                 "size": 2,
                 "data": "e10=" if fault == "inline" else "e30=",
             },
             "layers": evidence,
         },
+        mediaType=MANIFEST,
         platform={"os": "unknown", "architecture": "unknown"},
         annotations={
             "vnd.docker.reference.digest": subject["digest"],
             "vnd.docker.reference.type": "attestation-manifest",
         },
     )
-    index = save({"schemaVersion": 2, "manifests": [subject, att]})
+    index = save(
+        {"schemaVersion": 2, "mediaType": INDEX, "manifests": [subject, att]},
+        mediaType=INDEX,
+    )
     files["index.json"] = json.dumps(
         {"schemaVersion": 2, "manifests": [index]}
     ).encode()

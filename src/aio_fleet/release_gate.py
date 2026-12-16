@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from aio_fleet import nas_archive as nas
 from aio_fleet.archive_stack import ROLES, role_name, validate
 from aio_fleet.field_evidence import check_key
 from aio_fleet.hosted_receipts import FLEET_ID, OWNER, positive
@@ -20,12 +21,33 @@ from aio_fleet.sealed_transfer import _unique
 from aio_fleet.upstream import http_json
 
 ARCHIVE = ".github/workflows/archive-release.yml"
+NAS_ARCHIVE = ".github/workflows/nas-receipt.yml"
 SMOKE = ".github/workflows/release-smoke.yml"
 READINESS = ".github/workflows/registry-readiness.yml"
 DRILL = ".github/workflows/archive-drill.yml"
 REGISTRY = 20148459623
 MAIN_RULE = 29607968
 CONTROL = "release-control"
+
+
+def single_host(doc):
+    """Select only a fully specified local policy. Never infer it from a missing cloud secret."""
+    archive = doc.get("archive")
+    if not archive:
+        return False
+    if (
+        not ({"kind", "recovery_key"} & archive.keys())
+        and archive.get("policy") != nas.FINGERPRINT
+    ):
+        return False
+    if (
+        set(archive) != {"kind", "recovery_key", "ingest", "restore", "policy"}
+        or archive["kind"] != nas.ORIGIN
+        or archive["policy"] != nas.FINGERPRINT
+        or check_key(archive["recovery_key"]) == check_key(doc["attestor"])
+    ):
+        raise Hold("Invalid single-host archive policy")
+    return True
 
 
 def enrolled(app, doc):
@@ -40,7 +62,7 @@ def enrolled(app, doc):
         or not archive
         or not controller
         or not re.fullmatch("[0-9a-f]{64}", archive["policy"])
-        or set(archive) != {"policy", "ingest", "restore"}
+        or (not single_host(doc) and set(archive) != {"policy", "ingest", "restore"})
         or set(controller)
         != {"app", "installation", "environment", "ledger_rule", "history_rule"}
         or len(
@@ -153,7 +175,7 @@ def check_context(workflow, env, read=http_json):
     fleet = env["GITHUB_SHA"]
     run = positive(int(env["GITHUB_RUN_ID"]))
     if (
-        workflow not in (ARCHIVE, WORKFLOW, SMOKE, READINESS, DRILL)
+        workflow not in (ARCHIVE, NAS_ARCHIVE, WORKFLOW, SMOKE, READINESS, DRILL)
         or not SHA.fullmatch(fleet)
         or env["GITHUB_WORKFLOW_REF"] != f"{REPOSITORY}/{workflow}@refs/heads/main"
         or env["GITHUB_REPOSITORY"] != REPOSITORY
@@ -218,8 +240,9 @@ def check_root():
 def gate(app, workflow, purpose, *, approved=False, read=http_json):
     doc = policy()
     enrolled(app, doc)
+    archive_workflow = NAS_ARCHIVE if single_host(doc) else ARCHIVE
     allowed = {
-        ARCHIVE: {"ingest", "restore"},
+        archive_workflow: {"ingest", "restore"},
         WORKFLOW: {"control", "read"},
         SMOKE: {"read"},
     }
@@ -244,6 +267,8 @@ def gate(app, workflow, purpose, *, approved=False, read=http_json):
 
 
 def cloud_target(doc, purpose, *, export=False):
+    if single_host(doc):
+        raise Hold("Cloud access is disabled for the local archive")
     config = json.loads(os.environ["FLEET_ARCHIVE_CONFIG"], object_pairs_hook=_unique)
     if purpose not in ROLES or validate(config) != doc["archive"]["policy"]:
         raise Hold("Unknown archive target")
