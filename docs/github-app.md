@@ -1,12 +1,8 @@
 # GitHub App Automation Track
 
-The current fleet automation uses repository secrets such as
-`AIO_FLEET_BOT_TOKEN` for generated pull requests that need branch-protection
-checks to run. This works, but a GitHub App is the better long-term control-plane
-credential because it is scoped, auditable, installable per repository, and
-rotatable without sharing a personal token.
+The Fleet editor GitHub App signs generated changes and produces the required app check. Keep it separate from the Fleet-only release ledger App, the registry publisher and the independent attestor. See [protected publication](production.md) for the boundaries and [required checks](required-checks.md) for the issuer.
 
-## Future App Scope
+## Editor App scope
 
 Start with the smallest app permission set that supports the fleet jobs:
 
@@ -16,14 +12,7 @@ Start with the smallest app permission set that supports the fleet jobs:
 - Checks: write
 - Actions: read
 
-Only add broader administration permissions if the GitHub App later owns repo
-settings through the OpenTofu layer:
-
-- Administration: write
-- Rulesets: write
-
-Do not grant secret-read permissions. GitHub does not expose secret values, and
-the fleet should only validate secret names/presence.
+Use a separately reviewed operator identity for repository administration. Do not grant administration or secret management to the editor or ledger writer. Keep app jobs free of publishing credentials.
 
 ## Current Control-Plane Support
 
@@ -32,9 +21,7 @@ The control-plane workflows resolve automation credentials through
 
 - If `AIO_FLEET_APP_ID`, `AIO_FLEET_APP_INSTALLATION_ID`, and
   `AIO_FLEET_APP_PRIVATE_KEY` are present, `aio-fleet` mints a short-lived
-  installation token using the numeric App ID as the JWT `iss` (GitHub
-  requires the App ID, not the client ID, in that claim). `AIO_FLEET_APP_CLIENT_ID`
-  is a last-resort issuer fallback for environments that never configure the App ID.
+  installation token. [The resolver](../src/aio_fleet/github_app.py) prefers the numeric App ID as the JWT issuer and retains `AIO_FLEET_APP_CLIENT_ID` as a fallback. Keep the numeric App ID configured.
 - Generated commit paths must use that App token. Missing App credentials are a
   `credential-gap`; do not fall back to a PAT or the repository `GITHUB_TOKEN`
   for generated release/catalog commits.
@@ -47,24 +34,7 @@ token can be valid for release/tag operations while still lacking pull-request
 write access and verified bot-signing behavior. Prepare-release workflows should
 fail early when the GitHub App token cannot be created.
 
-Check-runs are stricter than release PRs. The required fleet check is created
-by `aio-fleet check run`, and the long-term path is a GitHub App installation
-token with Checks write access. The local `AIO_FLEET_CHECK_TOKEN` fallback is
-only for controlled operator use while bringing the App online.
-
-GitHub's Checks API requires this app-shaped path for creating check-runs:
-OAuth apps and authenticated users can view checks, but creating check-runs is
-the GitHub App control-plane boundary. That is why the branch-protection
-migration waits until the App identity posts a real `aio-fleet / required`
-check on an app PR.
-
-Branch protection should require the `aio-fleet / required` check from the
-GitHub App's app ID, plus Superagent's `Superagent Security Scan` and `Contributor trust`
-checks from the Superagent Security app ID. The GitHub branch protection API
-exposes this as `required_status_checks.checks[].app_id`, and `aio-fleet
-validate-github` fails when a required check is present but tied to the wrong
-producer. This prevents a same-name workflow or status from accidentally
-satisfying the fleet gate.
+Verify `aio-fleet / required` from App `4643060` on the exact application head. Inspect both the context and the issuer. The [required-check guide](required-checks.md) distinguishes proposed additional checks from the enforced baseline. A same-name workflow cannot provide the authorized App's result.
 
 Required signed commits stay enabled. Generated commits use the GitHub App
 contents API with no custom author, committer, or signature fields so GitHub can
@@ -103,24 +73,10 @@ Do not configure the GitHub App client secret for fleet automation. Client
 secrets are for OAuth user-authorization flows, while Fleetbot automation uses
 the App client ID, private key, and short-lived installation tokens.
 
-## Migration Path
+## Verifying the installation
 
-1. Create the GitHub App with the minimal permission set above.
-2. Install it only on active fleet repos, `awesome-unraid`, and `aio-fleet`.
-3. Remove generated-commit PAT fallbacks once App credentials are configured.
-4. Add `AIO_FLEET_APP_CLIENT_ID`, `AIO_FLEET_APP_INSTALLATION_ID`, and
-   `AIO_FLEET_APP_PRIVATE_KEY` to `aio-fleet`. Keep `AIO_FLEET_APP_ID` only as
-   a temporary fallback while old workflows finish draining.
-5. Add `AIO_FLEET_APP_CLIENT_ID` and `AIO_FLEET_APP_PRIVATE_KEY` to repo-local
-   workflow writers that use `actions/create-github-app-token`; store the client
-   ID as a repository variable and the private key as a repository secret.
-6. Verify generated PRs and catalog syncs pass required checks using the app
-   identity and report `pull-request-commits-verified=true`.
-7. Run `aio-fleet poll --create-checks --dry-run`, then a real Sure PR check.
-8. Update branch protection to require `aio-fleet / required` from the GitHub
-   App app ID plus Superagent's `Superagent Security Scan` and `Contributor trust` checks.
-9. Run `aio-fleet cleanup-repo --verify`, or `aio-fleet cleanup-repo --fix --verify`
-   when removing known retired shared files.
-
-The GitHub App is the generated-commit identity. PAT secrets may still exist for
-registry or operator-only release edges, but not for generated PR commits.
+1. Check installation scope and the [current manifest](../fleet.yml). Use only the permissions needed for the selected job.
+2. Check the App ID, installation ID and private key configuration on Fleet. Do not copy the private key into the application repositories or substitute a personal token.
+3. Run the signing doctor, then validate a real PR with publishing disabled. Confirm the verified commit, exact head and required issuer.
+4. Review the branch protections and selected-action policy. Check [the distribution guide](distribution.md) before reviewing any registry or catalog update.
+5. Keep the ledger App restricted to Fleet and its distinct protected environments. A credential working for the editor does not establish production readiness.

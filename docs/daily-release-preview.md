@@ -1,7 +1,6 @@
 # Daily release preview
 
-Run this from the Fleet checkout with the upstream version from the last
-verified public AIO image. A branch pin may be ahead of that image.
+Run this from the Fleet checkout. Replace the illustrative `v0.53.0` with the upstream version from the last verified public AIO image. Check for [manual shipments](legacy-channels.json). A branch pin may be ahead of the public image. See [release readiness](release-readiness.md) before acting on a preview.
 
 ```bash
 python -m aio_fleet.daily_release --app fastcrw-aio --current v0.53.0

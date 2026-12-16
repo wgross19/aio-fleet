@@ -1,6 +1,6 @@
 # Public Case Study Outline
 
-This repo is the technical artifact behind a public fleet-maintainability series.
+This is an editorial outline. Verify claims against the [active manifest](../fleet.yml), [release checklist](release-readiness.md) and dated evidence before publication. Distinguish planned controls, isolated rehearsals and shipped behavior. Keep private operational details out of examples.
 
 ## Part 1: Why One-Off Homelab App Repos Become Fleet Debt
 

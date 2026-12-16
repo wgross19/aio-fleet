@@ -6,6 +6,8 @@ themselves an exception. The checks protect container targets, protocols,
 mount modes, variable names, masked fields, stable image selection and optional
 inputs. Host paths and values are user choices.
 
+For users, start with [the three update and rollback guides](release-readiness.md#start-with-the-installation). A new catalog field may never appear in a saved installation. Compare actual mounts, listener mappings and environment names before any recreation. Keep saved values private.
+
 ## How to interpret the fixtures
 
 The [catalog snapshot](https://github.com/wgross19/awesome-unraid/tree/481b5f358a40be6c471cec341de773c83518bcc2)
@@ -55,6 +57,10 @@ and reconcile subsequent writes separately before any rollback.
 
 ## FastCRW saved settings before an upgrade
 
+A [later compatibility run](https://github.com/wgross19/aio-fleet/actions/runs/49691916235) replayed all five revisions on AMD64 builds with v0.49.3 and v0.56.2. The updated wrapper preserves an allowed internal port, strips obsolete default engine strings and refuses custom lists before rewriting configuration. Confirm the destination image contains this fix and that the container and host mapping agree. A custom list still requires a decision. Test on a copy and keep the previous image usable.
+
+The earlier manual workaround below applies to the earlier wrapper. Do not delete saved settings blindly or assume Docker Manager applied the new fields.
+
 The [native settings rehearsal](https://github.com/wgross19/aio-fleet/actions/runs/49684897081/job/153043556906)
 used the v0.56.2 candidate at `831cdc4`. The two earliest template revisions
 exposed fields that can prevent a healthy start. Fleet rejects these fields
@@ -67,8 +73,7 @@ does not inspect or edit an installed template on your server.
    `CRW_SEARCH__GITHUB_ENGINES` and `CRW_SEARCH__RESEARCH_ENGINES` failed
    to parse. Record any custom choices and remove both obsolete fields from
    the test copy. Do not assume custom engine choices will carry over.
-3. Remove `CRW_SERVER__PORT` from the test copy. Keep the container port at
-   3000. A custom host port such as 3311 can map to 3000. Setting the
+3. Remove `CRW_SERVER__PORT` from the test copy. Keep the container port at 3000. A custom host port such as 3311 can map to 3000. Setting the
    internal listener to 3311 left the image health check on the wrong port.
 4. Preserve the existing API keys, search provider and volume mappings.
    Test on a separate copy. Verify health and search with each key, check
@@ -77,6 +82,12 @@ does not inspect or edit an installed template on your server.
 The fixture verified both temporary keys on the recovered configuration.
 It did not exercise DockerMan or prove automatic conversion. Keep unattended
 upgrades on hold for affected installations until that path is qualified.
+
+## Stateful upgrade evidence
+
+The [GBrain storage replay](https://github.com/wgross19/aio-fleet/actions/runs/49682159966) covers twelve revisions in six field groups. [Schema replay](https://github.com/wgross19/aio-fleet/actions/runs/49693781280) interrupted changes from schema 343 to 350 and 351 on both advertised architectures. Preserve the writer reservation, TLS state and document share with the database.
+
+The [Honcho migration exercise](https://github.com/wgross19/aio-fleet/actions/runs/49684896949) used 3.7.0 and 3.8.1 with six interruption points and a local provider. Repeat qualification for the selected public predecessors and actual release candidate. None of these fixtures establishes delivery of a catalog change.
 
 ## Honcho signing key
 

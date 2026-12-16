@@ -2,7 +2,9 @@
 
 Use `unraid-aio-template` to create the new app repo first. Then add it to `fleet.yml`.
 
-Required manifest fields:
+Check the [active manifest](../fleet.yml) and [registration checklist](release-readiness.md) before adapting examples. Replace the starter README, AGENTS, support and maintainer docs with the new app's tested requirements. Link `docs/upgrading.md` from the README. Cover the actual host mounts, credential handling, version constraints, backup, recovery and the limits of each test.
+
+Manifest fields include the following.
 
 - `path`: local checkout path used by operator commands.
 - `app_slug`: stable fleet slug.
@@ -20,7 +22,7 @@ Optional fields:
 
 - `generated_template`: marks repos whose XML is generated from source data.
 - `generator_check_command`: command run before XML validation.
-- `checkout_submodules`: required for repos like `mem0-aio`.
+- `checkout_submodules`: enable when the build needs submodule contents.
 - `extra_publish_paths`: paths that should trigger image publishing.
 - `extended_integration`: manual extended integration test input and pytest args.
 - `components`: component-aware publish lanes, used when a repo publishes more
@@ -53,13 +55,7 @@ python -m aio_fleet promote-rehab --repo <repo> --dry-run --format json
 Use `existing` for a current app repo that is already structurally close to the
 fleet model, `new-from-template` for a brand new repo created from
 `unraid-aio-template`, and `rehab` only for neglected repos that should appear
-on the dashboard without blocking active fleet validation. `nanoclaw-aio` is an
-active multi-component repo now, not a rehab example.
-Use `--shape` to generate the acceptance pack for the repo surface: normal
-single-image apps, multi-component repos such as `nanoclaw-aio`, bundled
-multi-upstream apps such as `penpot-aio`, future submodule-backed apps,
-dashboard-only catalog/destination repos, and rehab-only repos that must stay
-non-blocking.
+on the dashboard without blocking active fleet validation. Use `--shape` to model the actual repository. Multi-component, bundled dependency and submodule examples describe capabilities. Inspect `fleet.yml` for active registrations.
 
 1. Create the repo from `unraid-aio-template`.
 2. Keep only app-specific source/runtime/template/docs/tests in the app repo.
@@ -69,8 +65,8 @@ non-blocking.
 5. Validate the app repo through central policy and cleanup checks.
 6. Run a central control-check dry-run against the app commit.
 7. Run upstream-monitor and registry dry-runs.
-8. Sync catalog assets into `awesome-unraid` with a PR when the source repo is ready.
-9. Render the support-thread draft and complete CA-facing metadata review.
+8. Confirm effective v2 paths, preserved saved fields, installation and upgrade evidence, protected release approval and both public registries. Open a matching `awesome-unraid` PR only after image verification.
+9. Review the support draft, user guides and metadata. Confirm the catalog merge and primary feed separately.
 10. Prove `aio-fleet / required`, `Superagent Security Scan`, and `Contributor trust`
     appear on a real app PR before branch protection depends on them.
 
@@ -116,23 +112,13 @@ PR.
 
 ## Multi-Component Repos
 
-Use `nanoclaw-aio` as the reference when a repo publishes more than one
-AIO-managed image. Declare each published image under `components`, give each
-component its own cache scope, Dockerfile/context, upstream version key, release
-suffix, and publish policy, then add matching `upstream_monitor` entries. The
-NanoClaw helper image is `registry_only`, so it gets registry tags but does not
-pretend to have its own Community Apps XML or formal release lane.
+For separately published images, declare `components` and give each image its own context, Dockerfile, cache scope, upstream version key, suffix and release policy. Keep registry-only helpers separate from catalog and formal release claims.
 
-Use `penpot-aio` as the reference when several upstream images are monitored but
-the repo still publishes one AIO wrapper image. In that shape, keep
-`publish_profile: changelog-version`, add separate `upstream_monitor` entries
-for the upstream images and digests, and do not add `components` unless the AIO
-repo is intentionally split into separately published images.
+For a single wrapper with multiple upstream dependencies, use separate monitor entries. GBrain illustrates a primary source pin with additional dependency notifications.
 
 ## Submodule-Backed Repos
 
-Use `mem0-aio` as the reference when a repo must build from upstream source kept
-as a git submodule. Keep `checkout_submodules: true`, include the gitlink in
+For an app that builds from a Git submodule, set `checkout_submodules: true`, include the gitlink in
 `upstream_commit_paths`, and declare the submodule path/ref in the matching
 monitor entry. If the AIO wrapper carries fork-only patches, keep those patches
 on a version-specific branch in the configured fork, then let `aio-fleet`

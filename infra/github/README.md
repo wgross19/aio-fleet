@@ -7,6 +7,10 @@ settings, topics, branch protections, required checks, Actions allowlists,
 vulnerability alerts, and declared secret/variable names. Do not store secret
 values here.
 
+## Check scope before planning
+
+Use the [active application manifest](../../fleet.yml), [required checks](../../docs/required-checks.md) and the actual GitHub settings. The import file and sample variables contain historical repository examples. They are not a complete map of the current six repositories. Do not apply them wholesale or infer effective protections from a sample.
+
 ## Local State
 
 v1 uses local OpenTofu state. State files and local `.tfvars` files are ignored
@@ -16,30 +20,13 @@ selection.
 ```bash
 cd infra/github
 tofu init
-cp repos.tfvars.example repos.tfvars
-tofu plan -var-file=repos.tfvars
+# Prepare a reviewed, scoped variable file and matching imports first.
+tofu plan -var-file=reviewed.tfvars
 ```
 
 ## Adoption
 
-`imports.tf` declares imports for the public active fleet:
-
-- `aio-fleet`
-- `awesome-unraid`
-- `unraid-aio-template`
-- `sure-aio`
-- `simplelogin-aio`
-- `khoj-aio`
-- `mem0-aio`
-- `infisical-aio`
-- `penpot-aio`
-- `dify-aio`
-- `signoz-aio`
-- `nanoclaw-aio`
-
-Run `tofu plan` once after `tofu init`; OpenTofu will adopt those resources into
-local state. `unraid-aio-template` is public and managed with the same branch
-protection and required-check posture as the active app repos.
+[imports.tf](imports.tf) includes the Fleet, catalog and starter repositories along with older app names. Check every proposed import against the selected resources. Planning previews changes. Review any import or write separately before applying it. Keep the public starter's `starter` check distinct from the app, Fleet and catalog checks.
 
 ## Managed State
 
@@ -57,8 +44,7 @@ The module currently manages:
   registry credentials
 - declared secret and variable names as outputs only
 
-Secret values are not managed. `AIO_FLEET_BOT_TOKEN` is declared for
-`awesome-unraid`, and the CLI can verify that the secret exists. Keep the
+Keep all secret values outside of the configuration. Verify presence by name only. Use the [GitHub App](../../docs/github-app.md) for generated changes. Keep the
 dedicated `FLEET_DOCKERHUB_USERNAME` and `FLEET_DOCKERHUB_TOKEN` in
 `registry-publish` only. The underlying personal token has broader account
 access than its short-lived repository grants. Leave legacy credentials
@@ -82,9 +68,7 @@ calls are pinned.
 
 ## Required Check Source
 
-App repos should require `aio-fleet / required`, `Superagent Security Scan`, and
-`Contributor trust`. The policy records the GitHub App ID that must produce each
-check. `validate-github` checks `required_status_checks.checks[].app_id`, not
+App repos require `aio-fleet / required` from the Fleet App. The policy also describes additional proposed checks. Confirm each check is delivered on normal PRs before enforcing it. The policy records the expected producer. `validate-github` checks `required_status_checks.checks[].app_id`, not
 only the context name, so a same-name workflow cannot satisfy branch protection
 by accident.
 
