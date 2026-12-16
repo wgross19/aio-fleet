@@ -1,0 +1,215 @@
+"""Trusted workflow identity, enrollment and live environment gate for Fleet."""
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from aio_fleet.archive_stack import ROLES, role_name, validate
+from aio_fleet.field_evidence import check_key
+from aio_fleet.hosted_receipts import FLEET_ID, OWNER, positive
+from aio_fleet.journal import transaction
+from aio_fleet.promotion import Hold
+from aio_fleet.public_release import SHA
+from aio_fleet.publisher_policy import APPS
+from aio_fleet.release_build import policy
+from aio_fleet.release_chain import github, tip
+from aio_fleet.release_owner import REPOSITORY, WORKFLOW
+from aio_fleet.sealed_transfer import _unique
+from aio_fleet.upstream import http_json
+
+ARCHIVE = ".github/workflows/archive-release.yml"
+REGISTRY = 20148459623
+MAIN_RULE = 29607968
+CONTROL = "release-control"
+
+
+def enrolled(app, doc):
+    if app not in APPS or doc["channels"][app]["route"] != "sealed":
+        raise Hold("This channel is not enabled for production")
+    row = doc["channels"][app]
+    archive = doc["archive"]
+    controller = doc["controller"]
+    if (
+        set(row) != {"route", "activation"}
+        or not re.fullmatch("[0-9a-f]{64}", row["activation"])
+        or not archive
+        or not controller
+        or not re.fullmatch("[0-9a-f]{64}", archive["policy"])
+        or set(archive) != {"policy", "ingest", "restore"}
+        or set(controller)
+        != {"app", "installation", "environment", "ledger_rule", "history_rule"}
+        or len(
+            {
+                positive(archive["ingest"]),
+                positive(archive["restore"]),
+                positive(controller["environment"]),
+                REGISTRY,
+            }
+        )
+        != 4
+        or len(
+            {
+                MAIN_RULE,
+                positive(controller["ledger_rule"]),
+                positive(controller["history_rule"]),
+            }
+        )
+        != 3
+        or positive(controller["app"]) == 4643060
+        or not positive(controller["installation"])
+    ):
+        raise Hold("Incomplete reviewed release enrollment")
+    check_key(doc["attestor"])
+
+
+def environment(name, identifier, run=None, read=http_json):
+    """Check the exact environment before requesting approval and before writes."""
+    root = github(REPOSITORY)
+    env = read(root + "/environments/" + name)
+    reviews = [r for r in env["protection_rules"] if r["type"] == "required_reviewers"]
+    if (
+        env["name"] != name
+        or env["id"] != identifier
+        or env["can_admins_bypass"] is not False
+        or env["deployment_branch_policy"]
+        != {"protected_branches": True, "custom_branch_policies": False}
+        or len(reviews) != 1
+        or reviews[0]["prevent_self_review"] is not False
+        or [
+            (r["type"], r["reviewer"]["id"], r["reviewer"]["login"])
+            for r in reviews[0]["reviewers"]
+        ]
+        != [("User", OWNER, "wgross19")]
+    ):
+        raise Hold("Publishing environment or required owner changed")
+    if run is not None:
+        decisions = [
+            r
+            for r in read(f"{root}/actions/runs/{positive(run)}/approvals")
+            if any(
+                e["name"] == name and e["id"] == identifier for e in r["environments"]
+            )
+        ]
+        if (
+            len(decisions) != 1
+            or decisions[0]["state"] != "approved"
+            or decisions[0]["user"]["id"] != OWNER
+            or decisions[0]["user"]["login"] != "wgross19"
+        ):
+            raise Hold("Expected independent environment approval")
+
+
+def rules(app, doc, read=http_json):
+    root = github(REPOSITORY) + "/rules/branches/"
+
+    def require(branch, rule_id, expected):
+        items = [r["type"] for r in read(root + branch) if r["ruleset_id"] == rule_id]
+        if not expected.issubset(items):
+            raise Hold("Required protected branch rules changed")
+
+    require(
+        "main",
+        MAIN_RULE,
+        {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
+    )
+    branch = "factory-release-" + app
+    require(branch, doc["controller"]["ledger_rule"], {"creation", "update"})
+    require(branch, doc["controller"]["history_rule"], {"deletion", "non_fast_forward"})
+
+
+def check_context(workflow, env, read=http_json):
+    fleet = env["GITHUB_SHA"]
+    run = positive(int(env["GITHUB_RUN_ID"]))
+    if (
+        workflow not in (ARCHIVE, WORKFLOW)
+        or not SHA.fullmatch(fleet)
+        or env["GITHUB_WORKFLOW_REF"] != f"{REPOSITORY}/{workflow}@refs/heads/main"
+        or env["GITHUB_REPOSITORY"] != REPOSITORY
+        or env["GITHUB_REPOSITORY_ID"] != str(FLEET_ID)
+        or env["GITHUB_REPOSITORY_OWNER_ID"] != str(OWNER)
+        or env["GITHUB_RUN_ATTEMPT"] != "1"
+        or env["GITHUB_REF"] != "refs/heads/main"
+        or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+        or env["RUNNER_ENVIRONMENT"] != "github-hosted"
+        or env["GITHUB_ACTOR_ID"] != str(OWNER)
+        or env["GITHUB_ACTOR"] != "wgross19"
+        or env["GITHUB_TRIGGERING_ACTOR"] != "wgross19"
+        or env["GITHUB_REF_PROTECTED"] != "true"
+    ):
+        raise Hold("Unexpected workflow or runner identity")
+    current = read(github(REPOSITORY) + f"/actions/runs/{run}")
+    if (
+        current["id"] != run
+        or current["repository"]["id"] != FLEET_ID
+        or current["run_attempt"] != 1
+        or current["head_sha"] != fleet
+        or current["head_branch"] != "main"
+        or current["event"] != "workflow_dispatch"
+        or current["path"] != workflow
+        or current["status"] != "in_progress"
+        or current["conclusion"] is not None
+        or current["actor"]["id"] != OWNER
+        or current["triggering_actor"]["id"] != OWNER
+        or tip(REPOSITORY, read) != fleet
+    ):
+        raise Hold("Publisher is not running on current main")
+    return fleet, run
+
+
+def check_root():
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], capture_output=True, text=True, check=True, timeout=20
+        ).stdout.strip()
+
+    if (
+        git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]
+        or git("status", "--porcelain", "--untracked-files=no")
+        or git("remote", "get-url", "origin").removesuffix(".git")
+        != "https://github.com/" + REPOSITORY
+        or git("remote", "get-url", "--push", "origin").removesuffix(".git")
+        != "https://github.com/" + REPOSITORY
+    ):
+        raise Hold("Unexpected publisher checkout")
+
+
+def gate(app, workflow, purpose, *, approved=False, read=http_json):
+    doc = policy()
+    enrolled(app, doc)
+    if os.environ.get("FLEET_ACTIVE_POLICY") != transaction(doc) or purpose not in (
+        {"ingest", "restore"} if workflow == ARCHIVE else {"control", "read"}
+    ):
+        raise Hold("Release policy is inactive or changed")
+    check_root()
+    fleet, run = check_context(workflow, os.environ, read)
+    rules(app, doc, read)
+    name = CONTROL if purpose == "control" else ROLES[purpose]
+    identifier = {
+        "control": doc["controller"]["environment"],
+        "read": REGISTRY,
+        "ingest": doc["archive"]["ingest"],
+        "restore": doc["archive"]["restore"],
+    }[purpose]
+    environment(name, identifier, run if approved else None, read)
+    return doc, fleet, run
+
+
+def cloud_target(doc, purpose, *, export=False):
+    config = json.loads(os.environ["FLEET_ARCHIVE_CONFIG"], object_pairs_hook=_unique)
+    if purpose not in ROLES or validate(config) != doc["archive"]["policy"]:
+        raise Hold("Unknown archive target")
+    target = config["backup" if purpose == "restore" else "primary"]
+    if export:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as f:
+            print("account=" + target["account"], file=f)
+            print("region=" + target["region"], file=f)
+            print(
+                "role=arn:aws:iam::"
+                + target["account"]
+                + ":role/"
+                + role_name(purpose),
+                file=f,
+            )
+    return config

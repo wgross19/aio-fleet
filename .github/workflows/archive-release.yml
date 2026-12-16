@@ -1,0 +1,148 @@
+name: Archive qualified release
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Reserved public channel
+        type: choice
+        required: true
+        options: [fastcrw-aio, gbrain-aio, honcho-aio]
+      reservation:
+        description: Release ledger key
+        type: string
+        required: true
+      build:
+        description: Completed qualification run ID
+        type: string
+        required: true
+      result:
+        description: Signed public qualification record without secrets or user data
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: archive-${{ inputs.app }}
+  cancel-in-progress: false
+env:
+  APP: ${{ inputs.app }}
+  RESERVATION: ${{ inputs.reservation }}
+  BUILD_RUN: ${{ inputs.build }}
+  PYTHONPATH: src
+  FLEET_ACTIVE_POLICY: ${{ vars.FLEET_ACTIVE_POLICY }}
+jobs:
+  preflight:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Check reservation and signed request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+          SIGNED_RESULT: ${{ inputs.result }}
+        run: python -P -m aio_fleet.archive_release preflight
+  ingest:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    environment: archive-ingest
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      root: ${{ steps.receipt.outputs.root }}
+      size: ${{ steps.receipt.outputs.size }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Verify all native archives before cloud access
+        id: access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+          SIGNED_RESULT: ${{ inputs.result }}
+        run: python -P -m aio_fleet.archive_release stage
+      - name: Obtain temporary scoped AWS session
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ steps.access.outputs.region }}
+          role-to-assume: ${{ steps.access.outputs.role }}
+          allowed-account-ids: ${{ steps.access.outputs.account }}
+          role-session-name: fleet-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Store locked inventory last
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+        run: python -P -m aio_fleet.archive_release ingest
+  restore:
+    needs: ingest
+    runs-on: ubuntu-24.04
+    environment: archive-recovery
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Approve backup read
+        id: access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+        run: python -P -m aio_fleet.archive_release backup
+      - name: Obtain temporary scoped AWS session
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ steps.access.outputs.region }}
+          role-to-assume: ${{ steps.access.outputs.role }}
+          allowed-account-ids: ${{ steps.access.outputs.account }}
+          role-session-name: fleet-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Restore exact versions from the separate account
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+          INVENTORY: ${{ needs.ingest.outputs.root }}
+          INVENTORY_SIZE: ${{ needs.ingest.outputs.size }}
+        run: python -P -m aio_fleet.archive_release restore
+      - name: Retain custody receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: custody-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/custody.json
+          if-no-files-found: error
+          retention-days: 30

@@ -36,7 +36,11 @@ END = "<!-- /fleet:upgrade -->"
 
 
 def github(repository):
-    if repository not in [CATALOG, *("wgross19/" + app for app in APPS)]:
+    if repository not in [
+        "wgross19/aio-fleet",
+        CATALOG,
+        *("wgross19/" + app for app in APPS),
+    ]:
         raise ValueError("Unregistered repository")
     return "https://api.github.com/repos/" + repository
 
