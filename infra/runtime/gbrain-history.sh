@@ -83,17 +83,46 @@ if cfg.is_file():
     docker stop "$name"
     docker rm -v "$name"
   }
+  identity() {
+    # Hash inside the disposable test. Never emit configuration or source data.
+    docker exec "$name" gosu gbrain sha256sum /data/aio/gbrain-home/.gbrain/config.json || return 1
+    docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -d gbrain \
+      -c "SELECT id, local_path, config->>'federated', archived FROM sources ORDER BY id; SELECT key,value FROM config WHERE key = 'sources.default'" | sha256sum
+  }
+  verify_identity() {
+    local current
+    if [[ -n "$old_identity" ]]; then
+      current="$(identity)"
+      test "$current" = "$old_identity"
+      if [[ "$mounted" == 0 ]]; then
+        docker exec "$name" gosu gbrain sh -ec '
+          test ! -e /run/gbrain-aio/source && test ! -e /run/gbrain-aio/ready &&
+          test ! -e /run/gbrain-aio/scheduled &&
+          grep -q "unregistered_mount" /data/aio/gbrain-home/.gbrain/aio-status.json'
+      fi
+      echo "Verified saved config and original source selection, registered mount count $mounted"
+    fi
+  }
   start "$source_image" "$1"
+  old_identity=""
+  if [[ "$1" != v0.60.607.0-aio.1 ]]; then
+    old_identity="$(identity)"
+    mounted="$(docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -d gbrain \
+      -c "SELECT count(*) FROM sources WHERE local_path='/source/brain'")"
+    [[ "$mounted" == 0 || "$mounted" == 1 ]]
+  fi
   sql 'CREATE TABLE history_probe AS SELECT 301 AS proof'
   docker exec "$name" gosu gbrain sh -ec 'echo original >/source/brain/history.md'
   stop
   start "$candidate"
+  verify_identity
   test "$(sql 'SELECT sum(proof) FROM history_probe')" = 301
   test "$(docker exec "$name" gosu gbrain cat /source/brain/history.md)" = original
   sql 'INSERT INTO history_probe VALUES (302)'
   docker exec "$name" gosu gbrain sh -ec 'echo retained >/source/brain/after.md'
   stop
   start "$candidate"
+  verify_identity
   test "$(sql 'SELECT sum(proof) FROM history_probe')" = 603
   test "$(docker exec "$name" gosu gbrain cat /source/brain/history.md)" = original
   test "$(docker exec "$name" gosu gbrain cat /source/brain/after.md)" = retained

@@ -67,6 +67,14 @@ def test_native_gate_uses_one_build_for_every_stage():
     ]
 
 
+def test_historical_recreation_checks_source_and_configuration():
+    script = (RUNTIME / "gbrain-history.sh").read_text()
+    assert script.count('start "$candidate"\n  verify_identity') == 2
+    assert 'old_identity="$(identity)"' in script
+    assert "sources.default" in script and "unregistered_mount" in script
+    assert "test ! -e /run/gbrain-aio/ready" in script
+
+
 @pytest.mark.parametrize(
     ("env", "host"), [("self-hosted", ""), ("github-hosted", "tcp://remote")]
 )
