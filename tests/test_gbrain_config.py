@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from aio_fleet.candidate_rehearsal import FIXTURES
+from aio_fleet.release_build import TRIAL
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "infra/runtime"
 
@@ -78,6 +81,10 @@ def test_use_matching_wrapper_for_all_saved_layouts(trial):
     assert history["steps"][1]["with"]["ref"] == next(
         s["sha"] for s in saved if s["app"] == "gbrain-aio"
     )
+    # Both native archive jobs run this same script against the downloaded image.
+    # Its ownership protocol and status evidence belong to the selected wrapper.
+    assert history["steps"][1]["with"]["ref"] == FIXTURES["gbrain-aio"][0]
+    assert TRIAL["gbrain-aio"] == FIXTURES["gbrain-aio"][0]
     prior = (RUNTIME / "gbrain-history.sh").read_text()
     assert set(trial.HISTORICAL) == {"amd64", "arm64"}
     assert all(
