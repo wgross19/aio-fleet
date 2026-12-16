@@ -3,7 +3,7 @@
 import os
 import shutil
 import subprocess
-from copy import deepcopy
+from copy import copy, deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -240,11 +240,13 @@ def test_interruption_preserves_single_signed_build(tmp_path, monkeypatch):
     def endpoint(host, path, grants, guard):
         assert grants.app == APP
         assert path == ("dub19/" if host == transport.HOSTS[0] else "wgross19/") + APP
-        target = endpoints[host]
+        # Each anonymous and authenticated client owns its guard. They share
+        # only the backing registry (or the in-memory object map).
+        target = copy(endpoints[host])
         target.guard = guard
 
         def put(tag, body, media):
-            assert guard()
+            assert target.guard() and guard()
             target.put_manifest(tag, body, media)
             if media == transport.INDEX:
                 writes.append((host, tag))
