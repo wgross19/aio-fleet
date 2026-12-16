@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import subprocess
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from aio_fleet.customer_notes import markdown
@@ -39,6 +39,7 @@ def transaction(plan):
 def git(*args, data=None, allowed=(0,)):
     proc = subprocess.run(
         ["git", *args],
+        check=False,
         text=True,
         input=data,
         capture_output=True,
@@ -93,17 +94,54 @@ def write(parent, state):
     return commit
 
 
+def validate_entry(name, entry):
+    """Validate the previous window even when catching up after a missed day."""
+    try:
+        plan = entry["plan"]
+        closed = date.fromisoformat(entry["closed"])
+        end = (closed + timedelta(days=1)).isoformat()
+        candidate = plan["candidate"]
+        if (
+            closed.isoformat() != entry["closed"]
+            or transaction(plan) != entry["id"]
+            or plan["app"] != name
+            or plan["window_end"] != end
+            or date.fromisoformat(plan["window_start"]) > closed
+            or (candidate is not None and candidate["slot"] != f"{name}/stable/{end}")
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Frozen observation failed validation") from exc
+    return closed
+
+
+def verify_record(parent, expected):
+    """Never report a successful checkpoint until its contents are read back."""
+    actual_parent, actual = read()
+    if actual_parent != parent or canonical(actual) != canonical(expected):
+        raise RuntimeError("Checkpoint changed during readback")
+    for name, entry in actual["apps"].items():
+        validate_entry(name, entry)
+    return {
+        "event": os.environ["GITHUB_EVENT_NAME"],
+        "run": os.environ.get("GITHUB_RUN_ID"),
+        "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+        "checkpoint": parent,
+        "transactions": {
+            name: {"id": entry["id"], "closed": entry["closed"]}
+            for name, entry in actual["apps"].items()
+        },
+    }
+
+
 def advance(repo, entry, now):
     today = now.astimezone(EASTERN).date()
     yesterday = today - timedelta(days=1)
     day = today.isoformat()
-    previous = date.fromisoformat(entry["closed"]) if entry else None
+    previous = validate_entry(repo.name, entry) if entry is not None else None
     if previous and previous > yesterday:
         raise ValueError("Journal time is ahead of the clock")
     if previous == yesterday:
-        plan = entry["plan"]
-        if transaction(plan) != entry["id"] or plan["app"] != repo.name:
-            raise ValueError("Frozen observation failed validation")
         return entry
     local = now.astimezone(EASTERN)
     if local.hour == 0 and local.minute < 37:
@@ -132,7 +170,9 @@ def advance(repo, entry, now):
         (previous + timedelta(days=1)) if previous else yesterday
     ).isoformat()
     plan["window_end"] = day
-    return {"closed": yesterday.isoformat(), "plan": plan, "id": transaction(plan)}
+    result = {"closed": yesterday.isoformat(), "plan": plan, "id": transaction(plan)}
+    validate_entry(repo.name, result)
+    return result
 
 
 def collect(manifest, state, now):
@@ -165,12 +205,14 @@ def main():
         and os.getenv("GITHUB_WORKFLOW_REF")
         == "wgross19/aio-fleet/.github/workflows/stable-checkpoint.yml@refs/heads/main"
     ):
-        raise SystemExit("Only the default branch checkpoint workflow can store shadow state")
+        raise SystemExit(
+            "Only the default branch checkpoint workflow can store shadow state"
+        )
     parent, state = read() if args.record else (None, initial())
+    for name, entry in state["apps"].items():
+        validate_entry(name, entry)
     original = canonical(state)
-    errors = collect(
-        load_manifest(Path("fleet.yml")), state, datetime.now(timezone.utc)
-    )
+    errors = collect(load_manifest(Path("fleet.yml")), state, datetime.now(UTC))
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
             for name, entry in state["apps"].items():
@@ -183,6 +225,8 @@ def main():
                 print(draft, file=output)
     if args.record and canonical(state) != original:
         parent = write(parent, state)
+    if args.record and not errors and parent:
+        print("Verified shadow checkpoint", canonical(verify_record(parent, state)))
     print(json.dumps({"checkpoint": parent, "errors": errors, **state}, indent=2))
     return int(bool(errors))
 
