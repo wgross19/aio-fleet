@@ -129,3 +129,50 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
             --tmpfs /run/fleet-credentials:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700 \
             archive-worker:test selftest
+
+  archive-proof:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/fleet-archive-proof' && github.repository == 'wgross19/aio-fleet' && github.actor == 'wgross19'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify all worker and factory inputs against the reviewed tree
+        run: |
+          set -euo pipefail
+          git cat-file -e '8db9abb4397793d3cd4afd13383942da05cb8154^{commit}'
+          git diff --exit-code 8db9abb4397793d3cd4afd13383942da05cb8154 HEAD -- . ':(exclude).github/workflows/ci.yml' ':(exclude).github/archive-proof/'
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13'
+      - name: Build a synthetic signed test case
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: 'pytest>=9,<10' 'defusedxml==0.7.1' 'PyYAML==6.0.3'
+          PYTHONPATH=src python -BP .github/archive-proof/make.py
+          python -IB - "$RUNNER_TEMP/trial.sh" <<'PY'
+          import sys, json, pathlib
+          root = pathlib.Path(".github/archive-proof")
+          template = (root / "run.sh").read_text()
+          lab = (root / "lab.py").read_text()
+          doc = (root / "fixture").read_text()
+          assert len(json.loads(doc)[4]) == 21
+          assert "\n" not in doc and "PRIVATE KEY" not in doc
+          assert "PY" not in lab.splitlines() and "__FIXTURE__" not in lab
+          script = template.replace("__PY__", lab).replace("__FIXTURE__", doc)
+          pathlib.Path(sys.argv[1]).write_text(script)
+          PY
+          bash -n "$RUNNER_TEMP/trial.sh"
+      - name: Build the reviewed worker and pull the pinned isolated store
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --iidfile "$RUNNER_TEMP/worker" -f infra/unraid/Worker.Dockerfile .
+          docker pull --platform linux/amd64 chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+      - name: Exercise cold recovery, retry, read-only credentials and corruption detection offline
+        run: |
+          set -euo pipefail
+          sudo -- /bin/bash "$RUNNER_TEMP/trial.sh" "$(cat "$RUNNER_TEMP/worker")"
