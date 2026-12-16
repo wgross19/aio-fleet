@@ -119,6 +119,21 @@ image still needs the full archive, replica restoration and evidence checks.
 
 ## Independent recovery
 
+The `fleet-archive-v2` inventory covers one candidate and the exact previous
+`latest`, including manual shipments, as well as the qualification evidence.
+Before ingest, the reader checks both registries anonymously and verifies the
+previous tag and its digest throughout collection. Each distinct object
+appears only once per reservation. Both graphs must be complete. The
+previous image must match a tested upgrade across all supported platforms.
+The reader rejects earlier inventory formats lacking that protection.
+
+Before losing primary access, store the full verified `custody.json` outside
+GitHub and the primary account. Keep a trusted copy of the corresponding
+Fleet source, dependencies, manifest, signed results and cloud configuration
+available to the recovery operator. Record the approved configuration hash,
+app, reservation, `inventory` pair and `versions` hash for that exact replica
+restore. Do not infer the previous image from the newest version number.
+
 On an isolated machine, use a trusted offline copy of Fleet and AWS CLI v2.
 Sign in as the backup operator and assume `aio-fleet-evidence-rescue` with
 a session name matching `fleet-<run>-<attempt>`. Supply only that short-lived
@@ -129,8 +144,25 @@ private output directory with an existing parent.
 
 ```sh
 python -m aio_fleet.locked_archive "$CONFIG" "$POLICY" "$SESSION" "$APP" \
-  "$RESERVATION" "$INVENTORY" "$BYTES" "$OUT"
+  "$RESERVATION" "$INVENTORY" "$BYTES" "$OUT" --export-images "$VERSIONS"
 ```
+
+The export requires the independently recorded hash of the backup version
+set. It rehashes both graphs and makes both layouts available together under
+`$OUT/images`. A mismatch leaves no new export. Inspect the exact original
+manifest bytes offline and compare to the reported index digests.
+
+```sh
+set -euo pipefail
+skopeo inspect --raw "oci:$OUT/images/candidate:sealed" | sha256sum
+skopeo inspect --raw "oci:$OUT/images/previous:previous" | sha256sum
+```
+
+Omitting `--export-images` recovers only the content-addressed evidence
+store and prints a receipt. The backup verifier, the independent operator
+and the primary consumer each receive distinct local bindings. Only the
+primary consumer can make a production binding. The ingest role cannot
+perform a recovery.
 
 The rescue path accepts older retained content and creates only a local
 `rescue-` binding. Production still requires fresh independent verification

@@ -4,25 +4,22 @@ A durable withdrawal intent prevents a crashed rollback from being mistaken
 for an interrupted forward promotion. The reservation remains quarantined.
 """
 
-import json
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from aio_fleet import previous_image
 from aio_fleet import production_publish as publish
-from aio_fleet import registry_transport as registry
 from aio_fleet import release_controller as control
 from aio_fleet import release_listing as listing
 from aio_fleet import release_origin as origin
-from aio_fleet.archive_audit import MAX_TAR
+from aio_fleet.evidence_store import EvidenceStore
 from aio_fleet.hosted_receipts import platform_names
 from aio_fleet.journal import transaction
+from aio_fleet.previous_image import endpoints, graph, old_manifest
 from aio_fleet.promotion import Hold, immutable_tags, verify
 from aio_fleet.public_release import DIGEST, VERSION, decide
-from aio_fleet.qualified_transfer import digest
 from aio_fleet.release_readback import REGISTRIES
-from aio_fleet.sealed_transfer import _unique
-
-DOCKER_LIST = "application/vnd.docker.distribution.manifest.list.v2+json"
-DOCKER_IMAGE = "application/vnd.docker.distribution.manifest.v2+json"
 
 
 def plan(ledger, doc, key, previous):
@@ -132,85 +129,6 @@ def before_release(repo, item):
         raise Hold("Source changed or release metadata already exists")
 
 
-def endpoints(app, access, guard):
-    if access.app != app:
-        raise Hold("Unexpected rollback identity")
-    return [
-        registry.Endpoint(host, owner + app, access, guard)
-        for host, owner in zip(registry.HOSTS, ("dub19/", "wgross19/"), strict=True)
-    ]
-
-
-def old_manifest(raw, pin, platforms):
-    if not raw or digest(raw) != pin:
-        raise Hold("Previous manifest is missing or changed")
-    data = json.loads(raw, object_pairs_hook=_unique)
-    media = data["mediaType"]
-    if media in (registry.INDEX, DOCKER_LIST):
-        verify(raw, pin, platforms)
-    elif (
-        media not in (registry.MANIFEST, DOCKER_IMAGE)
-        or data["schemaVersion"] != 2
-        or list(platforms.values()) != [pin]
-    ):
-        raise Hold("Unexpected historical manifest")
-    return data
-
-
-def descriptor(d):
-    if (
-        not DIGEST.fullmatch(d["digest"])
-        or type(d["size"]) is not int
-        or not 0 < d["size"] <= MAX_TAR
-        or "urls" in d
-        or "data" in d
-        and not (
-            d["mediaType"] == "application/vnd.oci.empty.v1+json"
-            and d["data"] == "e30="
-            and d["size"] == 2
-            and d["digest"] == digest(b"{}")
-        )
-    ):
-        raise Hold("Invalid historical descriptor")
-    return d["digest"], d["size"]
-
-
-def graph(endpoint, raw, item):
-    """Verify every child manifest and stream-check each config and layer by digest."""
-    index = old_manifest(raw, item["previous"], item["history"])
-    manifests = []
-    if index["mediaType"] in (registry.INDEX, DOCKER_LIST):
-        for child in index["manifests"]:
-            key, size = descriptor(child)
-            body = endpoint.read(key)
-            if not body or len(body) != size or digest(body) != key:
-                raise Hold("Historical child changed")
-            data = json.loads(body, object_pairs_hook=_unique)
-            if data["mediaType"] != child["mediaType"]:
-                raise Hold("Historical media mismatch")
-            manifests.append(data)
-    else:
-        manifests.append(index)
-    sizes = {}
-    for m in manifests:
-        if m["schemaVersion"] != 2 or m["mediaType"] not in (
-            registry.MANIFEST,
-            DOCKER_IMAGE,
-        ):
-            raise Hold("Unsupported historical image")
-        for d in (m["config"], *m["layers"]):
-            key, size = descriptor(d)
-            if key in sizes:
-                if sizes[key] != size:
-                    raise Hold("Inconsistent historical size")
-                continue
-            sizes[key] = size
-            if sum(sizes.values()) > MAX_TAR * len(item["history"]):
-                raise Hold("Unbounded historical image")
-            endpoint.verify_object(key, size)
-    return index["mediaType"]
-
-
 def snapshot(item, targets):
     seen = {}
     saved = []
@@ -232,28 +150,28 @@ def snapshot(item, targets):
 
 def rehearsal(repo, history):
     """Independently read both complete historical graphs without push credentials."""
-    previous = history["indexes"]["latest"]
-    known = [tag for tag in history["history"] if history["indexes"][tag] == previous]
-    if len(known) != 1 or history["app"] != repo.name:
+    if history["app"] != repo.name:
         raise Hold("Ambiguous stable baseline")
-    tag = known[0]
-    item = {"previous": previous, "history": history["history"][tag]}
-    reports = {}
+    item = previous_image.target(history)
     clients = endpoints(repo.name, origin.Anonymous(repo.name), lambda: False)
-    for name, client in zip(REGISTRIES, clients, strict=True):
-        raw = client.read(tag)
-        if not raw or client.read(previous) != raw or client.read("latest") != raw:
-            raise Hold("Historical image no longer available by digest")
-        reports[name] = graph(client, raw, item)
-    for client in clients:
-        if client.read(tag) != raw or client.read("latest") != raw:
-            raise Hold("Historical channel changed during observation")
+    with TemporaryDirectory() as directory:
+        store = EvidenceStore(Path(directory) / "prior")
+        pins, media = previous_image.capture(store, clients, item)
+        previous_image.replay(
+            store,
+            item["previous"],
+            dict(pins),
+            [item["history"]],
+            output=Path(directory) / "offline",
+        )
     return {
         "app": repo.name,
-        "pin": previous,
-        "tag": tag,
-        "manifests": reports,
+        "pin": item["previous"],
+        "tag": item["tag"],
+        "manifests": dict.fromkeys(REGISTRIES, media),
         "platforms": item["history"],
+        "recovered": len(pins),
+        "bytes": sum(size for _, size in pins),
     }
 
 

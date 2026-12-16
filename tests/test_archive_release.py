@@ -84,6 +84,18 @@ def test_complete_archive_jobs_and_scoped_custody(tmp_path, monkeypatch):
         doc = json.load(f)
     with raw.open(*proof) as f:
         facts = json.load(f)
+    source["previous"] = doc["previous"]
+    tag = "v1.1.1-aio.1"
+    platform = "linux/amd64"
+    prior = doc["previous"]["dockerhub"]
+    source["indexes"] = {
+        "latest": prior,
+        tag: prior,
+        "v1.1.0-aio.1": "sha256:" + "7" * 64,
+    }
+    source["history"][tag][platform] = facts["attestation"]["document"]["platforms"][
+        platform
+    ]["upgrades"][tag]["from"]
     build.update(
         index=doc["index"],
         platforms=doc["qualification"]["candidate"],
@@ -107,13 +119,30 @@ def test_complete_archive_jobs_and_scoped_custody(tmp_path, monkeypatch):
     monkeypatch.setattr(ar, "gate", lambda *args, **kwargs: (policy, FLEET, 77))
 
     def collect(store, *args):
-        keep = [x for x in objects if x not in (envelope, proof)]
+        keep = [x for x in objects if x not in (envelope, proof) and x[0] != prior]
         for pin in keep:
             with raw.open(*pin) as f:
                 store.ingest(f, *pin)
         return build, keep
 
     monkeypatch.setattr(ar, "inspect_run", collect)
+
+    def read(ref):
+        key = prior if ref in ("latest", tag) else ref
+        return (raw.root / "objects" / key[7:]).read_bytes()
+
+    def verify_object(key, size, *, retain=None):
+        with raw.open(key, size) as stream:
+            if retain is not None:
+                retain.ingest(stream, key, size)
+
+    def clients(app, access, guard):
+        assert app == repo.name and isinstance(access, ar.Anonymous) and not guard()
+        return [
+            SimpleNamespace(read=read, verify_object=verify_object) for _ in range(2)
+        ]
+
+    monkeypatch.setattr(ar.previous_image, "endpoints", clients)
     ingest = tmp_path / "in"
     backup = tmp_path / "out"
     ingest.mkdir()

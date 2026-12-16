@@ -15,6 +15,7 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from aio_fleet import previous_image
 from aio_fleet.archive_audit import MAX_TAR
 from aio_fleet.archive_stack import PREFIX, REPLICATOR, role_name, validate
 from aio_fleet.evidence_store import EvidenceStore, _canonical
@@ -23,7 +24,7 @@ from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, decide
 from aio_fleet.publisher_policy import APPS
 from aio_fleet.qualified_transfer import digest
-from aio_fleet.sealed_transfer import _unique, recover
+from aio_fleet.sealed_transfer import _graph, _unique, recover
 
 LIMIT = 512 * 1024
 MAX_BUNDLE = 24 * 1024**3
@@ -288,12 +289,12 @@ def _check_inventory(data, repo, key, policy):
     if (
         set(data)
         != {"format", "repo", "reservation", "policy", "envelope", "proof", "objects"}
-        or data["format"] != "fleet-archive-v1"
+        or data["format"] != "fleet-archive-v2"
         or data["repo"] != repo.github_repo
         or data["reservation"] != key
         or data["policy"] != policy
         or not isinstance(data["objects"], list)
-        or not 1 <= len(data["objects"]) <= 1100
+        or not 1 <= len(data["objects"]) <= 2200
     ):
         raise Hold("Inventory is for another release, policy or schema")
     pins = [_pin(x) for x in data["objects"]]
@@ -329,6 +330,7 @@ def verify_bundle(store, repo, key, data, policy):
     ):
         raise Hold("Archive proof or qualification mismatch")
     expected = {_pin(data["envelope"]), _pin(data["proof"])}
+    expected.update(previous_image.from_bundle(store, envelope, proof, pins))
     expected.update(_pin(pair) for pair in proof["artifacts"].values())
     with recover(
         store,
@@ -350,7 +352,7 @@ def verify_bundle(store, repo, key, data, policy):
 
 def save(vault, store, repo, key, envelope, proof, pins):
     data = {
-        "format": "fleet-archive-v1",
+        "format": "fleet-archive-v2",
         "repo": repo.github_repo,
         "reservation": key,
         "policy": vault.policy,
@@ -371,6 +373,8 @@ def save(vault, store, repo, key, envelope, proof, pins):
 
 def restore(vault, store, repo, key, root):
     """Pinned by an independently verified workflow observation or the ledger."""
+    if vault.purpose not in ("read", "restore", "rescue"):
+        raise Hold("Require a separate archive reader")
     versions = {}
 
     def get(pin):
@@ -381,7 +385,9 @@ def restore(vault, store, repo, key, root):
     for pin in _check_inventory(data, repo, key, vault.policy):
         get(pin)
     envelope, proof = verify_bundle(store, repo, key, data, vault.policy)
-    purpose = "rescue" if vault.purpose == "rescue" else "production"
+    purpose = {"rescue": "rescue", "restore": "replica", "read": "production"}[
+        vault.purpose
+    ]
     store.bind(f"{purpose}-{repo.name}-{key}", *data["envelope"])
     return (
         {
@@ -398,6 +404,51 @@ def restore(vault, store, repo, key, root):
     )
 
 
+def export_rescue(store, repo, key, receipt, versions):
+    """Recreate both OCI layouts without cloud access, Docker or publication."""
+    if (
+        receipt["origin"] != "rescue"
+        or not DIGEST.fullmatch(versions)
+        or receipt["versions"] != versions
+        or store.resolve(f"rescue-{repo.name}-{key}") != tuple(receipt["envelope"])
+    ):
+        raise Hold("Expected separately restored replica versions")
+    data = _document(store, receipt["inventory"])
+    envelope, proof = verify_bundle(store, repo, key, data, receipt["policy"])
+    if (
+        data["envelope"] != receipt["envelope"]
+        or data["proof"] != receipt["proof"]
+        or receipt["objects"] != len(data["objects"]) + 1
+    ):
+        raise Hold("Unexpected rescue inventory")
+    out = store.root / "images"
+    if out.exists() or out.is_symlink():
+        raise Hold("Use a fresh private rescue directory")
+    state = envelope["qualification"]
+    with tempfile.TemporaryDirectory(dir=store.root) as tmp:
+        stage = Path(tmp) / "verified"
+        stage.mkdir(mode=0o700)
+        _, count = _graph(
+            store,
+            stage / "candidate",
+            repo.name,
+            state["main_sha"],
+            envelope["build_run"],
+            envelope["index"],
+            envelope["size"],
+            state["candidate"],
+        )
+        old = previous_image.from_bundle(
+            store, envelope, proof, data["objects"], output=stage / "previous"
+        )
+        # Expose both layouts together, only after independent re-validation.
+        stage.rename(out)
+    return {
+        "candidate": [envelope["index"], count],
+        "previous": [envelope["previous"]["dockerhub"], len(old)],
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Read the backup with an independent AWS recovery session. Never publish."
@@ -410,6 +461,11 @@ if __name__ == "__main__":
     parser.add_argument("inventory")
     parser.add_argument("size", type=int)
     parser.add_argument("out", type=Path)
+    parser.add_argument(
+        "--export-images",
+        metavar="REPLICA_VERSIONS",
+        help="Expected backup version hash from the independent custody receipt",
+    )
     args = parser.parse_args()
     role = Vault(
         json.loads(args.config.read_text(), object_pairs_hook=_unique),
@@ -417,11 +473,17 @@ if __name__ == "__main__":
         "rescue",
         args.session,
     )
+    store = EvidenceStore(args.out)
+    repo = load_manifest(Path("fleet.yml")).repo(args.app)
     receipt, _, _ = restore(
         role,
-        EvidenceStore(args.out),
-        load_manifest(Path("fleet.yml")).repo(args.app),
+        store,
+        repo,
         args.reservation,
         (args.inventory, args.size),
     )
+    if args.export_images:
+        receipt["images"] = export_rescue(
+            store, repo, args.reservation, receipt, args.export_images
+        )
     print(json.dumps(receipt, indent=2))
