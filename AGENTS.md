@@ -16,6 +16,13 @@ This repository is the fleet control plane for the wgross19 Unraid AIO repos.
 - Keep `awesome-unraid` as the downstream Community Apps catalog.
 - Any publish-related change must preserve integration-test gates.
 
+## Release and documentation review
+
+- Follow [release readiness](docs/release-readiness.md), [required issuers](docs/required-checks.md) and [the active route](production.json). Keep PR validation independent from promotion. A passing trial or checkpoint cannot authorize publication.
+- Before changing a public interface, compare the app README, AGENTS, user upgrade and recovery guide, generated manifest, runtime tests, XML, catalog assets and saved-field fixtures. Keep example commands tied to registered packages. Label historical observations and proposed controls.
+- Test previous public images and later manual digests with populated copies. Verify both reads and durable writes, interruption safety and rollback on the exact target. Preserve the original evidence. Never replace the qualified bytes during distribution.
+- Verify catalog propagation independently of image publication. Keep the [production gates](docs/production.md) intact and stop on missing evidence, ambiguous ownership or a stale approval.
+
 ## Public Dashboard Privacy Invariant
 
 - Treat the Fleet Update Dashboard issue body, including hidden/base64 JSON state, as public.

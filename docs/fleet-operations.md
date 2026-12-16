@@ -4,7 +4,7 @@
 checks, registry state, release readiness, and alerting across the active AIO
 repos. App repos remain the source of truth for Dockerfiles, runtime code,
 source XML, docs, and app-specific tests. `awesome-unraid` is downstream only:
-catalog sync follows validated source repo changes.
+catalog sync follows verified public image delivery. Read the [active policy](../production.json), [release checklist](release-readiness.md) and [required checks](required-checks.md) first. Use the [protected runbook](production.md) for sealed channels. The legacy CLI examples below cannot override a hold or completed cutover.
 
 ## Upstream Updates
 
@@ -23,7 +23,7 @@ runtime path runs.
 
 ```bash
 python -m aio_fleet validate --all
-python -m aio_fleet validate-github --repo sure-aio
+python -m aio_fleet validate-github --repo fastcrw-aio
 python -m aio_fleet standards reconcile --github --release --format json
 ```
 
@@ -53,16 +53,11 @@ python -m aio_fleet upstream assess --repo <repo> --pr <number> --format json
 Notify-only updates can be assessed without a PR:
 
 ```bash
-python -m aio_fleet upstream assess --repo mem0-aio --format json
+python -m aio_fleet upstream assess --repo gbrain-aio --format json
 ```
 
 Submodule-backed repos can still use `strategy: pr` when the monitor declares
-the submodule path and ref template. `mem0-aio` is the reference case: the
-Dockerfile tracks the upstream Mem0 Python SDK release, while the `openmemory`
-gitlink tracks an AIO patch branch in the configured fork. The patch branch
-must already exist for the target upstream version before the monitor writes
-the source PR; the generated app PR then commits both `Dockerfile` and the
-submodule gitlink through the verified GitHub API writer.
+the submodule path and ref template. Verify the target patch branch before proposing an update. The signed PR must include any required gitlink and source pin together.
 
 Safety levels are deliberately pragmatic:
 
@@ -164,16 +159,7 @@ Registry publish queue entries are created only when registry verification in
 the same command run still reports missing tags after an immediate retry, and
 the queued action carries the failed tag evidence.
 
-Autopilot is approved autopilot, not blind mutation. The queue may identify and
-prepare safe work, but merge, protected registry publish, destructive cleanup,
-and external mutations still go through the existing required checks and
-GitHub environment approvals. `fleet-queue dispatch` is dry-run only in this
-slice so the approval context can be reviewed before workflow dispatch becomes
-operator-enabled.
-
-`nanoclaw-aio` is an active multi-component fleet repo. It participates in
-dashboard state, upstream monitoring, registry verification, publish planning,
-and `validate --all` like the other active app repos.
+Queue actions remain subject to checks, approval and channel policy. A suggested command is not authorization to execute it. Check the [manifest](../fleet.yml) for active apps and components.
 
 ## Fleet Doctor
 
@@ -182,7 +168,7 @@ time on app checkout, Docker/QEMU setup, or registry publishing:
 
 ```bash
 python -m aio_fleet doctor --publish --cleanup --alerts --format json
-python -m aio_fleet doctor --repo nanoclaw-aio --app-checks --format json
+python -m aio_fleet doctor --repo gbrain-aio --app-checks --format json
 python -m aio_fleet doctor --cleanup --check-delete-scope --live-auth --format json
 ```
 
@@ -204,10 +190,10 @@ validation:
 
 ```bash
 python -m aio_fleet release plan --all --format json
-python -m aio_fleet release plan --repo dify-aio --registry --format json
+python -m aio_fleet release plan --repo honcho-aio --registry --format json
 python -m aio_fleet release reconcile --input release-plan-report.json --format json
-python -m aio_fleet release preflight --repo sure-aio --component sure-alpha --mode transaction --format json
-python -m aio_fleet release transaction --repo sure-aio --component sure-alpha --sha <release-sha> --dry-run
+python -m aio_fleet release preflight --repo fastcrw-aio --mode transaction --format json
+python -m aio_fleet release transaction --repo fastcrw-aio --sha "$RELEASE_SHA" --dry-run
 ```
 
 The transaction command is the release checklist entrypoint. It records the
@@ -232,21 +218,18 @@ expected Docker Hub and GHCR tags already verify, `registry publish` reports
 deliberate rebuild is needed.
 
 For Docker Hub tag cleanup, use a delete-scoped token and verify it before
-attempting cleanup:
+attempting cleanup. Set `REVIEWED_CLEANUP_IMAGE` explicitly and supply the cleanup credential through a trusted secret provider. The probe requires separate authorization and must not be run with a publication token.
 
 ```bash
-export DOCKERHUB_DELETE_TOKEN=...
 python -m aio_fleet registry preflight \
   --mode cleanup \
-  --image wgross19/sure-aio-alpha \
+  --image "$REVIEWED_CLEANUP_IMAGE" \
   --check-delete-scope \
   --format json
 ```
 
 In local CLI runs, `DOCKERHUB_TOKEN` is the publish token. In GitHub Actions,
-live Docker Hub publishing uses the protected `registry-publish` environment
-secret `DOCKERHUB_PUBLISH_TOKEN`, logs in with a pinned Docker action, and then
-passes only the resulting `DOCKER_CONFIG` to trusted publish code.
+the legacy publisher logs in inside `registry-publish` using `DOCKERHUB_PUBLISH_TOKEN` and passes the resulting `DOCKER_CONFIG` to trusted publish code. Keep replacement environment credentials isolated from the legacy publisher and from application validation.
 `DOCKERHUB_DELETE_TOKEN` is the cleanup token and must have Docker Hub tag
 delete/admin permission. Keeping publish and delete credentials separate
 prevents normal publish credentials from silently passing preflight and then
@@ -255,22 +238,14 @@ failing during cleanup.
 `release-due` means there are commits since the latest formal release tag.
 `publish-missing` means expected Docker Hub or GHCR tags are absent or
 unreachable. `catalog-sync-needed` means a validated source update is ready for
-downstream catalog sync. Normal `main` publishes still happen centrally;
-formal changelog/GitHub Releases remain release-driven.
+review. Confirm that the corresponding public digests are approved and available before syncing any XML or icon.
 
 Registry-only helper components are not formal catalog/release lanes unless
 their component config declares GitHub prerelease history. Their release-plan
 row should show the registry package tag and registry commands, not fake
 changelog or GitHub release debt.
 
-For component release rows, the dashboard `Next Commands` section should route
-release work through the transaction/preflight entrypoint, not direct registry
-or release publishing. A `publish-missing` or `release-due` alpha row should
-point at the component transaction:
-
-```bash
-python -m aio_fleet release transaction --repo sure-aio --component sure-alpha --sha <release-sha> --dry-run
-```
+Use a reviewed application commit for `RELEASE_SHA`. For components, also select the manifest component. Do not treat a missing tag as permission to rebuild, overwrite or publish it.
 
 GitHub prerelease publishing must consume the matching control report or an
 explicit `--expected-sha`. It refuses to read release metadata if the app
@@ -322,9 +297,7 @@ the heartbeat without sending a separate webhook digest.
 - Unsigned upstream PR: regenerate the branch through the verified writer or
   use local `AIO_FLEET_UPSTREAM_COMMIT_MODE=git-signed` only when a trusted
   signing key is available, then verify with the commit API.
-- Required check spoof/drift: run `python -m aio_fleet validate-github`; app
-  repos should require `aio-fleet / required` from the configured GitHub App
-  app ID plus `Superagent Security Scan` and `Contributor trust` from Superagent Security.
+- Required check spoof/drift: run `python -m aio_fleet validate-github`; verify `aio-fleet / required` against the [enforced issuer and proposed checks](required-checks.md).
 - Signed-commit merge failure: do not use GitHub rebase-merge. Use squash,
   merge commit, or a local signed merge from an authorized maintainer.
 - Stale upstream PR: rerun upstream monitor; older generated upstream PRs are

@@ -10,7 +10,8 @@ Use this as the standard first post for wgross19 AIO Community Apps support thre
 - who it is for
 - quick install notes
 - first-boot expectations
-- persistent paths
+- persistent paths and all required credentials by field name only
+- link to tested update and rollback instructions
 - key limitations
 - support scope
 - project links
@@ -66,6 +67,10 @@ Important persistent paths:
 - `{{PATH_2}}`
 - `{{PATH_3}}`
 
+## Updating safely
+
+[Check the upgrade and recovery instructions]({{PROJECT_REPO_URL}}/blob/main/docs/upgrading.md) for supported versions, saved settings, backup and rollback before changing an existing installation. Keep the previous image and a matching data backup until functional checks pass after restart.
+
 ## Support scope
 
 This thread covers the wgross19 Unraid AIO packaging for {{APP_NAME}}.
@@ -73,9 +78,9 @@ This thread covers the wgross19 Unraid AIO packaging for {{APP_NAME}}.
 For support, please include:
 
 - your Unraid version
-- your container template settings that matter to the issue
-- relevant container logs
-- screenshots if the issue is UI-related
+- starting and attempted image versions, architecture and whether a saved template was used
+- affected field names and mount types, with private values removed
+- a short, redacted error or cropped screenshot. Do not upload credentials, complete logs, saved templates, inspect output or user data
 - what you expected to happen vs what actually happened
 
 If the issue appears to be upstream behavior rather than the Unraid packaging layer, I may redirect you to the upstream project as appropriate.

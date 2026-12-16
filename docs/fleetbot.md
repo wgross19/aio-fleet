@@ -1,8 +1,6 @@
 # Fleetbot Extraction Plan
 
-Fleetbot is the reusable product layer proven by `aio-fleet`. `aio-fleet`
-stays the Unraid AIO policy pack and public case study; Fleetbot becomes the
-generic engine for maintaining many similar repositories from one control plane.
+This document describes a proposed extraction of reusable Fleet features. Consult [operations](fleet-operations.md) for the implemented commands, [required checks](required-checks.md) for the enforced controls and [release readiness](release-readiness.md) before claiming a release. Proposed product surfaces do not activate publishing or notifications.
 
 ## Core Interfaces
 

@@ -9,17 +9,19 @@ It does not replace the existing source-of-truth repos:
 - `awesome-unraid` remains the Community Apps-facing catalog and icon repository.
 - `aio-fleet` owns fleet policy, shared workflow behavior, validation, and drift reporting.
 
+## Channel ownership
+
+Use [the active policy](../production.json) and [production runbook](production.md) to identify the authorized writer. The legacy publisher and sealed controller have separate credentials, approvals and evidence requirements. A hold blocks publication for that channel while preserving validation. Confirm [release readiness](release-readiness.md) across source, images, saved settings, catalog and primary feed.
+
 ## Control-Plane Layers
 
-- `export-app-manifest` renders the future app-local `.aio-fleet.yml` from the
+- `export-app-manifest` renders the app-local `.aio-fleet.yml` from the
   central `fleet.yml` entry.
 - `standards reconcile` turns manifest, cleanup, GitHub policy, and release
   drift into one ordered conformance queue; write mode only applies safe local
   manifest/cleanup fixes.
 - `poll` scans active repos for open PR heads and current `main` commits.
-- The control-plane workflow turns poll output into a per-repo matrix, so PR
-  checks and `main` publishes run independently while still using the same
-  central policy code.
+- The legacy control-plane workflow uses a per-repo matrix. PRs run with publishing disabled. A protected publication is a separate operation.
 - `upstream monitor` scans manifest-declared upstream providers, refreshes
   Dockerfile version/digest pins when configured, and opens app repo PRs for
   human review. Generated PR branches must be committed through the verified
@@ -50,7 +52,7 @@ It does not replace the existing source-of-truth repos:
 
 GitHub-owned state and source-owned state stay separate:
 
-- OpenTofu manages public GitHub-owned state: repository settings, branch protections, topics, descriptions, selected action allowlists, vulnerability alerts, and declared Actions variables/secrets names. v1 uses local state and keeps `unraid-aio-template` documented/manual because private-repo branch protection access is blocked by current API access.
+- [GitHub infrastructure](../infra/github/README.md) models settings and rules. The example import inventory is historical. Compare the actual public repositories and [live baseline](required-checks.md) before planning changes. The public starter has its own required check.
 - `sync-catalog` moves manifest-declared XML/icon assets into `awesome-unraid`, refuses unpublished XML, and supports icon-only staged launches.
 - App runtime surfaces stay app-local until there is a proven shared abstraction.
 

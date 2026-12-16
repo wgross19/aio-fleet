@@ -10,6 +10,12 @@ release. The [archive guide](infra/archive/README.md) covers locked storage
 and independent recovery. Each channel starts on its existing route. The
 new controller requires explicit enrollment and owner approval.
 
+## Is an update ready?
+
+Follow the [release and upgrade checklist](docs/release-readiness.md). Compare the source XML, [published catalog](https://github.com/wgross19/awesome-unraid), served Community Applications listing and actual saved settings. A green app PR or XML format version alone cannot establish that an upgrade has shipped. The [channel policy](production.json) selects the publisher for each app.
+
+For an installed system, use the [FastCRW](https://github.com/wgross19/fastcrw-aio/blob/main/docs/upgrading.md), [GBrain](https://github.com/wgross19/gbrain-aio/blob/main/docs/upgrading.md) or [Honcho](https://github.com/wgross19/honcho-aio/blob/main/docs/upgrading.md) update guide. Keep the previous image and matching, tested data backup until reads and writes survive recreation.
+
 ## Architecture
 
 - `unraid-aio-template` bootstraps one app repository.
@@ -32,8 +38,8 @@ uv run aio-fleet status --catalog-path ../awesome-unraid
 2. Add the app to `fleet.yml`.
 3. Export `.aio-fleet.yml` into the app repository.
 4. Run central repository and template validation.
-5. Build and test the image.
-6. Publish only after the required checks pass.
-7. Synchronize the validated XML and assets into `awesome-unraid`.
+5. Test the exact candidate, saved templates, populated upgrades and independent recovery on each supported platform.
+6. Verify the applicable release evidence and approvals, then verify public image digests and service behavior.
+7. Synchronize the corresponding XML and assets into `awesome-unraid` through review. Verify the primary feed and test both installation paths.
 
 Read the [public CA release readiness guide](docs/distribution.md) for the evidence behind each test, outstanding upgrade risks and production rollout order.

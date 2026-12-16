@@ -6,6 +6,12 @@ all three applications on the existing route. The new jobs cannot write
 until the release policy, live protections, independent evidence and owner
 approval agree. Keep that gate during qualification.
 
+## Scope of the controller
+
+Read the [application checklist](release-readiness.md) and inspect [the current routes](../production.json). Only `sealed` uses this promotion sequence. A `legacy` entry leaves the existing protected path in place. A `hold` prevents publication while validation continues. Status and trial results do not certify a public update.
+
+The archive in this runbook is a prerequisite of the implemented sealed route. A local recovery copy of an already published image does not supply the original native build artifacts, independent qualification signatures or verified second-account recovery. If these controls are unavailable, leave this route inactive. Do not substitute an arbitrary S3-compatible endpoint, grant a workflow access to a user server or grant approval to bypass a missing receipt.
+
 ## Prepare and inspect GitHub controls
 
 Use a private GitHub App dedicated to fast-forward ledger updates. Limit
@@ -107,15 +113,15 @@ uses a fresh run from Fleet main, attempt one.
 
 ## Select and prepare
 
-| Operation | Required selectors beyond the app | Result |
-|---|---|---|
-| `bootstrap` | None | Seed a missing ledger from the reviewed public state |
-| `reserve` | None | Reserve the highest eligible stable version or record a proven empty window |
-| `source-pr` | Reservation | Open or verify the exact bot-signed source pair |
-| `merge-source` | Reservation and source PR | Squash the verified PR head |
-| `release-pr` | Reservation and source PR | Verify the source push, then propose cumulative release files |
-| `merge-release` | Reservation and both PR numbers | Squash only the approved release head |
-| `bind-source` | Reservation and both PR numbers | Verify all four independent checks and both resulting trees |
+| Operation       | Required selectors beyond the app | Result                                                                      |
+| --------------- | --------------------------------- | --------------------------------------------------------------------------- |
+| `bootstrap`     | None                              | Seed a missing ledger from the reviewed public state                        |
+| `reserve`       | None                              | Reserve the highest eligible stable version or record a proven empty window |
+| `source-pr`     | Reservation                       | Open or verify the exact bot-signed source pair                             |
+| `merge-source`  | Reservation and source PR         | Squash the verified PR head                                                 |
+| `release-pr`    | Reservation and source PR         | Verify the source push, then propose cumulative release files               |
+| `merge-release` | Reservation and both PR numbers   | Squash only the approved release head                                       |
+| `bind-source`   | Reservation and both PR numbers   | Verify all four independent checks and both resulting trees                 |
 
 Use the full reservation key from the ledger. Leave unused fields empty. Wait
 for each Fleet pull request or push check before requesting its dependent step.
@@ -212,12 +218,12 @@ rechecks both registries, the source commit and the bound public smoke
 record. The editor token is limited to the application or the catalog
 repository for a single operation. No registry credentials are supplied.
 
-| Operation | Additional input | Acceptance requirement |
-|---|---|---|
-| `release` | None | Create the stable GitHub release once at the approved commit with cumulative notes. Verify the tag, latest release ID, bot, body and target. |
-| `catalog-pr` | None | Prepare the exact XML and any changed icon through a signed bot PR on the current catalog base. |
-| `merge-catalog` | Catalog PR number | Verify the complete tree, protected validator workflow, PR job and reviewed head before squash merge. |
-| `finish` | Same catalog PR number | Verify the merged tree, separate push validation, current assets, fresh primary feed and live image tags before recording success. |
+| Operation       | Additional input       | Acceptance requirement                                                                                                                       |
+| --------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release`       | None                   | Create the stable GitHub release once at the approved commit with cumulative notes. Verify the tag, latest release ID, bot, body and target. |
+| `catalog-pr`    | None                   | Prepare the exact XML and any changed icon through a signed bot PR on the current catalog base.                                              |
+| `merge-catalog` | Catalog PR number      | Verify the complete tree, protected validator workflow, PR job and reviewed head before squash merge.                                        |
+| `finish`        | Same catalog PR number | Verify the merged tree, separate push validation, current assets, fresh primary feed and live image tags before recording success.           |
 
 Wait for the catalog check on each commit. If an unrelated change lands
 before merge, open a new proposal from the new base and verify it separately.

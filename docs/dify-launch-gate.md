@@ -1,16 +1,10 @@
-# Dify Launch Gate
+# Historical Dify launch checklist
 
-`dify-aio` is intentionally split into two tracks:
+This is a historical packaging example. Dify is absent from the [current app manifest](../fleet.yml) and the [published catalog](https://github.com/wgross19/awesome-unraid). The steps below describe the former source checkout. They do not register an app or authorize a catalog change.
 
-- workflow consolidation, which can merge with the rest of the fleet;
-- Community Apps XML launch, which stays gated until source/runtime validation is clean.
+For current work use [onboarding](onboarding.md), [release readiness](release-readiness.md) and the reviewed application route. A new listing requires fresh qualification and an explicit manifest entry.
 
-`fleet.yml` now marks `dify-aio` as `catalog_published: true` because the
-source/template/runtime launch gate passed. This means `aio-fleet
-sync-catalog` may sync `dify-aio.xml` into `awesome-unraid`, and catalog
-validation expects that XML to exist in the catalog repo.
-
-Before changing or re-syncing `dify-aio.xml` into `awesome-unraid`, run:
+## Checks in the historical source tree
 
 ```bash
 python scripts/validate-template.py --all
@@ -30,4 +24,4 @@ Then confirm:
 - advanced vector, storage, database, cache, mail, and security fields still match the intended source surface;
 - `TemplateURL` and `Icon` point to `awesome-unraid`;
 - `python -m aio_fleet sync-catalog --repo dify-aio --catalog-path ../awesome-unraid --dry-run` reports the exact catalog XML/icon changes;
-- catalog PRs sync Dify XML only after the source repo is ready and the manifest flag remains `true`.
+- a catalog PR would require explicit registration, an approved public image and verified catalog assets.

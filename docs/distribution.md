@@ -2,10 +2,15 @@
 
 The product is the installable, recoverable application delivered through Unraid Community Applications. A successful build alone establishes very little about a user's next update. Do not remove the existing production reviewer to activate automatic releases.
 
+## Checking an update
+
+Start with the [per-application checklist](release-readiness.md), [historical field sets](saved-templates.md) and [active channel policy](../production.json). Check the exact previously shipped digests, including the November 29 manual images. A tested source build cannot be substituted for the digest promoted to users.
+
+The [catalog](https://github.com/wgross19/awesome-unraid) and primary feed can still carry earlier v2 XML while a source change is under review. Do not publish a path, optional password, diagnostic command or backup control ahead of compatible images. Verify both a clean install and an update retaining saved settings.
+
 ## What runs today
 
-The [protected controller runbook](production.md) describes the manual
-release path. All new writes require explicit enrollment and live approval.
+The [protected controller runbook](production.md) describes the sealed route. It needs explicit enrollment and live approvals. The legacy publisher has separate jobs and credentials. A hold stops both routes from publishing the affected application.
 
 - The [stable checkpoint](../.github/workflows/stable-checkpoint.yml) resolves release metadata. The [daily window](daily-release-preview.md) closes at midnight Eastern. A checkpoint records an observation. It does not replace the release ledger.
 - The [control plane](../.github/workflows/control-plane.yml) checks app pull requests through the existing GitHub App. Trusted changes on Fleet main to the workflow or validation policy can also pick up unseen PRs. This event ignores main-branch app commits, existing check runs and all publishing jobs.
@@ -14,12 +19,12 @@ release path. All new writes require explicit enrollment and live approval.
 
 ## Evidence and limits
 
-| Exercise | What it verifies | What still requires a real candidate |
-|---|---|---|
-| [Credentials and diagnostics](../infra/runtime/aio.rs) | Profile-specific output, local listener and mount checks, fixed diagnostic fields | Provider auth, integration requests and user storage continuity |
-| [Recovery](../infra/runtime/recovery-test.sh) | PostgreSQL 17 restore, recovered Redis data and files, independent writes after restart | Populated app API, all supported saved templates, interrupted migration |
-| [Distribution](../tests/test_promotion.py) | Exact OCI manifest copy, rejected conflicts and restart after one registry moves | Production lock, scope and provenance verification, destination pulls and service probes |
-| [Release decision](../src/aio_fleet/public_release.py) | Reject missing or inconsistent observations | A trusted collector must supply facts. A JSON flag from an app never authorizes publication. |
+| Exercise                                               | What it verifies                                                                        | What still requires a real candidate                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [Credentials and diagnostics](../infra/runtime/aio.rs) | Profile-specific output, local listener and mount checks, fixed diagnostic fields       | Provider auth, integration requests and user storage continuity                              |
+| [Recovery](../infra/runtime/recovery-test.sh)          | PostgreSQL 17 restore, recovered Redis data and files, independent writes after restart | Populated app API, all supported saved templates, interrupted migration                      |
+| [Distribution](../tests/test_promotion.py)             | Exact OCI manifest copy, rejected conflicts and restart after one registry moves        | Production lock, scope and provenance verification, destination pulls and service probes     |
+| [Release decision](../src/aio_fleet/public_release.py) | Reject missing or inconsistent observations                                             | A trusted collector must supply facts. A JSON flag from an app never authorizes publication. |
 
 ## Cutover order
 
@@ -343,15 +348,15 @@ ownership before it can use that library. No app check may approve itself.
    `EvidenceStore.receipt`. Bind the returned digest and size exactly once under
    `<scope>-<app>-<reservation>`. Keep the following fields in the receipt.
 
-| Field | Meaning |
-|---|---|
-| scope | Either rehearsal or production. Each uses separate bindings and destinations. |
-| repo | Exact enrolled GitHub repository including owner |
-| reservation | Existing ledger claim ID |
-| qualification | Independently collected release policy inputs before staging, with platform test receipts |
-| build_run | String ID of the verified Fleet build |
-| index and size | SHA-256 and byte length of the exact approved OCI index |
-| previous | Last good index digests under dockerhub and ghcr |
+| Field          | Meaning                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| scope          | Either rehearsal or production. Each uses separate bindings and destinations.             |
+| repo           | Exact enrolled GitHub repository including owner                                          |
+| reservation    | Existing ledger claim ID                                                                  |
+| qualification  | Independently collected release policy inputs before staging, with platform test receipts |
+| build_run      | String ID of the verified Fleet build                                                     |
+| index and size | SHA-256 and byte length of the exact approved OCI index                                   |
+| previous       | Last good index digests under dockerhub and ghcr                                          |
 
 4. Supply the independently approved receipt pin to `sealed_transfer.distribute`.
    Its default is a loopback rehearsal. The authority callback receives the

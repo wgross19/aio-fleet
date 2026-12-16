@@ -9,15 +9,19 @@ before selecting them. Compliance mode prevents early removal of protected versi
 No expiry or lifecycle deletion is configured. Stacks retain buckets and their
 boundaries on removal. Plan for ongoing charges, including replicated data.
 
+## Scope
+
+Check [the active policy](../../production.json) and [production instructions](../../docs/production.md). This example describes a requirement of the sealed route. A local post-publication image archive does not establish independent custody of the tested artifacts and signatures. With no approved deployment, leave this path inactive. Do not put application data or user credentials in release evidence.
+
 ## Boundaries
 
-| Principal | Allowed access |
-| --- | --- |
-| Protected `archive-ingest` | Conditional creation and verification of primary objects |
-| Protected `registry-publish` | Read specific primary objects after replication completes |
-| Amazon S3 replication service | Replicate locked versions to the backup account |
-| Protected `archive-recovery` | Independently recover replicas into a clean store |
-| Backup account recovery operator | Assume the separate read-only rescue role without GitHub |
+| Principal                        | Allowed access                                            |
+| -------------------------------- | --------------------------------------------------------- |
+| Protected `archive-ingest`       | Conditional creation and verification of primary objects  |
+| Protected `registry-publish`     | Read specific primary objects after replication completes |
+| Amazon S3 replication service    | Replicate locked versions to the backup account           |
+| Protected `archive-recovery`     | Independently recover replicas into a clean store         |
+| Backup account recovery operator | Assume the separate read-only rescue role without GitHub  |
 
 Choose different accounts, buckets and regions. Configure the GitHub Actions
 OIDC provider with the STS audience in each account. Check the [immutable subject format](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)

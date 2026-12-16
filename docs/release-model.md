@@ -1,31 +1,32 @@
 # Release Model
 
-The fleet keeps release source ownership in the app repos, but release mechanics
-move to `aio-fleet`.
+Application repositories own release source. Fleet runs validation and coordinates promotion. Read [the active routes](../production.json) and [the release checklist](release-readiness.md) before dispatching any job.
 
-App repos publish from `main` through the scheduled/manual `aio-fleet`
-control-plane poll after required validation passes. Poll runs fan out per repo
-so one heavy multi-arch build does not block unrelated app checks. Formal
-changelog entries and GitHub Releases remain release-driven, not automatic for
-every merge.
+| Route    | Behavior                                                                                                                                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `legacy` | The existing control plane can request protected registry publication for an eligible main commit. PR checks run without publishing. Approval and verification remain separate.                                                          |
+| `hold`   | Keep validating the channel while blocking publication and automatic upstream proposals. Reconcile pending writers before cutover.                                                                                                       |
+| `sealed` | Follow the [production runbook](production.md). Bind source, independent evidence, build artifacts, rollback image and approvals to the release ledger. Transfer the verified bytes. Do not use a legacy command to fill a missing step. |
+
+The [daily preview](daily-release-preview.md) observes eligible upstream releases. A complete observation, green check or merged PR cannot establish delivery. Formal releases require separate changelog and release evidence. Verify the catalog and the primary feed after promotion.
 
 ## App Repos
 
-Most app repos use one of two publish profiles:
+FastCRW, GBrain and Honcho use `changelog-version`. The version profiles distinguish two cases.
 
 - `upstream-aio-track`: wrapper tags follow `<upstream>-aio.<revision>`.
 - `changelog-version`: wrapper tags follow the changelog version exactly.
 
-Every normal `main` publish emits Docker Hub and GHCR tags for:
+The legacy application publisher targets the following Docker Hub and GHCR tags.
 
 - `latest`;
 - the upstream version, such as `0.7.0`;
 - `sha-<commit>`.
 
-Formal release publishes add the exact changelog release tag, such as
-`0.7.0-aio.1`. If upstream stays on `0.7.0` but the wrapper, image hardening,
-runtime, or template changes need a new package, the next formal release is
-`0.7.0-aio.2`. Unraid templates keep using the Docker Hub `latest` tag, so an
+Formal release publishes add the exact changelog release tag, for example
+`v0.39.1-aio.1`. If upstream stays on `v0.39.1` but the wrapper, image hardening,
+runtime, or template changes need a new package, the next formal release can be
+`v0.39.1-aio.2`. Unraid templates keep using the Docker Hub `latest` tag, so an
 image rebuild still changes the remote digest even when the upstream version tag
 does not change.
 
@@ -79,7 +80,7 @@ credentials:
 
 ```bash
 python -m aio_fleet registry preflight --mode publish --format json
-python -m aio_fleet registry preflight --mode cleanup --image wgross19/sure-aio-alpha --check-delete-scope --format json
+python -m aio_fleet registry preflight --mode cleanup --image "$REVIEWED_CLEANUP_IMAGE" --check-delete-scope --format json
 ```
 
 Local publish preflight requires `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, and
@@ -103,15 +104,14 @@ this step, but the CLI guard is the release-token boundary.
 
 ## Dispatch-driven formal releases
 
-A formal release is two control-plane dispatches plus the protected-environment
-approval — no hand-assembled `gh release create` or catalog PR:
+These instructions describe the legacy route only. Review the source, release plan, candidate evidence, rollback path and current policy before any write. Never run the legacy writer for a held or sealed channel.
 
 1. `mode=release-prepare` with `repo` (and optional `publish_component`) runs
    `release prepare` and opens a correctly-subjected `chore(release): <ver>` PR.
    The same run queues that PR for validation (publish-disabled poll-check
    target), so it does not wait on the poll cron. Review and merge it.
 2. A publish dispatch (`mode=control-check`, `event=push`, `publish=true`) from
-   the merged `main` now completes the whole release inside the protected
+   the merged `main` requests publication inside the protected
    `registry-publish` environment: `Publish registry images` pushes the floating
    plus `vX`/`vX-aio.N` tags, `Publish GitHub release` runs `release publish`
    (idempotent — updates or skips an existing release, no-ops when no formal
@@ -119,8 +119,7 @@ approval — no hand-assembled `gh release create` or catalog PR:
    step), and `Sync catalog` opens an `awesome-unraid` PR for the published
    `<Changes>`.
 
-The aio GitHub Release and catalog sync are therefore part of the publish path,
-not separate manual steps. The release-transaction wrapper below remains the
+Opening a catalog PR does not merge it or establish Community Applications delivery. Verify the published release, obtain the catalog checks, review the diff and confirm the served listing. The release-transaction wrapper below remains the
 allowlist-gated planner for `--write` execution; the dispatch flow above runs the
 same underlying `release publish` / `sync-catalog` commands directly behind the
 protected environment.
@@ -153,19 +152,19 @@ missing registry tags, blocked release readiness, and upstream update PRs.
 Successes update the Kuma heartbeat but do not send webhook messages unless the
 event is an explicit recovery.
 
-Central release commands:
+For the following legacy inspection examples, set `RELEASE_SHA` to the verified application commit. Avoid exposing credential values in logs.
 
 ```bash
 python -m aio_fleet fleet-dashboard update --dry-run
 python -m aio_fleet alert doctor
 python -m aio_fleet alert test --dry-run
-python -m aio_fleet release status --repo sure-aio
-python -m aio_fleet release prepare --repo sure-aio --dry-run
-python -m aio_fleet release transaction --repo sure-aio --component aio --sha <release-sha> --dry-run
+python -m aio_fleet release status --repo fastcrw-aio
+python -m aio_fleet release prepare --repo fastcrw-aio --dry-run
+python -m aio_fleet release transaction --repo fastcrw-aio --sha "$RELEASE_SHA" --dry-run
 python -m aio_fleet registry preflight --mode publish --format json
-python -m aio_fleet release publish --repo sure-aio --dry-run
+python -m aio_fleet release publish --repo fastcrw-aio --dry-run
 python -m aio_fleet registry verify --all --format json
-python -m aio_fleet registry verify --repo sure-aio --sha <release-sha>
+python -m aio_fleet registry verify --repo fastcrw-aio --sha "$RELEASE_SHA"
 ```
 
 `release prepare` generates a temporary git-cliff config from `aio-fleet`,
@@ -177,19 +176,10 @@ App-local `cliff.toml`, `scripts/release.py`, and
 
 Generated-template repos run their generator check before XML validation. This prevents the source repo from publishing a stale Community Apps XML file that later breaks catalog sync.
 
-## Signoz
+## Component support
 
-`signoz-aio` remains component-aware:
-
-- the AIO image and agent image have separate publish lanes;
-- both components have upstream monitor entries;
-- component path changes decide which image is publish-related;
-- agent integration tests build against the matching AIO backend image.
-- release and publish commands stay component-aware for `signoz-aio` and
-  `signoz-agent`.
-
-This is an explicit fleet exception, not copied hidden logic.
+Declare independently published components explicitly in [the manifest](../fleet.yml). The three current application repositories each ship a single application image. A historical component profile alone does not enroll a repository.
 
 ## Catalog Sync
 
-App repos sync CA-facing XML and icon assets into `awesome-unraid` by opening/updating a PR. The catalog repo remains the public CA source of truth.
+App repos sync CA-facing XML and icon assets into `awesome-unraid` by opening/updating a PR. The catalog repo owns the published CA assets. Verify their contents against the release commit, then check the independent [primary feed](https://assets.ca.unraid.net/feed/applicationFeed.json).
