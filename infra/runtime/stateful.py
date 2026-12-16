@@ -29,6 +29,10 @@ def require(ok, detail):
         raise RuntimeError(detail)
 
 
+class WriterStatusChanged(RuntimeError):
+    """The read-only inspection overlapped a change in writer state."""
+
+
 def docker(*args, stdin=None, timeout=180):
     try:
         result = subprocess.run(
@@ -49,6 +53,14 @@ def docker(*args, stdin=None, timeout=180):
                 (result.stderr + result.stdout).lower(),
             )
         )
+        if (
+            result.returncode == 1
+            and args[0] == "exec"
+            and args[3:9] == ("gosu", "gbrain", "gbrain", "sources", "writer", "status")
+            and args[-1] == "--json"
+            and hints == {"writer_admin_state_changed"}
+        ):
+            raise WriterStatusChanged("Writer changed during read-only status check")
         raise RuntimeError(
             f"Docker {args[0]} exited {result.returncode} {sorted(hints)}"
         )

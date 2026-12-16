@@ -16,6 +16,7 @@ from stateful import (
     MOUNTS,
     ORIGIN,
     Brain,
+    WriterStatusChanged,
     diagnostics,
     docker,
     gcli,
@@ -64,7 +65,7 @@ HTTPServer(("127.0.0.1",11434),Local).serve_forever()
 """
 
 
-def first_status(name, wanted):
+def first_status(name, wanted, source="default"):
     path = HOME + "/.gbrain/aio-status.json"
     for _ in range(100):
         data = docker(
@@ -73,7 +74,7 @@ def first_status(name, wanted):
         if data:
             result = json.loads(data)
             if result["state"] == wanted:
-                require(result["source"] == "default", "Unexpected first-index source")
+                require(result["source"] == source, "Unexpected first-index source")
                 return result
             require(
                 result["state"]
@@ -126,8 +127,22 @@ def boot(image, paths, env, online=False):
         docker("rm", "-v", name)
 
 
+def writer_snapshot(name, source):
+    # Status compares the topology before and after its own inspection.
+    # Never retry an administrative action or accept a stale result.
+    for attempt in range(3):
+        try:
+            return json.loads(
+                gcli(name, "sources", "writer", "status", source, "--json")
+            )
+        except WriterStatusChanged:
+            if attempt == 2:
+                raise
+            time.sleep(1)
+
+
 def source_identity(name, source="default", *, scheduled=False):
-    doc = json.loads(gcli(name, "sources", "writer", "status", source, "--json"))
+    doc = writer_snapshot(name, source)
     (binding,) = doc["bindings"]
     require(
         binding["local_path"] == "/source/brain"
@@ -315,6 +330,94 @@ def mcp(name, pair, phase, source="default"):
         == "0",
         "Out-of-scope write succeeded",
     )
+
+
+def plain_import(image, stack):
+    """A fresh database must not silently normalize a pre-existing folder."""
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {
+        **Brain().env,
+        "POSTGRES_PASSWORD": secrets.token_hex(24),
+        "AIO_BACKGROUND_TASKS": "true",
+    }
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "sh",
+        "-v",
+        paths["/source/brain"] + ":/source/brain",
+        image,
+        "-ec",
+        "cd /source/brain && echo original >history.md && chown 99:100 . history.md",
+    )
+    check = r"""
+        cd /source/brain
+        printf 'original\n' | cmp - history.md
+        for marker in ready source path scheduled; do
+          test ! -e "/run/gbrain-aio/$marker"
+        done
+    """
+    for restart in (False, True):
+        with boot(image, paths, env) as name:
+            first_status(name, "awaiting_import", "brain")
+            docker("exec", name, "sh", "-ec", check)
+            receipt = json.loads(
+                gcli(
+                    name,
+                    "sync",
+                    "--source",
+                    "brain",
+                    "--no-pull",
+                    "--dry-run",
+                    "--no-embed",
+                    "--no-extract",
+                    "--json",
+                )
+            )
+            require(
+                receipt["source_id"] == "brain"
+                and receipt["sync_status"] == "dry_run"
+                and receipt["added"] == 1
+                and receipt["embedded"] == 0,
+                "Unexpected import preview",
+            )
+            if restart:
+                docker(
+                    "exec",
+                    name,
+                    "/usr/local/bin/gbrain-first-boot",
+                    "--accept-plain-import",
+                )
+            docker("exec", name, "sh", "-ec", check)
+    # Keep the subsequent indexed state deterministic. Schedules were explicitly
+    # requested above to test that they too wait for consent.
+    env["AIO_BACKGROUND_TASKS"] = "false"
+    with boot(image, paths, env) as name:
+        first_status(name, "waiting_for_ollama", "brain")
+        source_identity(name, "brain")
+        require(
+            docker(
+                "exec",
+                name,
+                "gosu",
+                "postgres",
+                "psql",
+                "-XAtq",
+                "-d",
+                "gbrain",
+                "-c",
+                "SELECT count(*) FROM pages WHERE slug='history' AND source_id='brain' AND compiled_truth LIKE '%original%'",
+            )
+            == "1",
+            "Approved document missing from the selected source",
+        )
+        print(
+            "Verified plain files through two previews and explicit first import",
+            flush=True,
+        )
 
 
 def exercise(image, stack):
@@ -585,6 +688,8 @@ def main():
         exercise(image, stack)
     with ExitStack() as stack:
         legacy(image, arch, stack)
+    with ExitStack() as stack:
+        plain_import(image, stack)
 
 
 if __name__ == "__main__":

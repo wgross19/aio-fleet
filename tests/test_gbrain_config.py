@@ -86,6 +86,54 @@ def test_use_matching_wrapper_for_all_saved_layouts(trial):
     )
 
 
+@pytest.mark.parametrize("errors", [1, 2, 3])
+def test_retry_only_transient_inspection(trial, monkeypatch, errors):
+    import subprocess
+
+    import stateful
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        failed = len(calls) <= errors
+        return subprocess.CompletedProcess(
+            argv,
+            int(failed),
+            "" if failed else '{"fresh":true}',
+            "writer_admin_state_changed" if failed else "",
+        )
+
+    monkeypatch.setattr(stateful.subprocess, "run", run)
+    monkeypatch.setattr(trial.time, "sleep", lambda seconds: None)
+    if errors == 3:
+        with pytest.raises(trial.WriterStatusChanged):
+            trial.writer_snapshot("fixture", "my-brain")
+    else:
+        assert trial.writer_snapshot("fixture", "my-brain") == {"fresh": True}
+    assert len(calls) == min(errors + 1, 3)
+    assert all(
+        c[-5:] == ["sources", "writer", "status", "my-brain", "--json"] for c in calls
+    )
+    calls.clear()
+    with pytest.raises(RuntimeError) as exc:
+        trial.gcli("fixture", "sources", "writer", "transfer", "my-brain", "--json")
+    assert len(calls) == 1 and not isinstance(exc.value, trial.WriterStatusChanged)
+
+
+def test_no_retry_on_other_inspection_failures(trial, monkeypatch):
+    calls = []
+
+    def fail(*args):
+        calls.append(args)
+        raise RuntimeError("locked")
+
+    monkeypatch.setattr(trial, "gcli", fail)
+    with pytest.raises(RuntimeError, match="locked"):
+        trial.writer_snapshot("fixture", "brain")
+    assert len(calls) == 1
+
+
 def test_named_client_keeps_its_scope(trial, monkeypatch):
     calls = []
 
@@ -105,6 +153,8 @@ def test_historical_recreation_checks_source_and_configuration():
     assert 'old_identity="$(identity)"' in script
     assert "sources.default" in script and "unregistered_mount" in script
     assert "test ! -e /run/gbrain-aio/ready" in script
+    assert script.count("original_file original history") == 2
+    assert "original_file retained after" in script and "cmp -" in script
 
 
 @pytest.mark.parametrize(
@@ -131,6 +181,14 @@ def test_first_status_refuses_partial_setup(trial, monkeypatch, state):
     monkeypatch.setattr(trial, "docker", lambda *a: json.dumps(payload))
     with pytest.raises(RuntimeError):
         trial.first_status("fixture", "indexed")
+
+
+def test_preview_acceptance_is_for_the_named_source_only(trial, monkeypatch):
+    payload = {"state": "awaiting_import", "source": "brain"}
+    monkeypatch.setattr(trial, "docker", lambda *a: json.dumps(payload))
+    assert trial.first_status("fixture", "awaiting_import", "brain") == payload
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        trial.first_status("fixture", "awaiting_import")
 
 
 def test_no_service_ports_and_no_real_provider(trial, monkeypatch):

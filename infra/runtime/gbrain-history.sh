@@ -103,6 +103,9 @@ if cfg.is_file():
       echo "Verified saved config and original source selection, registered mount count $mounted"
     fi
   }
+  original_file() {
+    docker exec "$name" sh -ec 'printf "%s\n" "$1" | cmp - "/source/brain/$2.md"' _ "$1" "$2"
+  }
   start "$source_image" "$1"
   old_identity=""
   if [[ "$1" != v0.60.607.0-aio.1 ]]; then
@@ -117,15 +120,15 @@ if cfg.is_file():
   start "$candidate"
   verify_identity
   test "$(sql 'SELECT sum(proof) FROM history_probe')" = 301
-  test "$(docker exec "$name" gosu gbrain cat /source/brain/history.md)" = original
+  original_file original history
   sql 'INSERT INTO history_probe VALUES (302)'
   docker exec "$name" gosu gbrain sh -ec 'echo retained >/source/brain/after.md'
   stop
   start "$candidate"
   verify_identity
   test "$(sql 'SELECT sum(proof) FROM history_probe')" = 603
-  test "$(docker exec "$name" gosu gbrain cat /source/brain/history.md)" = original
-  test "$(docker exec "$name" gosu gbrain cat /source/brain/after.md)" = retained
+  original_file original history
+  original_file retained after
   docker exec "$name" aio doctor --json
   stop
   if [[ "$1" == v0.60.607.0-aio.1 && "$arch" == arm64 ]]; then

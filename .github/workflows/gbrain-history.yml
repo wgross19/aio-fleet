@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: wgross19/gbrain-aio
-          ref: a93566df1bcc7f237d4700e66b9a96782a24be6d
+          ref: 3cf2f3b45f4b0f1ff5f11ef702b670d9da34c036
           path: app
           persist-credentials: false
       - id: build
