@@ -6,6 +6,48 @@ all three applications on the existing route. The new jobs cannot write
 until the release policy, live protections, independent evidence and owner
 approval agree. Keep that gate during qualification.
 
+## Prepare and inspect GitHub controls
+
+Use a private GitHub App dedicated to fast-forward ledger updates. Limit
+the installation to Fleet, with Contents write, mandatory metadata read,
+no webhook, no workflow administration and no access to the application
+or catalog repositories. Verify the installation selection in GitHub. The
+controller requests a single-repository token and checks its permissions.
+Keep the independent attestor private key outside this installation.
+
+From a trusted Fleet checkout, generate five proposed JSON files in a
+new private directory. Use the numeric App ID, not its installation ID.
+
+```sh
+PYTHONPATH=src python -P -m aio_fleet.release_setup plan "$LEDGER_APP_ID" "$NEW_DIRECTORY"
+```
+
+The three environment files propose the protected reviewer gates. The
+two [ruleset](https://docs.github.com/en/rest/repos/rules) files restrict
+creation and updates of the three named ledger branches to the dedicated
+App. The history ruleset forbids force pushes and deletion with no bypass.
+Keep the existing registry environment and main rules unchanged. The
+command only writes files locally. Review the proposed changes and IDs
+before any live setup.
+
+Use an authenticated owner's GitHub CLI on a trusted computer for the
+following GET-only inspection. Do this before each cutover, after settings
+changes and when reviewing a recovery. Keep the administrator identity
+off hosted jobs.
+
+```sh
+PYTHONPATH=src python -P -m aio_fleet.release_setup inspect
+```
+
+Review every entry in `configuration_findings`. The command verifies
+the checked-out policy against Fleet main, effective checks and issuers,
+immutable OIDC subject format, environment gates and credential names. It
+requires complete bypass lists, which GitHub hides from read-only workflow
+tokens. It never reads secret values. Missing settings can be listed even
+when the command succeeds. An empty list alone cannot authorize a release.
+The cloud drill, installer access, catalog validation, package permissions,
+independent qualification and owner approvals remain separate checks.
+
 ## Prepare one application
 
 1. Dispatch `inventory` on current Fleet main. Review all public digests,

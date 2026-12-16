@@ -90,6 +90,7 @@ def select(doc, env, run):
 def hosted(stage, purpose):
     gate.check_root()
     _, run = gate.check_context(gate.DRILL, os.environ)
+    gate.main_rules()
     doc = policy()
     source, action = select(doc, os.environ, run)
     archive = doc["archive"]
