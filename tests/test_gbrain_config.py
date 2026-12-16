@@ -4,6 +4,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,104 @@ def test_snapshot_never_accepts_wrong_receipt(trial, monkeypatch, state, source)
     monkeypatch.setattr(stateful, "docker", lambda *args: raw)
     with pytest.raises(RuntimeError, match="Unexpected GBrain"):
         stateful.wait_for_snapshot_source("fixture")
+
+
+def test_snapshot_reads_packaged_inventory_and_rejects_links(trial, tmp_path):
+    import stateful
+
+    trees = [tmp_path / d for d in ("home", "caddy", "brain")]
+    for tree in trees:
+        tree.mkdir()
+        (tree / "item").write_text("private value")
+
+    def read():
+        return subprocess.run(
+            [
+                sys.executable,
+                "-IB",
+                "-c",
+                stateful.STORAGE_SAMPLE,
+                str(RUNTIME / "backup.py"),
+                *map(str, trees),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    first = read()
+    assert "private value" not in first and "item" not in first
+    assert set(json.loads(first)) == {"home", "caddy", "brain"}
+    assert read() == first
+    (trees[0] / "item").write_text("different")
+    second = read()
+    assert json.loads(first)["home"] != json.loads(second)["home"]
+    assert json.loads(first)["caddy"] == json.loads(second)["caddy"]
+    (trees[2] / "bad").symlink_to(trees[0] / "item")
+    with pytest.raises(subprocess.CalledProcessError):
+        read()
+    (trees[2] / "bad").unlink()
+    trees[0].rename(tmp_path / "old")
+    with pytest.raises(subprocess.CalledProcessError):
+        read()
+
+
+@pytest.mark.parametrize("changed", [None, "b" * 64])
+def test_snapshot_requires_three_new_stable_samples(trial, monkeypatch, changed):
+    import stateful
+
+    initial = {"caddy": "a" * 64, "home": "a" * 64, "brain": "c" * 64}
+    moving = {**initial, "home": changed}
+    inputs = iter([initial, initial, moving, initial, initial, initial])
+    calls = []
+
+    def read(*args):
+        calls.append(args)
+        return json.dumps(next(inputs))
+
+    monkeypatch.setattr(stateful, "docker", read)
+    monkeypatch.setattr(stateful.time, "sleep", lambda seconds: None)
+    stateful.wait_for_snapshot_storage("fixture")
+    assert len(calls) == 6
+    assert all(c[:5] == ("exec", "fixture", "python3", "-IB", "-c") for c in calls)
+    assert calls[0][-3:] == (
+        "/data/aio/gbrain-home",
+        "/data/aio/caddy",
+        "/source/brain",
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"home": False, "caddy": None, "brain": None},
+        {"home": "unknown", "brain": "a" * 64, "caddy": "a" * 64},
+    ],
+)
+def test_snapshot_rejects_partial_or_invalid_hashes(trial, monkeypatch, bad):
+    import stateful
+
+    monkeypatch.setattr(stateful, "docker", lambda *args: json.dumps(bad))
+    with pytest.raises(RuntimeError, match="Invalid snapshot"):
+        stateful.wait_for_snapshot_storage("bad")
+
+
+def test_snapshot_never_ignores_missing_data_or_errors(trial, monkeypatch):
+    import stateful
+
+    monkeypatch.setattr(stateful.time, "sleep", lambda seconds: None)
+    pending = json.dumps({"home": "a" * 64, "caddy": "b" * 64, "brain": None})
+    monkeypatch.setattr(stateful, "docker", lambda *args: pending)
+    with pytest.raises(RuntimeError, match="did not settle"):
+        stateful.wait_for_snapshot_storage("pending")
+
+    def stop(*args):
+        raise RuntimeError("no such file")
+
+    monkeypatch.setattr(stateful, "docker", stop)
+    with pytest.raises(RuntimeError, match="no such file"):
+        stateful.wait_for_snapshot_storage("error")
 
 
 def test_native_gate_uses_one_build_for_every_stage():

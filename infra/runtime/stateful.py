@@ -874,6 +874,80 @@ def wait_for_snapshot_source(name):
     raise RuntimeError("GBrain first sync, graph and doctor did not settle")
 
 
+# Probe the same three trees and socket policy as the packaged backup helper.
+# Keep all file names and their contents inside the disposable container.
+STORAGE_SAMPLE = """
+import hashlib, json, runpy, sys
+from pathlib import Path
+inventory = runpy.run_path(sys.argv[1])["inventory"]
+result = {}
+for label, path in zip(("home", "caddy", "brain"), sys.argv[2:], strict=True):
+    root = Path(path)
+    try:
+        files = inventory(root, live_service=label != "brain")
+    except FileNotFoundError:
+        # A child disappeared between directory listing and hashing. This
+        # preliminary read produced no recovery point and cannot prove stability.
+        if not root.is_dir() or root.is_symlink():
+            raise
+        result[label] = None
+    else:
+        result[label] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+print(json.dumps(result))
+"""
+
+
+def wait_for_snapshot_storage(name):
+    """Require three identical observations after seeding, before creating a point."""
+    previous = None
+    consecutive = 0
+    changing = set()
+    for attempt in range(16):
+        if attempt:
+            time.sleep(2)
+        raw = docker(
+            "exec",
+            name,
+            "python3",
+            "-IB",
+            "-c",
+            STORAGE_SAMPLE,
+            "/usr/local/lib/aio-backup.py",
+            "/data/aio/gbrain-home",
+            "/data/aio/caddy",
+            "/source/brain",
+        )
+        current = json.loads(raw)
+        require(
+            isinstance(current, dict)
+            and set(current) == {"home", "caddy", "brain"}
+            and all(
+                v is None or (isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v))
+                for v in current.values()
+            ),
+            "Invalid snapshot inventory",
+        )
+        changing.update(
+            key
+            for key, value in current.items()
+            if value is None or (previous is not None and previous[key] != value)
+        )
+        if None in current.values():
+            consecutive = 0
+        else:
+            consecutive = consecutive + 1 if current == previous else 1
+        if consecutive == 3:
+            print(
+                "Verified stable GBrain file inventories",
+                attempt + 1,
+                sorted(changing),
+                flush=True,
+            )
+            return
+        previous = current
+    raise RuntimeError("GBrain source files did not settle before backup")
+
+
 def exercise(case, image, stack):
     app = case.app
     original = volumes(stack, MOUNTS[app])
@@ -937,6 +1011,8 @@ def exercise(case, image, stack):
     if app == GBRAIN:
         wait_for_snapshot_source(source)
     case.seed(source)
+    if app == GBRAIN:
+        wait_for_snapshot_storage(source)
     print("Creating and verifying populated backup", flush=True)
     for attempt in range(3):
         try:
