@@ -1,4 +1,4 @@
-name: Measure four concurrent clients on the verified native test images
+name: Measure GBrain under four clients at two GiB with cgroup event counts
 # Diagnostic branch only. These job outputs are never release receipts.
 on:
   workflow_dispatch: {}
@@ -12,10 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - app: fastcrw-aio
-            arch: amd64
-            runner: ubuntu-24.04
-            current: "17023287247"
           - app: gbrain-aio
             arch: amd64
             runner: ubuntu-24.04
@@ -24,14 +20,6 @@ jobs:
             arch: arm64
             runner: ubuntu-24.04-arm
             current: "17022233346"
-          - app: honcho-aio
-            arch: amd64
-            runner: ubuntu-24.04
-            current: "17023555259"
-          - app: honcho-aio
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            current: "17023530190"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:

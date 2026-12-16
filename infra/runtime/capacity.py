@@ -29,7 +29,7 @@ from aio_fleet import fastcrw_probe as fast
 from aio_fleet.baselines import PATHS, sample
 
 # A constrained workload observation, never a global hardware recommendation.
-MEMORY_MIB = {GBRAIN: 1536, HONCHO: 1280, fast.APP: 512}
+MEMORY_MIB = {GBRAIN: 2048, HONCHO: 1280, fast.APP: 512}
 REPEATS = 6
 
 
@@ -58,13 +58,21 @@ def audit(name, app):
     def stat(key):
         return docker("exec", name, "cat", "/sys/fs/cgroup/" + key)
 
+    events = stat("memory.events")
     validate(
         app,
         stat("cpu.max"),
         stat("memory.max"),
         stat("memory.swap.max"),
-        stat("memory.events"),
+        events,
     )
+    parsed = dict(line.split() for line in events.splitlines())
+    pressure = {key: int(parsed[key]) for key in ("high", "max", "oom", "oom_kill")}
+    pressure["peak"] = int(stat("memory.peak"))
+    require(
+        min(pressure.values()) >= 0 and pressure["peak"] > 0, "Invalid cgroup counter"
+    )
+    return pressure
 
 
 @contextmanager
@@ -90,11 +98,15 @@ def run(app, config, data, env, network, extra, phase, reports=None):
             wait_ready(cid, app)
         before = sample(cid, app)
         ready = time.monotonic() - start
-        audit(cid, app)
+        ready_memory = audit(cid, app)
         elapsed = []
         yield cid, elapsed
         after = sample(cid, app)
-        audit(cid, app)
+        done_memory = audit(cid, app)
+        require(
+            all(done_memory[k] >= v for k, v in ready_memory.items()), "Counter reset"
+        )
+        require(done_memory["peak"] >= after["peak_memory_bytes"], "Peak mismatch")
         require(len(elapsed) == REPEATS and min(elapsed) > 0, "Incomplete workload")
         report = {
             "app": app,
@@ -106,7 +118,9 @@ def run(app, config, data, env, network, extra, phase, reports=None):
             "workload_ms": elapsed,
             "data_before": before["data_bytes"],
             "data_after": after["data_bytes"],
-            "peak_bytes": after["peak_memory_bytes"],
+            "peak_bytes": done_memory["peak"],
+            "ready_memory": ready_memory,
+            "done_memory": done_memory,
             "cpu_usec": after["cpu_usec"],
             "image_bytes": int(docker("image", "inspect", "-f", "{{.Size}}", config)),
             "minimum_established": False,
