@@ -4,6 +4,7 @@ import os
 import platform
 import re
 import secrets
+import sys
 import time
 from contextlib import ExitStack
 
@@ -20,7 +21,8 @@ from stateful import (
 )
 
 OLD = 343
-NEW = 350
+TARGETS = (350, 351)
+NEW = max(TARGETS)
 PENDING = range(OLD + 1, NEW + 1)
 VERSION = "SELECT value FROM public.config WHERE key='version'"
 # An AFTER trigger holds the version write open, after upstream SQL and
@@ -30,7 +32,7 @@ INSTRUMENT = """
 CREATE FUNCTION public.fleet_pause_version() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
-  IF NEW.key='version' AND NEW.value IN ('344','345','346','347','348','349','350')
+  IF NEW.key='version' AND NEW.value IN ('344','345','346','347','348','349','350','351')
       AND (pg_stat_file('/fleet-stamp-' || NEW.value, true)).isdir THEN
     PERFORM pg_advisory_xact_lock(48374, NEW.value::integer);
     PERFORM pg_sleep(150);
@@ -100,12 +102,12 @@ def stop_at(cid, revision):
 
 def verify(cid, version):
     require(
-        version in (OLD, NEW) and query(cid, VERSION, "gbrain") == str(version),
+        version in (OLD, *TARGETS) and query(cid, VERSION, "gbrain") == str(version),
         "Wrong schema version",
     )
     for sql in (CHECK, TABLES):
         require(
-            query(cid, sql, "gbrain") == ("6" if version == NEW else "0"),
+            query(cid, sql, "gbrain") == ("0" if version == OLD else "6"),
             "Unexpected migration objects",
         )
     require(
@@ -115,6 +117,51 @@ def verify(cid, version):
         == "0",
         "Unexpected trigger",
     )
+
+    clock = query(
+        cid,
+        "SELECT to_regclass('public.conversation_publication_clock') IS NOT NULL",
+        "gbrain",
+    )
+    require(clock == ("t" if version == 351 else "f"), "Unexpected publication clock")
+
+
+# Use an existing disposable page. Preserve its id and generation across
+# recreation. Exercise the positive-sequence constraint in a subtransaction.
+CLOCK = """
+DO $check$
+DECLARE selected_id integer;
+BEGIN
+    SELECT id INTO STRICT selected_id FROM public.pages ORDER BY id LIMIT 1;
+    BEGIN
+        INSERT INTO public.conversation_publication_clock(page_id, seq) VALUES (selected_id, 0);
+        RAISE EXCEPTION 'Invalid zero generation accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO public.conversation_publication_clock(page_id, seq) VALUES (selected_id, 1);
+    INSERT INTO public.conversation_publication_clock AS c(page_id, seq)
+    VALUES (selected_id, 1) ON CONFLICT (page_id) DO UPDATE SET seq=c.seq+1;
+END $check$;
+"""
+READ_CLOCK = """
+SELECT c.page_id FROM public.conversation_publication_clock c
+JOIN public.pages p ON c.page_id=p.id
+WHERE c.seq=2 AND EXISTS (
+  SELECT FROM pg_constraint WHERE conrelid='public.conversation_publication_clock'::regclass
+  AND confrelid='public.pages'::regclass AND contype='f' AND confdeltype='c' AND convalidated
+)
+"""
+
+
+def publication_clock(cid, previous=None):
+    if previous is None:
+        query(cid, CLOCK, "gbrain")
+    page = query(cid, READ_CLOCK, "gbrain")
+    require(
+        re.fullmatch("[1-9][0-9]*", page) and (previous is None or page == previous),
+        "Missing or changed publication clock",
+    )
+    return page
 
 
 def snapshot(cid):
@@ -132,7 +179,8 @@ def snapshot(cid):
     return point
 
 
-def trial(arch, stack):
+def trial(arch, stack, target_schema):
+    require(type(target_schema) is int and target_schema in TARGETS, "Invalid schema")
     old = image("previous:local", arch)
     new = image("upgrade:local", arch)
     require(old != new, "Two versions required")
@@ -154,19 +202,27 @@ def trial(arch, stack):
         case.check(cid)
         query(cid, INSTRUMENT, "gbrain")
         print("Verified isolated schema 343 backup", flush=True)
-    for revision in PENDING:
+    for revision in range(OLD + 1, target_schema + 1):
         with boot(GBRAIN, new, branch, env, extra=marker(revision), pause=True) as cid:
             stop_at(cid, revision)
-    for config, paths, version in ((new, branch, NEW), (old, rollback, OLD)):
+    for config, paths, version in ((new, branch, target_schema), (old, rollback, OLD)):
         with boot(GBRAIN, config, paths, env) as cid:
-            if version == NEW:
+            if version == target_schema:
                 query(cid, CLEANUP, "gbrain")
             verify(cid, version)
             case.check(cid)
             case.edit(cid)
+            if version == 351:
+                page = publication_clock(cid)
         with boot(GBRAIN, config, paths, env) as cid:
             verify(cid, version)
             case.check(cid, True)
+            if version == 351:
+                publication_clock(cid, page)
+                print(
+                    "Verified positive publication clock and generation after recreation",
+                    flush=True,
+                )
             print(
                 "Verified independent write and recreation on schema",
                 version,
@@ -186,7 +242,11 @@ def main():
         "Disposable runner required",
     )
     with ExitStack() as stack:
-        trial({"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()], stack)
+        trial(
+            {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()],
+            stack,
+            int(sys.argv[1]),
+        )
 
 
 if __name__ == "__main__":
