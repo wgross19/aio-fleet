@@ -18,7 +18,13 @@ from pathlib import Path
 import yaml
 
 from aio_fleet.evidence_store import _canonical
-from aio_fleet.hosted_receipts import collect, observe, platform_names, requirements
+from aio_fleet.hosted_receipts import (
+    collect,
+    observe,
+    platform_names,
+    replay_native,
+    requirements,
+)
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import APP_TESTS, COMMON, DIGEST, SHA, decide
 from aio_fleet.qualified_transfer import digest
@@ -327,6 +333,9 @@ def seal(store, repo, source, build, objects, attestation, attestor, now):
     }
     proof = {
         **build,
+        # The signed origin digest authenticates this public ledger snapshot.
+        # Recovery must be possible while GitHub is unavailable.
+        "approved_source": source,
         "attestation": attestation,
         "measured_at": attestation["document"]["measured_at"],
     }
@@ -337,11 +346,22 @@ def seal(store, repo, source, build, objects, attestation, attestor, now):
     )
 
 
+def retained_build(proof):
+    return {
+        k: v
+        for k, v in proof.items()
+        if k not in {"attestation", "measured_at", "approved_source"}
+    }
+
+
 def recheck(repo, source, envelope, proof, attestor):
     """After artifact expiry, trust only the exact pinned proof originally sealed."""
-    build = {k: v for k, v in proof.items() if k not in {"attestation", "measured_at"}}
-    if proof["measured_at"] != proof["attestation"]["document"]["measured_at"]:
-        raise Hold("Archived observation time changed")
+    build = retained_build(proof)
+    if (
+        _canonical(proof["approved_source"]) != _canonical(source)
+        or proof["measured_at"] != proof["attestation"]["document"]["measured_at"]
+    ):
+        raise Hold("Archived source or observation time changed")
     state = verify(
         repo,
         source,
@@ -359,6 +379,25 @@ def recheck(repo, source, envelope, proof, attestor):
     ):
         raise Hold("Archived field evidence differs from release")
     return state
+
+
+def verify_retained(store, repo, envelope, proof, attestor):
+    """Authenticate the original claims and rebuild the proof without network I/O."""
+    source = proof["approved_source"]
+    # Authenticate the artifact pins with the independent key before using
+    # archived Actions metadata to select files.
+    state = recheck(repo, source, envelope, proof, attestor)
+    build = retained_build(proof)
+    reconstructed, objects = replay_native(store, repo, build)
+    if _canonical(reconstructed) != _canonical(build):
+        raise Hold("Reconstructed native evidence differs from signed measurements")
+    return {
+        "attestor": check_key(attestor),
+        "source": state["main_sha"],
+        "build": build["build_run"],
+        "objects": len(objects),
+        "artifacts": len(build["artifacts"]),
+    }
 
 
 if __name__ == "__main__":

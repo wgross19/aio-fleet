@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import tempfile
 from pathlib import Path
 
 from aio_fleet.evidence_store import EvidenceStore
@@ -14,7 +15,7 @@ from aio_fleet.release_build import TRIAL, WORKFLOW, stable
 from aio_fleet.release_chain import tip
 from aio_fleet.release_ledger import Ledger
 from aio_fleet.release_owner import REPOSITORY
-from aio_fleet.sealed_transfer import recover
+from aio_fleet.sealed_transfer import _graph, recover
 
 
 def trial(store, manifest, run, fleet):
@@ -49,6 +50,28 @@ def trial(store, manifest, run, fleet):
     return result
 
 
+def materialize(store, repo, build, output, *, guard=None):
+    """Give the operator a portable, verified OCI layout outside the evidence store."""
+    if output.exists() or output.is_symlink() or repo.github_repo != build["repo"]:
+        raise Hold("Require a new operator layout for this application")
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        layout = Path(directory) / "candidate"
+        _, count = _graph(
+            store,
+            layout,
+            repo.name,
+            build["source"],
+            build["build_run"],
+            build["index"],
+            build["size"],
+            build["platforms"],
+        )
+        if guard is not None:
+            guard()
+        layout.rename(output)
+    return count
+
+
 def packet(store, manifest, app, run, key):
     repo = manifest.repo(app)
     ledger = Ledger(repo)
@@ -56,9 +79,21 @@ def packet(store, manifest, app, run, key):
     source = ledger.data["active"]["records"]["source"]
     fleet = tip(REPOSITORY)
     build, _ = inspect_run(store, repo, source, key, run, fleet)
-    if tip(REPOSITORY) != fleet or stable(repo, key, ledger) != state:
-        raise Hold("Release changed")
-    return challenge(repo, source, build)
+
+    def unchanged():
+        if tip(REPOSITORY) != fleet or stable(repo, key, ledger) != state:
+            raise Hold("Release changed during packet export")
+
+    unchanged()
+    form = challenge(repo, source, build)
+    output = store.root.parent / "candidate"
+    count = materialize(store, repo, build, output, guard=unchanged)
+    print("Verified OCI candidate", build["index"], count, "objects")
+    for platform, digest in sorted(build["platforms"].items()):
+        print(
+            platform, "manifest", digest, "config", build["facts"][platform]["config"]
+        )
+    return form
 
 
 if __name__ == "__main__":
@@ -81,12 +116,3 @@ if __name__ == "__main__":
     (args.root / ("trial.json" if args.app == "trial" else "form.json")).write_text(
         json.dumps(doc, indent=2) + "\n"
     )
-    if args.app != "trial":
-        for platform in doc["platforms"]:
-            name = f"candidate-{args.run}-1-{args.app}-{platform.split('/')[1]}"
-            spec = requirements(
-                args.run, {args.app: platform_names(manifest.repo(args.app))}
-            )
-            obs = observe(args.run, WORKFLOW, tip(REPOSITORY), *spec)
-            ref = obs["artifacts"][name]
-            print(platform, name, store.verify(ref["digest"], ref["size"]))

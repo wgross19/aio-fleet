@@ -4,6 +4,12 @@ Central control plane for building, validating, releasing, and publishing Unraid
 
 Fleet manages FastCRW, GBrain and Honcho. The [daily release preview](docs/daily-release-preview.md) records eligible upstream releases without publishing. Existing protected release workflows remain in control. Read [saved template compatibility](docs/saved-templates.md) before changing a public interface.
 
+Use the [protected publishing runbook](docs/production.md) to inspect a
+channel, review the authenticated build, recover a retained image or advance a
+release. The [archive guide](infra/archive/README.md) covers locked storage
+and independent recovery. Each channel starts on its existing route. The
+new controller requires explicit enrollment and owner approval.
+
 ## Architecture
 
 - `unraid-aio-template` bootstraps one app repository.

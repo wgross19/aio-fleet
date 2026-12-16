@@ -17,7 +17,7 @@ APP = "fastcrw-aio"
 PLATFORM = "linux/amd64"
 
 
-def build(store, mark="new", fault=None):
+def build(store, mark="new", fault=None, *, labels=None):
     def save(data, media, **kw):
         raw = data if isinstance(data, bytes) else st.encode(data)
         key = st.digest(raw)
@@ -45,7 +45,7 @@ def build(store, mark="new", fault=None):
     cfg = config(
         dict(
             **platform,
-            config={"Labels": {"fixture": mark}},
+            config={"Labels": {"fixture": mark} if labels is None else labels},
             rootfs={"type": "layers", "diff_ids": [st.digest(tar)]},
         )
     )

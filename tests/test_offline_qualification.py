@@ -1,0 +1,230 @@
+"""The recovery operator has neither GitHub nor registry access or signing authority."""
+
+import io
+import json
+import tarfile
+import zipfile
+
+import pytest
+import test_field_evidence as fields
+from test_hosted_receipts import SHA, actions
+from test_locked_archive import APP, KEY, PLATFORM
+from test_release_build import metrics
+from test_sealed_transfer import build
+
+from aio_fleet import field_evidence as field
+from aio_fleet import hosted_receipts as hosted
+from aio_fleet import qualification_packet as packet
+from aio_fleet.archive_audit import check_graph
+from aio_fleet.evidence_store import EvidenceStore, _canonical
+from aio_fleet.promotion import Hold
+from aio_fleet.qualified_transfer import digest
+from aio_fleet.sealed_transfer import recover
+
+
+def archive(entries):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as z:
+        for name, value in entries.items():
+            z.writestr(name, value)
+    return output.getvalue()
+
+
+def signed_bundle(tmp_path):
+    repo, source, _ = fields.setup(APP)
+    public, sign = fields.generate(tmp_path)
+    store = EvidenceStore(tmp_path / "retained")
+    state = source["state"]
+    version = state["version"]
+    sha = state["main_sha"]
+    labels = {
+        "org.opencontainers.image.revision": sha,
+        "org.opencontainers.image.version": version,
+    }
+    native = build(EvidenceStore(tmp_path / "native"), labels=labels)
+    with recover(*native) as (layout, index, count):
+        result = io.BytesIO()
+        with tarfile.open(fileobj=result, mode="w") as tar:
+            for f in sorted(layout.rglob("*")):
+                if f.is_file():
+                    tar.add(f, arcname=f.relative_to(layout), recursive=False)
+    data = result.getvalue()
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        facts, objects = check_graph(
+            tar, digest(index), APP, "amd64", "42", expected=sha
+        )
+    assert count == objects
+    sha256 = digest(data)[7:]
+    facts.update(archive_sha256=sha256, attempt="1", fleet_revision=SHA)
+    report = {
+        "reservation": KEY,
+        "version": version,
+        "facts": facts,
+        "workload": metrics(APP, facts["config"]),
+    }
+    raw = {
+        "candidate": archive(
+            {"index": digest(index), "checksum": sha256, "image.tar": data}
+        ),
+        "observation": archive({"native.json": _canonical(report)}),
+    }
+    jobs, names, result = actions()
+    obs = hosted.observe(42, hosted.WORKFLOW, SHA, jobs, names, result.__getitem__)
+    for name, row in obs["artifacts"].items():
+        body = raw[name.split("-")[0]]
+        row.update(digest=digest(body), size=len(body))
+        store.ingest(io.BytesIO(body), digest(body), len(body))
+    release = {"source": sha, "version": version, "reservation": KEY}
+    proof, pins = hosted.collect(store, repo, release, 42, obs)
+    _, _, _, _, previous, _, history = build(store, "old")
+    source["previous"] = dict.fromkeys(("dockerhub", "ghcr"), previous)
+    source["history"]["v1.1.1-aio.1"] = history
+    claim = sign(fields.filled(repo, source, proof))
+    env, record, _ = field.seal(
+        store, repo, source, proof, pins, claim, public, fields.NOW
+    )
+    objects = [
+        ("sha256:" + p.name, p.stat().st_size)
+        for p in (store.root / "objects").iterdir()
+    ]
+    return (store, repo, KEY, env, record, objects), public
+
+
+def document(store, pin):
+    with store.open(*pin) as f:
+        return json.load(f)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "key",
+        "signature",
+        "source",
+        "observation",
+        "zip",
+        "metrics",
+        "fake_replay",
+        None,
+    ],
+)
+def test_repeat_native_checks_offline(tmp_path, monkeypatch, fault):
+    (store, repo, _, env, record, _), key = signed_bundle(tmp_path)
+    proof = document(store, record)
+    approved = document(store, env)
+    monkeypatch.setattr(
+        hosted, "response", lambda *a, **k: pytest.fail("network access")
+    )
+    if fault == "key":
+        key, _ = fields.generate(tmp_path / "native")
+    if fault == "signature":
+        proof["attestation"]["signature"] = "invalid"
+    if fault == "source":
+        proof["approved_source"]["unauthorized"] = True
+    if fault == "metrics":
+        proof["measurements"][PLATFORM][0]["cpus"] += 1
+    if fault in ("zip", "observation"):
+        prefix = "candidate" if fault == "zip" else fault
+        (pin,) = [
+            pin for name, pin in proof["artifacts"].items() if name.startswith(prefix)
+        ]
+        (store.root / "objects" / pin[0][7:]).unlink()
+    if fault == "fake_replay":
+        monkeypatch.setattr(field, "replay_native", lambda *a: ({"fake": True}, []))
+    if fault:
+        with pytest.raises((Hold, OSError)):
+            field.verify_retained(store, repo, approved, proof, key)
+        return
+    result = field.verify_retained(store, repo, approved, proof, key)
+    assert result == {
+        "attestor": field.check_key(key),
+        "source": "a" * 40,
+        "build": "42",
+        "objects": 8,
+        "artifacts": 2,
+    }
+    out = tmp_path / "candidate"
+    assert packet.materialize(store, repo, field.retained_build(proof), out) == 8
+    (root,) = json.loads((out / "index.json").read_bytes())["manifests"]
+    assert root["digest"] == approved["index"]
+    with pytest.raises(Hold):
+        packet.materialize(store, repo, field.retained_build(proof), out)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "unexpected",
+        "missing",
+        "wrong_app",
+        "attempt",
+        "wrong_run",
+        "substitute",
+        "size",
+    ],
+)
+def test_archive_identity_is_exact(tmp_path, fault):
+    (store, repo, _, _, pin, _), _ = signed_bundle(tmp_path)
+    build_doc = field.retained_build(document(store, pin))
+    issuer = build_doc["identity"]
+    if fault == "unexpected":
+        issuer["jobs"]["other"] = 234
+    if fault == "missing":
+        issuer["artifacts"].popitem()
+    if fault == "wrong_app":
+        build_doc["repo"] = "another/repo"
+    if fault == "attempt":
+        issuer["attempt"] = 2
+    if fault == "wrong_run":
+        build_doc["build_run"] = "43"
+    if fault == "substitute":
+        next(iter(issuer["artifacts"].values()))["digest"] = digest(b"other")
+    if fault == "size":
+        next(iter(issuer["artifacts"].values()))["size"] = 0
+    with pytest.raises(Hold):
+        hosted.replay_native(store, repo, build_doc)
+
+
+@pytest.mark.parametrize("changed", ["main", "ledger", "late", None])
+def test_operator_packet_delivery_only_if_current(tmp_path, monkeypatch, changed):
+    (store, repo, key, _, pin, _), _ = signed_bundle(tmp_path)
+    proof = document(store, pin)
+    build_doc = field.retained_build(proof)
+    source = proof["approved_source"]
+
+    class Ledger:
+        def __init__(self, _repo):
+            self.data = {"active": {"records": {"source": source}}}
+
+    class Manifest:
+        def repo(self, name):
+            assert name == repo.name
+            return repo
+
+    observed = [SHA, "0" * 40 if changed == "main" else SHA, SHA]
+    status = [
+        source["state"],
+        {} if changed == "ledger" else source["state"],
+        {} if changed == "late" else source["state"],
+    ]
+    monkeypatch.setattr(packet, "Ledger", Ledger)
+    monkeypatch.setattr(packet, "tip", lambda *_: observed.pop(0))
+    monkeypatch.setattr(packet, "stable", lambda *_: status.pop(0))
+    monkeypatch.setattr(packet, "inspect_run", lambda *_: (build_doc, []))
+
+    def export():
+        return packet.packet(store, Manifest(), repo.name, 42, key)
+
+    layout = tmp_path / "candidate"
+    if changed is not None:
+        with pytest.raises(Hold, match="changed"):
+            export()
+        assert not layout.exists()
+    else:
+        form = export()
+        assert not form["measured_at"] and not form["docker_man"]["current"]
+        assert form["index"] == build_doc["index"] and (layout / "index.json").is_file()
+        assert all(
+            check["rollback"] is None
+            for check in form["platforms"][PLATFORM]["upgrades"].values()
+        )
