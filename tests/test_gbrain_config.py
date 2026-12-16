@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,88 @@ def test_staged_copy_restores_original_fixture_ownership(trial, monkeypatch):
         < script.index("chown -R 99:100 /source/brain")
     )
     assert "99:100:600" in script
+
+
+def test_snapshot_gate_checks_real_marker_transitions(trial, tmp_path):
+    import stateful
+
+    lib = tmp_path / "lib"
+    home = tmp_path / "home"
+    lib.mkdir()
+    home.mkdir()
+
+    def probe():
+        return subprocess.run(
+            ["sh", "-ec", stateful.FIRST_BOOT_RECEIPT, "_", str(lib), str(home)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    assert probe() == "legacy"
+    (lib / "gbrain_index.py").touch()
+    with pytest.raises(subprocess.CalledProcessError):
+        probe()
+    (lib / "gbrain_setup.py").touch()
+    assert probe() == ""
+    data = json.dumps({"state": "waiting_for_ollama", "source": "brain"})
+    (home / "aio-status.json").write_text(data)
+    (home / "need-first-sync").touch()
+    (home / "last-doctor.json").write_text("{}")
+    for name in ("graph-backfill.done", "first-doctor.done"):
+        assert probe() == ""
+        (home / name).touch()
+    for name in ("last-doctor.json.tmp", "need-first-doctor", "need-graph-backfill"):
+        (home / name).touch()
+        assert probe() == ""
+        (home / name).unlink()
+    assert probe() == data
+    (home / "last-doctor.json").write_text("")
+    assert probe() == ""
+
+
+def test_snapshot_waits_for_offline_source(trial, monkeypatch):
+    import stateful
+
+    states = iter(["", "", '{"state":"waiting_for_ollama","source":"brain"}'])
+    pauses = []
+    monkeypatch.setattr(stateful, "docker", lambda *args: next(states))
+    monkeypatch.setattr(stateful.time, "sleep", pauses.append)
+    stateful.wait_for_snapshot_source("fixture")
+    assert pauses == [2, 2]
+    monkeypatch.setattr(stateful, "docker", lambda *args: "legacy")
+    with pytest.raises(RuntimeError, match="Unrecognized GBrain wrapper"):
+        stateful.wait_for_snapshot_source("unknown")
+    previous = iter(
+        [
+            "legacy",
+            "51b39cefc7806fce3d3b10195553fc264b63e2babc491f8b6a7f3c988fdbca19  /usr/local/bin/gbrain-first-sync-post",
+        ]
+    )
+    monkeypatch.setattr(stateful, "docker", lambda *args: next(previous))
+    stateful.wait_for_snapshot_source("old")
+    assert pauses == [2, 2]
+    monkeypatch.setattr(stateful, "docker", lambda *args: "")
+    with pytest.raises(RuntimeError, match="did not settle"):
+        stateful.wait_for_snapshot_source("timeout")
+
+
+@pytest.mark.parametrize(
+    ("state", "source"),
+    [
+        ("waiting_for_ollama", "default"),
+        ("index_incomplete", "brain"),
+        ("recovery_required", "brain"),
+        ("awaiting_import", "brain"),
+    ],
+)
+def test_snapshot_never_accepts_wrong_receipt(trial, monkeypatch, state, source):
+    import stateful
+
+    raw = json.dumps({"state": state, "source": source})
+    monkeypatch.setattr(stateful, "docker", lambda *args: raw)
+    with pytest.raises(RuntimeError, match="Unexpected GBrain"):
+        stateful.wait_for_snapshot_source("fixture")
 
 
 def test_native_gate_uses_one_build_for_every_stage():

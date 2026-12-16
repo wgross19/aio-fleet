@@ -820,6 +820,60 @@ def interrupted_transaction(name, app):
     print("Verified rollback of interrupted synthetic DDL", flush=True)
 
 
+# HTTP readiness precedes graph extraction and the doctor's atomic file
+# replacements. This fresh, tracked, offline fixture has no Ollama endpoint.
+# Its sync marker intentionally remains pending until a provider is configured.
+FIRST_BOOT_RECEIPT = """
+if test ! -e "$1/gbrain_index.py" && test ! -e "$1/gbrain_setup.py"; then
+    echo legacy
+    exit 0
+fi
+test -f "$1/gbrain_index.py" && test -f "$1/gbrain_setup.py" || exit 1
+cd "$2"
+if test -s aio-status.json && test -f graph-backfill.done && test -f first-doctor.done &&
+   test -s last-doctor.json && test ! -e last-doctor.json.tmp &&
+   test ! -e need-graph-backfill && test ! -e need-first-doctor; then
+    cat aio-status.json
+fi
+"""
+
+
+def wait_for_snapshot_source(name):
+    """Quiesce only the restore fixture before seeding a new page."""
+    for _ in range(100):
+        raw = docker(
+            "exec",
+            name,
+            "sh",
+            "-ec",
+            FIRST_BOOT_RECEIPT,
+            "_",
+            "/usr/local/lib",
+            "/data/aio/gbrain-home/.gbrain",
+        )
+        if raw == "legacy":
+            # Only the pinned historical wrapper predates the new receipts.
+            script = "/usr/local/bin/gbrain-first-sync-post"
+            require(
+                docker("exec", name, "sha256sum", script)
+                == "51b39cefc7806fce3d3b10195553fc264b63e2babc491f8b6a7f3c988fdbca19  "
+                + script,
+                "Unrecognized GBrain wrapper without first-index receipts",
+            )
+            return
+        if raw:
+            report = json.loads(raw)
+            require(
+                report.get("state") == "waiting_for_ollama"
+                and report.get("source") == "brain",
+                "Unexpected GBrain restore fixture state or source",
+            )
+            print("Verified first sync, graph and doctor before backup", flush=True)
+            return
+        time.sleep(2)
+    raise RuntimeError("GBrain first sync, graph and doctor did not settle")
+
+
 def exercise(case, image, stack):
     app = case.app
     original = volumes(stack, MOUNTS[app])
@@ -880,6 +934,8 @@ def exercise(case, image, stack):
             """,
         )
     source = boot({**original, **staging})
+    if app == GBRAIN:
+        wait_for_snapshot_source(source)
     case.seed(source)
     print("Creating and verifying populated backup", flush=True)
     for attempt in range(3):
