@@ -94,6 +94,7 @@ from aio_fleet.floors import dependency_floor_violations
 from aio_fleet.manifest import FleetManifest, ManifestError, RepoConfig, load_manifest
 from aio_fleet.poll import poll_targets, resolve_changed_files
 from aio_fleet.public_text import assert_public_text, redact_public_text
+from aio_fleet.publisher_policy import require_legacy_writer
 from aio_fleet.registry import (
     component_registry_release_tag,
     compute_registry_tags,
@@ -1740,6 +1741,15 @@ def _command_center_state(args: argparse.Namespace) -> dict[str, Any]:
     return public_fleet_report_state(dict(report["state"]))
 
 
+def _legacy_write_allowed(repo: RepoConfig, refs: tuple[str, ...] = ()) -> bool:
+    try:
+        require_legacy_writer(repo, refs)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_control_check(args: argparse.Namespace) -> int:
     if args.validation_only and args.publish_only:
         print(
@@ -1755,6 +1765,13 @@ def cmd_control_check(args: argparse.Namespace) -> int:
         return 1
     manifest = load_manifest(Path(args.manifest))
     repo = _repo_for_identifier(manifest, args.repo)
+    if (
+        args.publish
+        and not args.validation_only
+        and not args.dry_run
+        and not _legacy_write_allowed(repo)
+    ):
+        return 1
     if args.repo_path:
         repo = _repo_with_path(repo, Path(args.repo_path).resolve())
     try:
@@ -2255,6 +2272,14 @@ def cmd_registry_preflight(args: argparse.Namespace) -> int:
         if not image:
             image = repo.image_name
 
+    if (
+        "cleanup" in modes
+        and args.live_auth
+        and args.check_delete_scope
+        and repo is not None
+        and not _legacy_write_allowed(repo, (image,))
+    ):
+        return 1
     if "publish" in modes:
         checks.extend(_registry_publish_preflight_checks(live_auth=args.live_auth))
     if "cleanup" in modes:
@@ -2446,6 +2471,8 @@ def _preflight_check(name: str, status: str, detail: str) -> dict[str, str]:
 def cmd_registry_publish(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
     repo = _repo_for_identifier(manifest, args.repo)
+    if not args.dry_run and not _legacy_write_allowed(repo):
+        return 1
     if args.repo_path:
         repo = _repo_with_path(repo, Path(args.repo_path).resolve())
     if repo.publish_profile == "template":
@@ -2459,6 +2486,10 @@ def cmd_registry_publish(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(" ".join(shlex.quote(part) for part in command))
         return 0
+    # Check the resolved command, including component-specific aliases.
+    refs = tuple(command[i + 1] for i, value in enumerate(command) if value == "--tag")
+    if not _legacy_write_allowed(repo, refs):
+        return 1
     tags = compute_registry_tags(repo, sha=sha, component=args.component)
     if not getattr(args, "force", False):
         existing_failures = verify_registry_tags(tags.all_tags)
@@ -2746,6 +2777,12 @@ def cmd_upstream_monitor(args: argparse.Namespace) -> int:
             return 1
         repos = [_repo_with_path(repos[0], Path(args.repo_path).resolve())]
 
+    if (
+        not args.dry_run
+        and (args.write or args.create_pr)
+        and not all(_legacy_write_allowed(repo) for repo in repos)
+    ):
+        return 1
     report: dict[str, object] = {"repos": []}
     failed = False
     for repo in repos:
@@ -3407,6 +3444,11 @@ def _release_reconcile_upstream_actions(
         repo = _repo_for_identifier(manifest, name)
         if repo.publish_profile == "template":
             continue
+        if args.write and not args.dry_run and not _legacy_write_allowed(repo):
+            actions.append(
+                {"repo": repo.name, "action": "skipped", "reason": "protected-release-channel"}
+            )
+            continue
         results = monitor_repo(repo, write=args.write and not args.dry_run)
         writeable_updates = [
             result
@@ -3433,6 +3475,8 @@ def _release_reconcile_upstream_actions(
 def cmd_release_prepare(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
     repo = _repo_for_identifier(manifest, args.repo)
+    if not args.dry_run and not _legacy_write_allowed(repo):
+        return 1
     if args.repo_path:
         repo = _repo_with_path(repo, Path(args.repo_path).resolve())
     plan = build_release_plan(repo, component=args.component)
@@ -3507,6 +3551,8 @@ def cmd_release_prepare(args: argparse.Namespace) -> int:
 def cmd_release_publish_github_prereleases(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
     repo = _repo_for_identifier(manifest, args.repo)
+    if not args.dry_run and not _legacy_write_allowed(repo):
+        return 1
     if args.repo_path:
         repo = _repo_with_path(repo, Path(args.repo_path).resolve())
     components = args.component or publish_components(repo)
@@ -3673,6 +3719,8 @@ def _control_report_publish_components(report: dict[str, object]) -> set[str]:
 def cmd_release_publish(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
     repo = _repo_for_identifier(manifest, args.repo)
+    if not args.dry_run and not _legacy_write_allowed(repo):
+        return 1
     if args.repo_path:
         repo = _repo_with_path(repo, Path(args.repo_path).resolve())
     config = component_config(repo, args.component)
@@ -4807,6 +4855,10 @@ def cmd_sync_catalog(args: argparse.Namespace) -> int:
             print("--repo-path can only be used with --repo", file=sys.stderr)
             return 1
         repos = [_repo_with_path(repos[0], Path(args.repo_path).resolve())]
+    if not args.dry_run and args.create_pr and not all(
+        _legacy_write_allowed(repo) for repo in repos
+    ):
+        return 1
     blocked = unpublished_xml_targets(manifest, repos)
     if blocked and not args.icon_only:
         print(
