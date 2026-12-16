@@ -1,0 +1,59 @@
+name: Migration and storage replay
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/migration-replay.yml
+      - infra/runtime/migration_replay.py
+      - infra/runtime/stateful.py
+      - infra/runtime/fixture_provider.py
+      - tests/fixtures/catalog-history.yml
+      - tests/test_migration_replay.py
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        app: [gbrain-aio, honcho-aio]
+        include:
+          - app: gbrain-aio
+            sha: 37319e9f87f172fed1b14826dd6de0de178db9e8
+          - app: honcho-aio
+            sha: d9cdc943979421567f317d0c284e985e2763e4d4
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install PyYAML==6.0.3
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/${{ matrix.app }}
+          ref: ${{ matrix.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Build native baseline
+        env:
+          APP_SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = "$APP_SHA"
+          docker build -q -t previous:local baseline
+      - name: Build the Honcho migration fixture from the same wrapper
+        if: matrix.app == 'honcho-aio'
+        run: |
+          set -euo pipefail
+          docker build -q -t upgrade:local \
+            --build-arg HONCHO_VERSION=v3.8.1 \
+            --build-arg HONCHO_GIT_SHA=134d63f7685f9d4dd0b80aab5192da95fb305f5e baseline
+      - name: Verify recovery on populated disposable volumes
+        env:
+          APP: ${{ matrix.app }}
+        run: python infra/runtime/migration_replay.py
