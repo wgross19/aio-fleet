@@ -198,8 +198,7 @@ the archive SHA-256, image index digest, architectures and attached manifest
 references. It copies the archive without rebuilding. Docker Hub uses
 `dub19/aio-base` and GHCR uses `ghcr.io/wgross19/aio-base`.
 
-Editing the workflow alone triggers a PR rehearsal. Main changes under
-`infra/aio-base/` and manual dispatches can request protected publication.
+Editing the workflow or [base guide](../infra/aio-base/README.md) triggers a PR rehearsal. A main push changing only that guide and files outside `infra/aio-base/` does not request publication. Any other changed file inside `infra/aio-base/` still requests the protected workflow, even when the README also changes. Manual dispatches retain the same gates.
 Check both destinations before approving. Use the manual
 [read observation](../.github/workflows/registry-readiness.yml) from current
 Fleet main. The job compares anonymous pulls from Docker Hub and GHCR with
