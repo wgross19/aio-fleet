@@ -22,20 +22,10 @@ jobs:
             runner: ubuntu-24.04
             current: "17021871938"
             revision: dabe6fe05464145157a56996e7fb56670265c5bc
-          - app: gbrain-aio
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            current: "17022233346"
-            revision: dabe6fe05464145157a56996e7fb56670265c5bc
           - app: honcho-aio
             arch: amd64
             runner: ubuntu-24.04
             current: "17023555259"
-            revision: 16488e0e8e0e0bf2cb2e6f7026cc300a2a730610
-          - app: honcho-aio
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            current: "17023530190"
             revision: 16488e0e8e0e0bf2cb2e6f7026cc300a2a730610
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60

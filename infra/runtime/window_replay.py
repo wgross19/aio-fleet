@@ -141,7 +141,6 @@ def main():
                 "--aio-strict-require-docker",
                 "--aio-strict-timeout-seconds",
                 "3100",
-                "--",
                 "-ra",
                 "tests/integration",
                 "-m",
