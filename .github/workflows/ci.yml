@@ -144,11 +144,45 @@ jobs:
       - name: Verify all worker and factory inputs against the reviewed tree
         run: |
           set -euo pipefail
-          git cat-file -e '8db9abb4397793d3cd4afd13383942da05cb8154^{commit}'
-          git diff --exit-code 8db9abb4397793d3cd4afd13383942da05cb8154 HEAD -- . ':(exclude).github/workflows/ci.yml' ':(exclude).github/archive-proof/'
+          git cat-file -e 'cf88988b06b1268eb6e2c43e73213080a1369eed^{commit}'
+          git diff --exit-code cf88988b06b1268eb6e2c43e73213080a1369eed HEAD -- . ':(exclude).github/workflows/ci.yml' ':(exclude).github/archive-proof/'
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
         with:
           python-version: '3.13'
+      - name: Install the hash-pinned runtime
+        run: >-
+          python -I -m pip install --no-deps --no-cache-dir --only-binary=:all: --require-hashes -r .github/production/requirements.txt
+      - name: Verify visible release controls with the read-only job identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python -BP - <<'PY'
+          from hashlib import sha256
+          from aio_fleet import release_gate as gate
+          from aio_fleet.upstream import http_json
+          from aio_fleet.release_chain import github
+          repo = github(gate.REPOSITORY)
+          ids = {r["name"]:r["id"] for r in http_json(repo + "/rulesets?per_page=100")}
+          settings = {"ledger_rule":ids["Fleet release ledger writer"],
+                      "history_rule":ids["Preserve Fleet release history"]}
+          rule = http_json(repo + "/rulesets/" + str(settings["ledger_rule"]))
+          if "bypass_actors" in rule:
+              actor, = rule["bypass_actors"]
+              settings["app"] = int(actor["actor_id"])
+              assert sha256(str(settings["app"]).encode()).hexdigest() == "d3ac72c3b9903f395f5599a2a2e075211c7c7b9c818ec514486cb91d74705a87"
+          else:
+              # The owner independently verifies bypass lists hidden from Actions.
+              settings["app"] = 1
+          gate.ledger_details(settings, http_json, owner=False)
+          for app in gate.APPS:
+              gate.rules(app, {"controller":settings})
+          print("Verified the effective branch rules and visible ledger settings")
+          for name in ("archive-ingest","archive-recovery","registry-publish","release-control"):
+              gate.environment(name, http_json(repo + "/environments/" + name)["id"])
+          print("Verified four protected owner review gates")
+          PY
       - name: Build a synthetic signed test case
         run: |
           set -euo pipefail
