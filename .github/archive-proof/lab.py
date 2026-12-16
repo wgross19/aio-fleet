@@ -42,13 +42,13 @@ def init():
     (folder / "s3.json").write_text(json.dumps(dict(identities=identities)))
 
 
-def direct(pair):
+def direct(pair, timeout=5):
     a, s = pair.decode().splitlines()
     return botocore.session.get_session().create_client(
         "s3", region_name="us-east-1", endpoint_url=n.ENDPOINT,
         aws_access_key_id=a, aws_secret_access_key=s,
         config=Config(signature_version="s3v4", s3={"addressing_style":"path"},
-            proxies={}, retries={"max_attempts":0}, connect_timeout=2, read_timeout=5,
+            proxies={}, retries={"max_attempts":0}, connect_timeout=2, read_timeout=timeout,
             request_checksum_calculation="when_required",response_checksum_validation="when_required"))
 
 
@@ -156,7 +156,23 @@ def run(mode):
         raise RuntimeError("restart")
     row = None if mode=="stage" else json.loads(Path("/receipt").read_bytes())
     if mode=="corrupt":
-        direct(pair).put_object(Bucket=b,Key=n._prefix(app,row[0])+"inventory",Body=b"corrupted",ServerSideEncryption="AES256")
+        # The store can serve reads before it can allocate a new volume after restart.
+        # Attempt the intentional write once. Require independent version readback.
+        admin = direct(pair, timeout=90)
+        name = n._prefix(app, row[0]) + "inventory"
+        first = admin.head_object(Bucket=b, Key=name)["VersionId"]
+        started = time.monotonic()
+        second = admin.put_object(Bucket=b, Key=name, Body=b"corrupted",
+                                  ServerSideEncryption="AES256")["VersionId"]
+        elapsed = time.monotonic() - started
+        assert n.version(first) != n.version(second)
+        result = admin.list_object_versions(Bucket=b, Prefix=name, MaxKeys=3)
+        assert result["IsTruncated"] is False and not result.get("DeleteMarkers")
+        items = result["Versions"]
+        assert len(items) == 2 and {(i["Key"], i["VersionId"], i["IsLatest"]) for i in items} == {
+            (name, first, False), (name, second, True)}
+        assert admin.get_object(Bucket=b, Key=name, VersionId=second)["Body"].read() == b"corrupted"
+        print("Two inventory versions confirmed, conflicting write seconds", round(elapsed, 2))
         return
     if mode=="restore":
         try:
