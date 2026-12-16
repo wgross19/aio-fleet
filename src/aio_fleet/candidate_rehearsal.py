@@ -17,7 +17,7 @@ from aio_fleet.public_release import DIGEST, SHA
 # Existing history fixtures only. These are not approved releases.
 FIXTURES = {
     "fastcrw-aio": ("831cdc482279f42e6bebb883c396e6967a43dc29", "rehearsal:local"),
-    "gbrain-aio": ("9b0654fe678d3c3d2e4078bb3e4c986b5de1ff6d", "gbrain-replay:local"),
+    "gbrain-aio": ("baf4c03ad619dff8f1f1713ca82219acc0f6bbe2", "gbrain-replay:local"),
     "honcho-aio": ("d9cdc943979421567f317d0c284e985e2763e4d4", "honcho-replay:local"),
 }
 RUNNERS = {"amd64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}

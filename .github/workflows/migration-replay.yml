@@ -20,7 +20,7 @@ jobs:
         app: [gbrain-aio, honcho-aio]
         include:
           - app: gbrain-aio
-            sha: 9b0654fe678d3c3d2e4078bb3e4c986b5de1ff6d
+            sha: baf4c03ad619dff8f1f1713ca82219acc0f6bbe2
           - app: honcho-aio
             sha: d9cdc943979421567f317d0c284e985e2763e4d4
     runs-on: ${{ matrix.runner }}
