@@ -258,3 +258,23 @@ receipts. No app image is built or run in this job. The workflow has no
 registry login, package write access, production destination or release
 authority. The pinned fixtures and their reports still require independent
 review. Live promotion requires trusted receipts and a single writer.
+
+## Rechecking retained rehearsal evidence
+
+The [report digests](transfer-rehearsal.json) record the
+[loopback run](https://github.com/wgross19/aio-fleet/actions/runs/49675964056).
+The two SHA-256 values identify exact report bytes. Before recording them,
+the operator checked all 13 artifact IDs, sizes and digests plus 14 job
+IDs and outcomes against GitHub. The checksums were collected after the
+exercise. Their purpose is to detect changes to that retained copy.
+
+Read the digest file from the reviewed Fleet commit, separately from the
+archive being checked. Use the run, attempt, head and revision from that
+file with `python -m aio_fleet.transfer_audit --help`. Supply the two
+original JSON reports and keep the five referenced evidence ZIPs beside
+the first report. Require an exact match to all three output indexes.
+
+The compact evidence omits the runtime layers. It cannot recreate an image,
+authorize a release, or prove that another build is equivalent. Production
+still needs a trusted evidence collector and retention of all artifacts
+needed for a digest-only transfer, with a separate writer lock.
