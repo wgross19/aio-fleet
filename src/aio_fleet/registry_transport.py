@@ -30,7 +30,9 @@ HOSTS = ("registry-1.docker.io", "ghcr.io")
 LOCAL = ("127.0.0.1:5111", "127.0.0.1:5112")
 CDN = {
     HOSTS[0]: re.compile(
-        r"production\.cloudflare\.docker\.com|production\.cloudfront\.docker\.com|docker-images-prod\.[a-z0-9]+\.r2\.cloudflarestorage\.com"
+        r"production\.cloudflare\.docker\.com|production\.cloudfront\.docker\.com"
+        r"|docker-images-prod\.[a-z0-9]+\.r2\.cloudflarestorage\.com"
+        r"|docker-images-prod\.s3\.dualstack\.us-east-1\.amazonaws\.com"
     ),
     HOSTS[1]: re.compile(
         r"pkg-containers\.githubusercontent\.com|objects\.githubusercontent\.com"

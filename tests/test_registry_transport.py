@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from test_release_owner import AUTH, remote
@@ -139,6 +140,40 @@ def test_cdns_never_receive_credentials(tmp_path, monkeypatch):
         mock(monkeypatch, Response(200, data))
         with pytest.raises(Hold):
             e.verify_blob(blob)
+
+
+def test_docker_origin_scoped_to_exact_host_and_registry(monkeypatch):
+    name = "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com"
+    auth = SimpleNamespace(app=APP, token=lambda host: "grant")
+    docker = rt.Endpoint(rt.HOSTS[0], "dub19/" + APP, auth, lambda: False)
+    github = rt.Endpoint(rt.HOSTS[1], "wgross19/" + APP, auth, lambda: False)
+    pin = rt.digest(b"blob")
+    redirect = Response(307, Location="https://" + name + "/public/path?sig=signed")
+    calls = mock(monkeypatch, redirect, Response(200, b"blob"))
+    docker.verify_object(pin, 4)
+    assert calls[0][3] == {"Authorization": "Bearer grant"}
+    assert calls[1] == (name, "GET", "/public/path?sig=signed", {})
+    for reader, host in (
+        (github, name),
+        (docker, name + ".external.invalid"),
+        (docker, name + ":443"),
+        (docker, name.replace("prod", "other")),
+        (docker, name.replace("east", "west")),
+    ):
+        calls = mock(
+            monkeypatch, Response(307, Location="https://" + host + "/p?sig=signed")
+        )
+        with pytest.raises(Hold, match="Untrusted") as exc:
+            reader.verify_object(pin, 4)
+        assert len(calls) == 1 and "signed" not in str(exc.value)
+    for response in (
+        Response(307, Location="https://example.invalid"),
+        Response(200, b"evil"),
+    ):
+        calls = mock(monkeypatch, redirect, response)
+        with pytest.raises(Hold):
+            docker.verify_object(pin, 4)
+        assert len(calls) == 2
 
 
 def test_explicit_authority_before_manifest(monkeypatch):
