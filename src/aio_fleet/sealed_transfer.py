@@ -23,6 +23,7 @@ from aio_fleet.public_release import DIGEST, decide
 from aio_fleet.publisher_policy import destinations
 from aio_fleet.qualified_transfer import INDEX, compare_blobs, digest, encode, hash_file
 from aio_fleet.release_ledger import Ledger
+from aio_fleet.registry_transport import LOCAL as HOSTS, Transport
 
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 LOCAL = ("127.0.0.1:5111/factory/sealed", "127.0.0.1:5112/factory/sealed")
@@ -183,6 +184,8 @@ class _Transfer(Skopeo):
     """Only an already validated local index may be copied to the two named destinations."""
 
     def __init__(self, layout, raw, targets, version, guard, rehearsal):
+        if rehearsal is not True:
+            raise Hold("Skopeo adapter is restricted to loopback")
         super().__init__(rehearsal)
         self.layout, self.raw, self.guard = layout, raw, guard
         self.source = "retained@" + digest(raw)
@@ -234,10 +237,18 @@ class _Transfer(Skopeo):
         )
 
 
-def distribute(repo, store, lock_root, pin, authority, *, rehearsal=True):
+def distribute(
+    repo, store, lock_root, pin, authority, *, rehearsal=True, owner=None, grants=None
+):
     """Revalidate a separately approved receipt on every retry. Never close the ledger here."""
     if type(rehearsal) is not bool or not callable(authority):
         raise Hold("Explicit channel authority required")
+    if not rehearsal and (owner is None or grants is None or grants.app != repo.name):
+        raise Hold("Protected owner and registry grants required")
+    if rehearsal and grants is not None:
+        raise Hold("Rehearsal must not receive credentials")
+    if owner is not None and owner.ledger.repo != repo:
+        raise Hold("Unexpected channel owner")
     with channel_lock(lock_root, repo.name) as held:
         if (
             not isinstance(pin, tuple)
@@ -290,6 +301,7 @@ def distribute(repo, store, lock_root, pin, authority, *, rehearsal=True):
             return (
                 held()
                 and store.resolve(binding) == pin
+                and (owner is None or owner.approves(repo.name, key, pin))
                 and authority(repo.name, key, pin) is True
                 and held()
             )
@@ -297,13 +309,16 @@ def distribute(repo, store, lock_root, pin, authority, *, rehearsal=True):
         state = document["qualification"]
         if not guard() or decide(repo, state).action != "stage_dockerhub":
             raise Hold("Unapproved qualification")
-        ledger = Ledger(repo)
+        ledger = owner.ledger if owner is not None else Ledger(repo)
+        local = (
+            LOCAL if owner is None else tuple(h + "/factory/approved" for h in HOSTS)
+        )
         ledger._active(key, state)
         targets = [
             Target(name, ref, document["previous"][name])
             for name, ref in zip(
                 ("dockerhub", "ghcr"),
-                LOCAL if rehearsal else destinations(repo.name),
+                local if rehearsal else destinations(repo.name),
                 strict=True,
             )
         ]
@@ -316,11 +331,23 @@ def distribute(repo, store, lock_root, pin, authority, *, rehearsal=True):
             document["size"],
             state["candidate"],
         ) as (layout, raw, _):
-            adapter = _Transfer(
-                layout, raw, targets, state["version"], guard, rehearsal
-            )
+            if owner is None:
+                adapter = _Transfer(
+                    layout, raw, targets, state["version"], guard, rehearsal
+                )
+            else:
+                adapter = Transport(
+                    layout, raw, targets, state, guard, grants, rehearsal=rehearsal
+                )
             result = ledger.distribute(
-                key, state, adapter.source, digest(raw), targets, adapter, guard
+                key,
+                state,
+                adapter.source,
+                digest(raw),
+                targets,
+                adapter,
+                guard,
+                full_tags=owner is not None,
             )
             if not guard() or len(adapter.checked) != 2:
                 raise Hold("Missing final readback or authority")

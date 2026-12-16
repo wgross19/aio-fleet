@@ -9,7 +9,7 @@ import json
 import subprocess
 from dataclasses import dataclass
 
-from aio_fleet.public_release import DIGEST, decide
+from aio_fleet.public_release import DIGEST, SHA, VERSION, decide
 from aio_fleet.publisher_policy import APPS, destinations
 
 
@@ -100,7 +100,27 @@ class Skopeo:
             raise Hold("Copy incomplete. Read back before retrying.")
 
 
-def reconcile(repo, state, source, digest, targets, registry, guard, checkpoint):
+def immutable_tags(state):
+    """Match the three non-floating tags of the public AIO release contract."""
+    version = state["version"]
+    sha = state["main_sha"]
+    if not VERSION.fullmatch(version) or not SHA.fullmatch(sha) or len(version) > 128:
+        raise Hold("Invalid release tags")
+    return version, "sha-" + sha, version.rpartition("-aio.")[0]
+
+
+def reconcile(
+    repo,
+    state,
+    source,
+    digest,
+    targets,
+    registry,
+    guard,
+    checkpoint,
+    *,
+    full_tags=False,
+):
     """Idempotent across process death, partial copies and lost success responses."""
     if not source.endswith("@" + digest) or not DIGEST.fullmatch(digest):
         raise Hold("Source must be immutable")
@@ -126,7 +146,13 @@ def reconcile(repo, state, source, digest, targets, registry, guard, checkpoint)
     if decide(repo, inputs).action != "stage_dockerhub":
         raise Hold("Qualification incomplete")
     platforms = inputs["candidate"]
-    version = inputs["version"]
+    tags = (
+        immutable_tags(inputs)
+        if full_tags or not registry.rehearsal
+        else (inputs["version"],)
+    )
+    if not guard():
+        raise Hold("Channel lock, source or release evidence changed")
     verify(registry.read(source), digest, platforms)
 
     def observed(ref):
@@ -139,10 +165,13 @@ def reconcile(repo, state, source, digest, targets, registry, guard, checkpoint)
         for target in targets:
             if observed(target.repository + ":latest") not in {target.previous, digest}:
                 raise Hold("Unexpected stable movement")
-            if observed(target.repository + ":" + version) not in {None, digest}:
+            if any(
+                observed(target.repository + ":" + tag) not in {None, digest}
+                for tag in tags
+            ):
                 raise Hold("Existing version conflicts with candidate")
 
-    for tag in [version, "latest"]:
+    for tag in (*tags, "latest"):
         preflight()
         for target in targets:
             dest = target.repository + ":" + tag
@@ -150,15 +179,20 @@ def reconcile(repo, state, source, digest, targets, registry, guard, checkpoint)
                 preflight()
                 if tag == "latest":
                     for staged in targets:
-                        verify(
-                            registry.read(staged.repository + ":" + version),
-                            digest,
-                            platforms,
-                        )
+                        for immutable in tags:
+                            verify(
+                                registry.read(staged.repository + ":" + immutable),
+                                digest,
+                                platforms,
+                            )
+                if not guard():
+                    raise Hold("Channel lock, source or release evidence changed")
                 registry.copy(source, dest)
             verify(registry.read(dest), digest, platforms)
             checkpoint(target.registry, tag, digest)
     for target in targets:
-        for tag in [version, "latest"]:
+        for tag in (*tags, "latest"):
             verify(registry.read(target.repository + ":" + tag), digest, platforms)
+    if not guard():
+        raise Hold("Channel lock, source or release evidence changed")
     return {target.registry: dict(platforms) for target in targets}
