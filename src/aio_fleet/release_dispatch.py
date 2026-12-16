@@ -238,6 +238,7 @@ def check_approval(ledger, req):
 def observe(repo, req):
     guard.check_root()
     guard.check_context(WORKFLOW, os.environ)
+    guard.main_rules()
     guard.environment("registry-publish", guard.REGISTRY)
     doc = policy()
     ledger = Ledger(repo)

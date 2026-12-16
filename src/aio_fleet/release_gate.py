@@ -60,7 +60,7 @@ def enrolled(app, doc):
             }
         )
         != 3
-        or positive(controller["app"]) == 4643060
+        or positive(controller["app"]) in (4643060, 15368)
         or not positive(controller["installation"])
     ):
         raise Hold("Incomplete reviewed release enrollment")
@@ -104,22 +104,49 @@ def environment(name, identifier, run=None, read=http_json):
             raise Hold("Expected independent environment approval")
 
 
-def rules(app, doc, read=http_json):
-    root = github(REPOSITORY) + "/rules/branches/"
+def _effective(rows, identifier, expected):
+    included = [x for x in rows if x["ruleset_id"] == identifier]
+    if (
+        any(
+            x.get("ruleset_source_type") != "Repository"
+            or x.get("ruleset_source") != REPOSITORY
+            for x in included
+        )
+        or len(included) != len(expected)
+        or {x["type"] for x in included} != expected
+    ):
+        raise Hold("Required protected branch rules changed")
+    return {x["type"]: x.get("parameters", {}) for x in included}
 
-    def require(branch, rule_id, expected):
-        items = [r["type"] for r in read(root + branch) if r["ruleset_id"] == rule_id]
-        if not expected.issubset(items):
-            raise Hold("Required protected branch rules changed")
 
-    require(
-        "main",
+def main_rules(read=http_json):
+    data = _effective(
+        read(github(REPOSITORY) + "/rules/branches/main"),
         MAIN_RULE,
         {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
     )
-    branch = "factory-release-" + app
-    require(branch, doc["controller"]["ledger_rule"], {"creation", "update"})
-    require(branch, doc["controller"]["history_rule"], {"deletion", "non_fast_forward"})
+    settings = data["required_status_checks"]
+    checks = settings.get("required_status_checks", [])
+    if (
+        settings.get("strict_required_status_checks_policy") is not True
+        or settings.get("do_not_enforce_on_create", False) is not False
+        or len(checks) != 3
+        or {(c.get("context"), c.get("integration_id")) for c in checks}
+        != {(name, 15368) for name in ("test", "infra", "recovery")}
+    ):
+        raise Hold("Fleet main check issuer, context or strictness changed")
+
+
+def rules(app, doc, read=http_json):
+    if app not in APPS:
+        raise Hold("Unknown release branch")
+    main_rules(read)
+    rows = read(github(REPOSITORY) + "/rules/branches/factory-release-" + app)
+    cfg = doc["controller"]
+    writes = _effective(rows, cfg["ledger_rule"], {"creation", "update"})
+    _effective(rows, cfg["history_rule"], {"deletion", "non_fast_forward"})
+    if writes["update"].get("update_allows_fetch_and_merge", False) is not False:
+        raise Hold("Ledger update exception")
 
 
 def check_context(workflow, env, read=http_json):

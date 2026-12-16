@@ -58,10 +58,14 @@ The module currently manages:
 - declared secret and variable names as outputs only
 
 Secret values are not managed. `AIO_FLEET_BOT_TOKEN` is declared for
-`awesome-unraid`, and the CLI can verify that the secret exists. The
-`registry-publish` environment should hold the narrow Docker Hub publish token
-as `DOCKERHUB_PUBLISH_TOKEN`; OpenTofu manages the required-reviewer gate, not
-the secret value.
+`awesome-unraid`, and the CLI can verify that the secret exists. Keep the
+dedicated `FLEET_DOCKERHUB_USERNAME` and `FLEET_DOCKERHUB_TOKEN` in
+`registry-publish` only. The underlying personal token has broader account
+access than its short-lived repository grants. Leave legacy credentials
+in place until their consumers are migrated and retirement is reviewed.
+See the [production runbook](../../docs/production.md) for the separate
+ledger rules, protected archive environments, inspection and rollout.
+Do not use the sample infrastructure inventory as an activation plan.
 
 ## Action Allowlist Model
 

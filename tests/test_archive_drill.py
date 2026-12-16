@@ -215,6 +215,7 @@ def test_authorization_and_replay(monkeypatch, tmp_path, capsys):
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(drill, "policy", document)
     monkeypatch.setattr(drill.gate, "check_root", lambda: None)
+    monkeypatch.setattr(drill.gate, "main_rules", lambda: None)
     monkeypatch.setattr(
         drill.gate, "check_context", lambda path, env: ("a" * 40, SOURCE)
     )

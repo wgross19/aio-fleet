@@ -99,6 +99,15 @@ def inputs():
         ]
         for v in values
     ]
+    for item in rules + ledger:
+        item.update(ruleset_source_type="Repository", ruleset_source=rg.REPOSITORY)
+    rules[-1]["parameters"] = {
+        "strict_required_status_checks_policy": True,
+        "required_status_checks": [
+            {"context": name, "integration_id": 15368}
+            for name in ("infra", "test", "recovery")
+        ],
+    }
     return env, {
         "/git/ref/heads/main": main,
         "/actions/runs/42": run,
@@ -140,6 +149,12 @@ def test_foreign_context(field):
         "rules",
         "access",
         "history",
+        "issuer-drift",
+        "source-drift",
+        "not-strict",
+        "missing-recovery",
+        "fetch",
+        "wrong-repository",
         "main",
         "manual",
         "stop",
@@ -191,6 +206,26 @@ def test_live_rules_and_approval(monkeypatch, fault):
         objects["/rules/branches/factory-release-" + APP].pop(1)
     elif fault == "history":
         objects["/rules/branches/factory-release-" + APP].pop()
+    elif fault == "issuer-drift":
+        objects["/rules/branches/main"][-1]["parameters"]["required_status_checks"][0][
+            "integration_id"
+        ] = 1
+    elif fault == "source-drift":
+        objects["/rules/branches/main"][0]["ruleset_source_type"] = "Organization"
+    elif fault == "not-strict":
+        objects["/rules/branches/main"][-1]["parameters"][
+            "strict_required_status_checks_policy"
+        ] = False
+    elif fault == "missing-recovery":
+        objects["/rules/branches/main"][-1]["parameters"][
+            "required_status_checks"
+        ].pop()
+    elif fault == "fetch":
+        objects["/rules/branches/factory-release-" + APP][1]["parameters"] = {
+            "update_allows_fetch_and_merge": True
+        }
+    elif fault == "wrong-repository":
+        objects["/rules/branches/factory-release-" + APP][1]["ruleset_source"] = "other"
     elif fault == "main":
         objects["/git/ref/heads/main"]["object"]["sha"] = "9" * 40
     elif fault == "manual":
