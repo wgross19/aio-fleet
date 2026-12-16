@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - infra/aio-base/**
+      - '!infra/aio-base/README.md'
 
 permissions:
   contents: read

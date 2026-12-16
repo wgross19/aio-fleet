@@ -1,5 +1,6 @@
 import hashlib
 import json
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -8,11 +9,39 @@ import yaml
 from aio_fleet import base_transfer as b
 
 
+def test_readme_alone_does_not_request_base_publication():
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[1] / ".github/workflows/aio-base.yml").read_text()
+    )
+    events = workflow[True]
+    paths = events["push"]["paths"]
+    assert paths == ["infra/aio-base/**", "!infra/aio-base/README.md"]
+    assert events["push"]["branches"] == ["main"]
+    assert "workflow_dispatch" in events
+    # A README-only PR still exercises the build and local transfer rehearsal.
+    assert "infra/aio-base/**" in events["pull_request"]["paths"]
+    assert "!infra/aio-base/README.md" not in events["pull_request"]["paths"]
+
+    def triggers(*changes):
+        include, exclude = paths
+        return any(
+            fnmatchcase(path, include) and not fnmatchcase(path, exclude[1:])
+            for path in changes
+        )
+
+    doc = "infra/aio-base/README.md"
+    assert not triggers(doc)
+    assert not triggers(doc, "docs/distribution.md", ".github/workflows/aio-base.yml")
+    for source in ("Dockerfile", "aio-harden", "nested/new-source"):
+        path = "infra/aio-base/" + source
+        assert triggers(path)
+        assert triggers(doc, path)
+
+
 def test_writer_isolated():
     workflow = yaml.safe_load(
         (Path(__file__).parents[1] / ".github/workflows/aio-base.yml").read_text()
     )
-    assert workflow[True]["push"]["paths"] == ["infra/aio-base/**"]
     assert workflow["permissions"] == {"contents": "read"}
     for key in ("build", "rehearse"):
         job = workflow["jobs"][key]
