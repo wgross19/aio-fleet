@@ -277,7 +277,7 @@ def honcho(arch, stack):
                 )
                 case.check(cid, True)
                 print(
-                    "Verified 3.8.1 resume at f56e3a1e49e8 and retained new write",
+                    "Verified 3.8.0 resume at f56e3a1e49e8 and retained new write",
                     revision,
                     flush=True,
                 )

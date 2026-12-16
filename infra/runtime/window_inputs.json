@@ -1,0 +1,189 @@
+{
+  "fastcrw-aio": {
+    "amd64": {
+      "current": {
+        "id": 17023287247,
+        "digest": "sha256:c03043d3930bf232e6beeaf4ffa40ce162c9c3ff9b4dfefe75405eb2699a12b1",
+        "facts": {
+          "app": "fastcrw-aio",
+          "platform": "linux/amd64",
+          "config": "sha256:8e56e1b3cb1bca09f2dce70d9b0be358d540cf5b379db41644ad82d83b53d014",
+          "index": "sha256:7bb1ac5b2062445480e43554c602171e4abd4e8fbe714ff1fe7c12f62add4356",
+          "subject": "sha256:3c062a72ec2ad3d8390132192aae52f6f64b55413a2399261fae63a43eb78f34",
+          "sbom": "sha256:a6ad9bfa894a3dae3113769f42a0ab721892f1799a537d61f058e1f9afdbfa21",
+          "packages": 91,
+          "provenance": "sha256:00e27f7be498b011460dc6a866324df89aeeebd8b149901befb5009d1a507407",
+          "revision": "5e4768b98b9911eefaaa29d117421cd8b5a6a780",
+          "fleet_run": "49845270405",
+          "archive_sha256": "8f7720ab8e908f48b153af4c853b78e861e7f5bf8964cd78cb44a2d5fe74b8e9",
+          "attempt": "1",
+          "fleet_revision": "81c7942d5c73d06ccd8b7a14c7224cc647d20627"
+        }
+      }
+    }
+  },
+  "gbrain-aio": {
+    "amd64": {
+      "current": {
+        "id": 17021871938,
+        "digest": "sha256:e5b0bf194d1bb24088eb97cdf1ba895bc53efd8e713c655c1d1ede759a4eba34",
+        "facts": {
+          "app": "gbrain-aio",
+          "platform": "linux/amd64",
+          "config": "sha256:0261f17cdffa104918e05cc7b6abfcef4ca6baa3680b0b9132616810bd38c943",
+          "index": "sha256:d8260521841287b74484c446ec10dfea30050199888477dbf923b8f68a730080",
+          "subject": "sha256:032089e93df74a1f8fe6bb184af3d288d9868621cd9e10c8d8766050893d9668",
+          "sbom": "sha256:06cb7a20b4e0d0b67e074e05c8ece8ad58f4816a167f5e957bd2e6f471f7f8cc",
+          "packages": 918,
+          "provenance": "sha256:2a13a016e668acadc6b8753c3f374fadf8b744ab1feb6497a773aac879b188eb",
+          "revision": "dabe6fe05464145157a56996e7fb56670265c5bc",
+          "fleet_run": "49845270405",
+          "archive_sha256": "ea85f34e48e40fd4be50f6c8f5ab26949b18bb869f5f6e6cd579bc7459fa23c0",
+          "attempt": "1",
+          "fleet_revision": "81c7942d5c73d06ccd8b7a14c7224cc647d20627"
+        }
+      },
+      "previous": {
+        "id": 17018083792,
+        "digest": "sha256:e64d51235ed7cbed40b7786af69b5d3640d1b48e415aff2b92306da8080c7965",
+        "facts": {
+          "app": "gbrain-aio",
+          "platform": "linux/amd64",
+          "config": "sha256:eeb8015e94c35247134285f55e0ecd59edd0ef34302bf1819f72f0796061bcc1",
+          "index": "sha256:e49f606a6b36b6985e86ff082ef21525d4a8203091a57feb10bfa0f2742336a5",
+          "subject": "sha256:4fab6701ddcf467762839030ed3000d00bb7a2e5f30b23216db399db8407f7f8",
+          "sbom": "sha256:89f6d3350b45efa5f7170602c20c6011268eb88570ffe74824c7aa7cf7ad98ec",
+          "packages": 911,
+          "provenance": "sha256:c476d8280580b5f2765d9e0e6674a59c58707c9bd7da8ff311300820279c17fc",
+          "revision": "9b0654fe678d3c3d2e4078bb3e4c986b5de1ff6d",
+          "fleet_run": "49838641417",
+          "archive_sha256": "1dae4059bb8cb89a5e56b3ae8d589bd89088de23abc176ed7b9c83471c7c3344",
+          "attempt": "1",
+          "fleet_revision": "4cf687746ca6b39cddefc8788935c683afe85776"
+        }
+      }
+    },
+    "arm64": {
+      "current": {
+        "id": 17022233346,
+        "digest": "sha256:d7200410e4a80348c582ea0acf126229b044d9000e63812f45038414888f5388",
+        "facts": {
+          "app": "gbrain-aio",
+          "platform": "linux/arm64",
+          "config": "sha256:f7cae580ab10c15df3c2010ec6d604ae1ef5ffb33d7c0ba1a50bae6eea970f13",
+          "index": "sha256:0c8af8675f4623e497352a384ad3d4dd4d234cc8d2b74422a19a485f4ea42a3b",
+          "subject": "sha256:3a29f87ba95118873992b21f0b0709b10f4d784822f1d8693c0db4f69439dbce",
+          "sbom": "sha256:a3718b75b8562f262ba04884eca02f740799594f622384208599f9c223c9aee0",
+          "packages": 918,
+          "provenance": "sha256:c13e238ff534621e2b6bbb94613e103a790d945309b99a61ab7c3660e7d9caaa",
+          "revision": "dabe6fe05464145157a56996e7fb56670265c5bc",
+          "fleet_run": "49845270405",
+          "archive_sha256": "3aa3efd50300475406e59a4cbf6dadbbdc34254cf14b8da8a9a6405c1d22d581",
+          "attempt": "1",
+          "fleet_revision": "81c7942d5c73d06ccd8b7a14c7224cc647d20627"
+        }
+      },
+      "previous": {
+        "id": 17019188832,
+        "digest": "sha256:906afa79514536b104b997722a924c7f253185ac034cdc67bdcf4d2b977a608b",
+        "facts": {
+          "app": "gbrain-aio",
+          "platform": "linux/arm64",
+          "config": "sha256:767b07c9229527803f5249ef100bf4326f59b1b1b4a960f12eb35e81d015d60e",
+          "index": "sha256:7db0aaa5e0ac36f726adc3ae44340c0ee29473fe40723629cea48e5739127965",
+          "subject": "sha256:0f0d20b45ce16b8e06977bee49a8eb7812fc61c3b60cf4ebbcc2d11f825295e2",
+          "sbom": "sha256:a728d059f8e6fe730dc020edee1dfaa6ccefe77efc024ee21423a60a4f5b19d3",
+          "packages": 911,
+          "provenance": "sha256:19c1d9134cbc48428b22c60cd5b658fedb2da18476037f94ff7fc11e55dfe2c5",
+          "revision": "9b0654fe678d3c3d2e4078bb3e4c986b5de1ff6d",
+          "fleet_run": "49838641417",
+          "archive_sha256": "b6dfbb3d2f7e93ff331ac7ea23d97434971c93aec9d9a53621293d46af9a8408",
+          "attempt": "1",
+          "fleet_revision": "4cf687746ca6b39cddefc8788935c683afe85776"
+        }
+      }
+    }
+  },
+  "honcho-aio": {
+    "amd64": {
+      "current": {
+        "id": 17023555259,
+        "digest": "sha256:3087604ae8639938bbcb0e1d1aa991045e18059f3c63d1e3dba3723351a7f75e",
+        "facts": {
+          "app": "honcho-aio",
+          "platform": "linux/amd64",
+          "config": "sha256:20ba9431d2310f3f92c2ad4af129cd07c8be9d353d1088ed1203893db89a26aa",
+          "index": "sha256:45042ee398af637f97c51790d3f729d4ce8d15d52f24a5da234b93ac8d9159a6",
+          "subject": "sha256:f09b4ba66233d5d8747ed6c106f9a0b9f9d4e1db03fa9b9b1bf6476713162d30",
+          "sbom": "sha256:1df38423f8d43851423d2bf9709924f6e0308015a156f3fba46ff272b41702ea",
+          "packages": 423,
+          "provenance": "sha256:d13de0a5517b1169fc702c2c290ca2264b91b4249bdc43cfbf3fb9bf2b08374b",
+          "revision": "16488e0e8e0e0bf2cb2e6f7026cc300a2a730610",
+          "fleet_run": "49845270405",
+          "archive_sha256": "6a20c4363391ab97f4fe7085f305d6c6fd66ba49ab58af23f81c23654ea5e512",
+          "attempt": "1",
+          "fleet_revision": "81c7942d5c73d06ccd8b7a14c7224cc647d20627"
+        }
+      },
+      "previous": {
+        "id": 17019766399,
+        "digest": "sha256:7aa119939e6d29649fd672e93699a8aaf2807b61fa2ca71905935fa7960a7482",
+        "facts": {
+          "app": "honcho-aio",
+          "platform": "linux/amd64",
+          "config": "sha256:1fcb41ed9e3119dbd7eafd58855df8d7c4924b1425221ec76f3b0cbf2bb8cc08",
+          "index": "sha256:831f5918299287f740db6e7d21c0ccdb5b8b5dc7a81b9c1041cac0d892dbbfc4",
+          "subject": "sha256:e9b02c6e100d66101796fb2c023fa47ee3f942c3c116756654a954f2624b5ce1",
+          "sbom": "sha256:01828859a714b85162fd6ab49af74de18391731cd1a6edd64ed001ac9876f714",
+          "packages": 419,
+          "provenance": "sha256:1bcd6ba970d3ddd2bf6884a7369510c723ec015b9d13c664684605788bb5a048",
+          "revision": "d9cdc943979421567f317d0c284e985e2763e4d4",
+          "fleet_run": "49838641417",
+          "archive_sha256": "c778eabac6643ae6b6a7a5926409c03c55fc450b42137e8c936b60b75a3a66fc",
+          "attempt": "1",
+          "fleet_revision": "4cf687746ca6b39cddefc8788935c683afe85776"
+        }
+      }
+    },
+    "arm64": {
+      "current": {
+        "id": 17023530190,
+        "digest": "sha256:6ee190389c4094491fe61e3531d28352ac2f29b38cb6ac29291a05ab14460411",
+        "facts": {
+          "app": "honcho-aio",
+          "platform": "linux/arm64",
+          "config": "sha256:ebe3f8e160f5e3e9a6944c4c40400d8688f57cd987cece98a537afe2092c3435",
+          "index": "sha256:f12e08cc0bd9e5ef61b66534a49b4522ebe9841de0fb23a45c39499b498671ea",
+          "subject": "sha256:12749bffcff41eda0420a10f7406b9f0cb4ab232c27650b886ae33933d695749",
+          "sbom": "sha256:8c763ca3b11be9ed90d9cbe651ae1451817040b36852283469672d5617382e84",
+          "packages": 425,
+          "provenance": "sha256:3daefd798bca990e1b9133c44ae2cc25f5544c9a112cb54af897476dc63d1902",
+          "revision": "16488e0e8e0e0bf2cb2e6f7026cc300a2a730610",
+          "fleet_run": "49845270405",
+          "archive_sha256": "345da8db90eab47d6266b60314caf6bde574f2dac9f2e585796dc9cc8f2fd7ea",
+          "attempt": "1",
+          "fleet_revision": "81c7942d5c73d06ccd8b7a14c7224cc647d20627"
+        }
+      },
+      "previous": {
+        "id": 17019606853,
+        "digest": "sha256:84d784f1d14597b1dd5fafb1051f23f02f5d743e46fb80a078130ba6b9434dad",
+        "facts": {
+          "app": "honcho-aio",
+          "platform": "linux/arm64",
+          "config": "sha256:711650f66c051ac42f78e7ef1a295f591247a1c32a4f05b816f7353ceba0cd34",
+          "index": "sha256:4978ebd8d9bb4ffbce6729928a9f244d7409d58bc2c252f72e6de651ac3a6b0b",
+          "subject": "sha256:8d138e0f323d4b876329a4ba1663baa9e8666168adf4f7f18a136ad412e7902d",
+          "sbom": "sha256:ce453b55bbb6effe3b74102f099b723d15b58771cb82ee21a3d5f826d5822818",
+          "packages": 421,
+          "provenance": "sha256:b6df2c5c8982bd0968e18a87ae9488a3d1f0e80a66b6c35249579d00d31ce42d",
+          "revision": "d9cdc943979421567f317d0c284e985e2763e4d4",
+          "fleet_run": "49838641417",
+          "archive_sha256": "868f1248ae1e9d0290ef8a66939bcd0bf93a8118943150ea579d8a6da72c5a13",
+          "attempt": "1",
+          "fleet_revision": "4cf687746ca6b39cddefc8788935c683afe85776"
+        }
+      }
+    }
+  }
+}
