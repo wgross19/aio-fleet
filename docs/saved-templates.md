@@ -23,12 +23,13 @@ The FastCRW reference therefore has no effective v2 path fields. The legacy
 entries do not prove the presence of bind mounts. Verify actual mounts before
 recreating an older container. Adding a host path can hide existing files.
 
-## Qualification still required
+## Interpreting replay results
 
-A static comparison does not prove a successful upgrade. Recreate containers
-from populated, disposable storage with the old fields, including the GBrain
-layout with /my-brain and /data/aio but no AIO_APPDATA. Check retained records
-and new writes after a second recreation. Test the prior two stable images,
+The [native storage trial](../.github/workflows/migration-replay.yml)
+checks all six GBrain layout groups twice, including /my-brain and /data/aio
+without AIO_APPDATA. When the saved parent reservation is missing, existing
+records must remain readable and a rejected write must leave no row or file.
+Preserve the original reservation and writer state. Never invent a replacement. Test the prior two stable images,
 custom host mappings, credential preservation and recovery independently.
 Hold the stable tag if migration needs manual intervention or proof is missing.
 
@@ -51,3 +52,37 @@ This exercises synthetic data on a disposable Linux runner. It cannot
 identify a user's mounts, verify a live Unraid backup or authorize migration.
 An original container can only recover the state before the copy. Preserve
 and reconcile subsequent writes separately before any rollback.
+
+## FastCRW saved settings before an upgrade
+
+The [native settings rehearsal](https://github.com/wgross19/aio-fleet/actions/runs/49684897081/job/153043556906)
+used the v0.56.2 candidate at `831cdc4`. The two earliest template revisions
+exposed fields that can prevent a healthy start. Fleet rejects these fields
+in source and catalog XML even if a template makes them optional. Fleet
+does not inspect or edit an installed template on your server.
+
+1. Save a private copy of your template and verify a restorable backup of both
+   actual volumes. Keep the existing container and its image available for rollback.
+2. Inspect the saved variables before recreating. The old string defaults for
+   `CRW_SEARCH__GITHUB_ENGINES` and `CRW_SEARCH__RESEARCH_ENGINES` failed
+   to parse. Record any custom choices and remove both obsolete fields from
+   the test copy. Do not assume custom engine choices will carry over.
+3. Remove `CRW_SERVER__PORT` from the test copy. Keep the container port at
+   3000. A custom host port such as 3311 can map to 3000. Setting the
+   internal listener to 3311 left the image health check on the wrong port.
+4. Preserve the existing API keys, search provider and volume mappings.
+   Test on a separate copy. Verify health and search with each key, check
+   that unauthenticated requests fail, then recreate and check again.
+
+The fixture verified both temporary keys on the recovered configuration.
+It did not exercise DockerMan or prove automatic conversion. Keep unattended
+upgrades on hold for affected installations until that path is qualified.
+
+## Honcho signing key
+
+Keep the original signing key with its matching data. The six historical
+XML revisions share a field set. Both tested architectures kept the original
+key and authenticated records with a blank override on recreation, refused
+a conflicting key, and recovered with the original value. Do not discard a
+stored key or replace it as a workaround. Test restoration on an isolated
+copy before changing credentials.

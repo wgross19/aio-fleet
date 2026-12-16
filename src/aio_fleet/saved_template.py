@@ -56,6 +56,16 @@ def saved_template_failures(repo: RepoConfig, source: str, root: Element) -> lis
     if not isinstance(baseline, dict) or set(baseline) != set(actual):
         return [f"{prefix} baseline has missing or unknown fields"]
     failures = []
+    if repo.name == "fastcrw-aio":
+        # The old string fields are incompatible with the array parser. Even
+        # optional inputs can carry their old defaults when a user recreates.
+        for key in ("CRW_SEARCH__GITHUB_ENGINES", "CRW_SEARCH__RESEARCH_ENGINES"):
+            if key in actual["variables"]:
+                failures.append(f"{prefix} remove obsolete engine field {key}")
+        if "CRW_SERVER__PORT" in actual["variables"]:
+            failures.append(
+                f"{prefix} remove CRW_SERVER__PORT and keep the internal health port at 3000. Change only the host port"
+            )
     if (root.findtext("Repository") or "").strip() not in {
         repo.image_name,
         f"{repo.image_name}:latest",

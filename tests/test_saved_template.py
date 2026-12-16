@@ -108,3 +108,40 @@ def test_additive_changes_allowed_channel_move_blocked():
     assert saved_template_failures(repo, "app.xml", root) == []
     root.find("Repository").text = repo.image_name + ":alpha"
     assert saved_template_failures(repo, "app.xml", root)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["CRW_SEARCH__GITHUB_ENGINES", "CRW_SEARCH__RESEARCH_ENGINES", "CRW_SERVER__PORT"],
+)
+def test_incompatible_optional_fastcrw_settings(field):
+    repo = MANIFEST.repo("fastcrw-aio")
+    root = historical_xml(repo.name, HISTORY[repo.name]["history"][-1])
+    port = root.find("Config[@Type='Port']")
+    port.text = "3311"
+    assert saved_template_failures(repo, "catalog", root) == []
+    bad = SubElement(
+        root,
+        "Config",
+        Type="Variable",
+        Target=field,
+        Required="false",
+        Default="sensitive-default",
+    )
+    bad.text = "sensitive-value"
+    (issue,) = saved_template_failures(repo, "catalog", root)
+    assert field in issue and "sensitive" not in issue
+    assert root.find(f"Config[@Target='{field}']").text == bad.text
+    root.remove(bad)
+    assert saved_template_failures(repo, "catalog", root) == []
+    assert port.text == "3311"
+
+
+def test_old_engine_fields_require_review_even_without_required_port():
+    repo = MANIFEST.repo("fastcrw-aio")
+    root = historical_xml(repo.name, HISTORY[repo.name]["history"][0])
+    root.find("Config[@Target='CRW_SERVER__PORT']").set("Required", "false")
+    issues = saved_template_failures(repo, "old.xml", root)
+    assert len(issues) == 3
+    assert sum("obsolete engine field" in issue for issue in issues) == 2
+    assert any("internal health port at 3000" in issue for issue in issues)

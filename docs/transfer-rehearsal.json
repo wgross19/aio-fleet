@@ -1,0 +1,14 @@
+{
+  "indexes": {
+    "fastcrw-aio": "sha256:73d58c1e815019cefc12e42ccb9f0aafa08b63e5d6170cfd5b2532bdd3694cb2",
+    "gbrain-aio": "sha256:68d133183e00619ff804bf5bc1acc41f041e82d7e9e3623c9e65e6172ea774ba",
+    "honcho-aio": "sha256:4209429f6466a09165b3cf68fbc9eea878142b8967f1a6c08c48191a0625ce7d"
+  },
+  "proof_digest": "sha256:3721ab563a7a90be6e6a096c311a2a08bdbabd1cd0811a36be601b76f0e84871",
+  "transfer_digest": "sha256:543d074930be4092f3a7d32c8d8138e5fba6f1f5f8b3995d6086400ec4fb0850",
+  "run": "49675964056",
+  "attempt": "1",
+  "head": "7d24be20711d8dad523fbec295225bd179565c4a",
+  "revision": "789313ebb9a999d124d1d38923ecd08e2c44037c",
+  "trust": "Loopback rehearsal only. Report hashes recorded after the run. No publication authority."
+}
