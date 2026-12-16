@@ -245,6 +245,8 @@ def test_offline_worker_image_and_read_only_ci():
     assert (
         "USER 1000:1000" in docker and "ADD " not in docker and "EXPOSE" not in docker
     )
+    assert "useradd --uid 1000 --gid archive --no-create-home" in docker
+    assert "--shell /usr/sbin/nologin archive" in docker
     assert "tests/fixtures/catalog-history.yml" in docker
     assert "COPY . " not in docker
     assert (root / "Worker.Dockerfile.dockerignore").read_text().startswith("**\n")
