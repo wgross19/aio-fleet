@@ -76,7 +76,6 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
         run: python -P -m aio_fleet.release_dispatch preflight
   control:
     needs: preflight
@@ -140,7 +139,7 @@ jobs:
         id: access
         env:
           GH_TOKEN: ${{ github.token }}
-          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+          FLEET_ARCHIVE_CONFIG: ${{ secrets.FLEET_ARCHIVE_CONFIG }}
         run: python -P -m aio_fleet.release_dispatch access
       - name: Obtain temporary scoped AWS session
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -155,7 +154,7 @@ jobs:
       - name: Recover and verify the complete retained graph
         env:
           GH_TOKEN: ${{ github.token }}
-          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+          FLEET_ARCHIVE_CONFIG: ${{ secrets.FLEET_ARCHIVE_CONFIG }}
         run: python -P -m aio_fleet.release_dispatch restore
       - name: Bind one build and transfer the verified bytes
         env:

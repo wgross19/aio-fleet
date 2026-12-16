@@ -83,7 +83,7 @@ class Service:
                 doc["Rules"][0]["DeleteMarkerReplication"]["Status"] = "Enabled"
             return {"ReplicationConfiguration": doc}
         key = args["--key"]
-        assert key.startswith(f"fleet/v1/{APP}/{KEY}/")
+        assert key.startswith(getattr(self, "prefix", f"fleet/v1/{APP}/{KEY}/"))
         if op == "put-object":
             assert self.purpose == "ingest" and creating
             assert (

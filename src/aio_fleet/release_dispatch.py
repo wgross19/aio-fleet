@@ -260,7 +260,6 @@ def observe(repo, req):
     if doc["channels"][req.app]["route"] == "sealed":
         for purpose in ("read", "control"):
             guard.gate(req.app, WORKFLOW, purpose)
-        guard.cloud_target(doc, "read")
         for purpose in ("ingest", "restore"):
             guard.environment(guard.ROLES[purpose], doc["archive"][purpose])
     drained(req.app)
@@ -289,8 +288,6 @@ def main(stage):
     if stage == "preflight":
         ledger = Ledger(repo)
         print(json.dumps(summary(ledger, doc), sort_keys=True))
-        if req.op == "promote":
-            guard.cloud_target(doc, purpose)
         pin = preflight(ledger, doc, fleet, req)
         if ledger._remote() != ledger.head:
             raise Hold("Preflight changed before review")

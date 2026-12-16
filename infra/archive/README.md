@@ -30,6 +30,14 @@ assume the backup operator role. The operator is an existing independent local
 role in the backup account with permission to assume the generated rescue role.
 Require MFA at that role's normal sign-in boundary.
 
+Both buckets explicitly deny object reads outside the named local roles.
+Only the ingest role may upload to primary. Backup denies direct uploads
+and limits replication to the exact service role in the primary account.
+This matters when an unrelated principal already has general S3 permissions.
+Review organization controls over policy changes, service roles and the
+independent operator. Protect the backup account separately from GitHub
+and from primary administrators.
+
 ## Prepare and validate
 
 1. Copy `example.json` outside the checkout. Supply both target account IDs,
@@ -68,6 +76,46 @@ a successful replication status alone cannot pass this check. The ledger
 retains the independently validated inventory pin. Keep an offline copy of
 each pin, reservation, policy file and reviewed Fleet revision with the backup
 operator so the recovery process has no dependency on GitHub availability.
+
+## Commission storage before enrollment
+
+Prepare the protected environments and pin the reviewed `archive` block
+in `production.json`. This rehearsal can run with application routes
+unchanged and production activation unset. Store the same compact JSON
+as environment secret `FLEET_ARCHIVE_CONFIG` in `archive-ingest`,
+`registry-publish` and `archive-recovery`. Keep this configuration out of
+repository variables and public logs. Only the hash is committed. No
+long-lived AWS keys are used. Review the actual account, role trust and
+retention settings outside Actions before authorizing a write.
+
+1. Run [Exercise protected archive storage](../../.github/workflows/archive-drill.yml)
+   with `inspect` and the configuration fingerprint. Check the marker size,
+   unexpired owner session, reviewed Fleet revision and all environment IDs.
+   This step does not assume a cloud role.
+2. Only after accepting the cost and retention commitment, request `lock`
+   with the same fingerprint. Review the new run and approve ingest. It
+   writes a single small public JSON marker under `fleet/v1/drills/`, retries
+   the conditional create and reads the original version back. Each fresh
+   `lock` dispatch creates another retained marker. It never deletes one.
+3. Approve the separate primary read and independent backup restore.
+   The primary version hash must match the created object and replication
+   must have completed. Record the original run, marker digest, policy
+   and the **backup** version hash out of band. No registry credentials or
+   ledger keys are passed to this workflow. If replication is pending or
+   a job stops, use `verify` with the original marker run ID for a
+   read-only check. Use a new dispatch, never a rerun of a failed attempt.
+4. Test the independent account using the rescue session described below.
+   Disconnect access to the primary account and GitHub. Use the original
+   marker run ID, even when a later `verify` run provided the backup hash.
+
+```sh
+python -m aio_fleet.archive_drill rescue "$CONFIG" "$POLICY" "$SESSION" \
+  "$ORIGINAL_RUN" "$BACKUP_VERSION_HASH"
+```
+
+The offline operator must recover the same marker from the same replica
+version. A rehearsal cannot satisfy release qualification. Each actual
+image still needs the full archive, replica restoration and evidence checks.
 
 ## Independent recovery
 
