@@ -13,6 +13,12 @@ on:
       - src/aio_fleet/release_ledger.py
       - tests/test_release_ledger.py
       - tests/test_promotion.py
+      - src/aio_fleet/channel_lock.py
+      - src/aio_fleet/evidence_store.py
+      - src/aio_fleet/sealed_transfer.py
+      - tests/test_channel_lock.py
+      - tests/test_evidence_store.py
+      - tests/test_sealed_transfer.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,4 +50,4 @@ jobs:
       - name: Simulate a lost acknowledgement between stable tag updates
         env:
           AIO_LOOPBACK_REGISTRIES: "1"
-        run: python -m pytest -vv tests/test_promotion.py tests/test_publisher_probe.py
+        run: python -m pytest -vv tests/test_promotion.py tests/test_publisher_probe.py tests/test_sealed_transfer.py
