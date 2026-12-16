@@ -65,7 +65,7 @@ def members(tar):
     return files
 
 
-def check_graph(tar, index, app, arch, run):
+def check_graph(tar, index, app, arch, run, *, expected=None):
     files = members(tar)
     visited = set()
 
@@ -135,9 +135,13 @@ def check_graph(tar, index, app, arch, run):
     if not subject or len(visited) + 2 != len(files):
         raise Hold("Missing platform or unreferenced object")
     platform = "linux/" + arch
-    evidence = statement_set(app, FIXTURES[app][0], index, {platform: subject}, read)[
-        platform
-    ]
+    evidence = statement_set(
+        app,
+        FIXTURES[app][0] if expected is None else expected,
+        index,
+        {platform: subject},
+        read,
+    )[platform]
     if evidence["fleet_run"] != run:
         raise Hold("Different build run")
     return {

@@ -12,7 +12,7 @@ from pathlib import Path
 from aio_fleet.baselines import docker
 from aio_fleet.image_statements import LIMIT, statement_set
 from aio_fleet.promotion import Hold
-from aio_fleet.public_release import DIGEST
+from aio_fleet.public_release import DIGEST, SHA
 
 # Existing history fixtures only. These are not approved releases.
 FIXTURES = {
@@ -60,10 +60,11 @@ def read(kind, digest):
         conn.close()
 
 
-def inspect_candidate(app, revision, arch, index, run):
+def inspect_candidate(app, revision, arch, index, run, expected=None):
     if (
         app not in FIXTURES
-        or revision != FIXTURES[app][0]
+        or revision != (FIXTURES[app][0] if expected is None else expected)
+        or not SHA.fullmatch(revision)
         or arch not in RUNNERS
         or (app == "fastcrw-aio" and arch != "amd64")
     ):
@@ -89,7 +90,7 @@ def inspect_candidate(app, revision, arch, index, run):
     return dict(app=app, platform=key, index=index, config=config, **evidence)
 
 
-def rehearse():
+def rehearse(*, expected=None):
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("DOCKER_HOST"):
         raise Hold("Disposable hosted runner required")
     app, arch = os.environ["APP"], os.environ["ARCH"]
@@ -118,7 +119,7 @@ def rehearse():
         timeout=900,
     )
     result = inspect_candidate(
-        app, os.environ["APP_SHA"], arch, index, os.environ["GITHUB_RUN_ID"]
+        app, os.environ["APP_SHA"], arch, index, os.environ["GITHUB_RUN_ID"], expected
     )
     ref = LOCAL + "@" + result["subject"]
     docker("pull", ref, timeout=900)

@@ -46,7 +46,7 @@ def bounded(directory, layout):
             raise Hold("Invalid artifact member")
 
 
-def assemble(root, layout, app, run, attempt, revision):
+def assemble(root, layout, app, run, attempt, revision, *, source_sha=None):
     if (
         app not in FIXTURES
         or not SHA.fullmatch(revision)
@@ -82,7 +82,7 @@ def assemble(root, layout, app, run, attempt, revision):
         ):
             raise Hold("Archive changed")
         with tarfile.open(archive, mode="r:") as tar:
-            facts, _ = check_graph(tar, index, app, arch, run)
+            facts, _ = check_graph(tar, index, app, arch, run, expected=source_sha)
             facts.update(archive_sha256=sha, attempt=attempt, fleet_revision=revision)
             if facts != json.loads((reported / "candidate.json").read_bytes()):
                 raise Hold("Different qualification receipt")
@@ -110,7 +110,13 @@ def assemble(root, layout, app, run, attempt, revision):
     key = digest(raw)
     (blobs / key[7:]).write_bytes(raw)
     platforms = {name: r["subject"] for name, r in reports.items()}
-    combined = statement_set(app, FIXTURES[app][0], key, platforms, read)
+    combined = statement_set(
+        app,
+        FIXTURES[app][0] if source_sha is None else source_sha,
+        key,
+        platforms,
+        read,
+    )
     for name, row in combined.items():
         if any(reports[name][k] != v for k, v in row.items()):
             raise Hold("Combined evidence differs from qualification")
