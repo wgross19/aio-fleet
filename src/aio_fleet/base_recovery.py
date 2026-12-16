@@ -33,10 +33,11 @@ PLATFORMS = {
 }
 COUNT = 14
 SIZE = 5353057
-ARCHIVE = "sha256:01438d0a08f97ff9723dc7586a82f0644e3a8beb090cc7d0c28636e3431fd26e"
+ARCHIVE = "sha256:180b7f1d8fde704fb0a7d684e5a913dce2ad8a70267dfcf8ce01905a9149dc37"
 ARCHIVE_SIZE = 5376000
 EMPTY = digest(b"{}")[7:]
 BLOB_PATH = "blobs/sha256/"
+PARENTS = ("blobs", "blobs/sha256")
 
 
 def objects(folder):
@@ -66,6 +67,12 @@ def objects(folder):
 def encode(files):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        # Include parents before their contents for streaming OCI readers.
+        for directory in PARENTS:
+            info = tarfile.TarInfo(directory)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            tar.addfile(info)
         for name, raw in sorted(files.items()):
             info = tarfile.TarInfo(name)
             info.mode = 0o444
@@ -153,11 +160,20 @@ def unpack(archive):
         for member in tar:
             name = member.name
             if (
+                len(seen) < len(PARENTS)
+                and name == PARENTS[len(seen)]
+                and member.isdir()
+                and member.size == 0
+                and not member.pax_headers
+            ):
+                seen.add(name)
+                continue
+            if (
                 not member.isfile()
                 or member.type != tarfile.REGTYPE
                 or not 0 < member.size <= SIZE
                 or name in seen
-                or len(seen) >= COUNT + 2
+                or len(seen) >= COUNT + 2 + len(PARENTS)
                 or member.pax_headers
             ):
                 raise Hold("Invalid historical archive member")

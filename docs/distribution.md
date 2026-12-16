@@ -235,7 +235,7 @@ Verify a downloaded copy offline from a trusted checkout.
 PYTHONPATH=src python -P -m aio_fleet.base_recovery inspect "$ARCHIVE"
 ```
 
-Require SHA-256 `01438d0a08f97ff9723dc7586a82f0644e3a8beb090cc7d0c28636e3431fd26e`
+Require SHA-256 `180b7f1d8fde704fb0a7d684e5a913dce2ad8a70267dfcf8ce01905a9149dc37`
 for the 5,376,000-byte archive. The index identity is
 `sha256:203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126`.
 Keep the report alongside the archive. A rebuild from the same source

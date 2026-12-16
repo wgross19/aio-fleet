@@ -88,8 +88,12 @@ def test_deterministic_oci_members_and_checksum_before_parsing(tmp_path, monkeyp
     raw = recovery.encode({"b": b"two", "a": b"one"})
     assert raw == recovery.encode({"a": b"one", "b": b"two"})
     with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
-        assert tar.getnames() == ["a", "b"]
-        assert all(m.mtime == 0 and m.isfile() and m.mode == 0o444 for m in tar)
+        assert tar.getnames() == ["blobs", "blobs/sha256", "a", "b"]
+        assert all(m.isdir() and m.mode == 0o755 for m in tar.getmembers()[:2])
+        assert all(
+            m.mtime == 0 and m.isfile() and m.mode == 0o444
+            for m in tar.getmembers()[2:]
+        )
     path = tmp_path / "test.tar"
     path.write_bytes(raw.ljust(recovery.ARCHIVE_SIZE, b"\0"))
     monkeypatch.setattr(

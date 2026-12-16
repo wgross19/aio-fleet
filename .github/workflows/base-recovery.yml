@@ -38,6 +38,8 @@ jobs:
             "oci:$root/graph:original"
           python -P -m aio_fleet.base_recovery pack "$root/base.tar" --blobs "$root/graph/blobs/sha256" > "$root/report.json"
           python -P -m aio_fleet.base_recovery inspect "$root/base.tar" | cmp - "$root/report.json"
+          skopeo inspect --raw "oci-archive:$root/base.tar" > "$root/reopened"
+          cmp "$root/reopened" "$root/graph/blobs/sha256/203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126"
       - name: Reconstruct two missing copies, repeat and rehash every object
         run: |
           set -euo pipefail
