@@ -291,6 +291,13 @@ and records recovery separately. A generic timeout or a different error
 fails the exercise. Check the original message and a new write again after
 recreating the candidate on the same volumes.
 
+The history check pulls each pinned native manifest once per runner. If the
+Docker Hub pull fails, the check can use the same digest from the public
+GHCR copy. It records the source, verifies the local platform and digest,
+and runs without further pulls. A wrong platform, digest verification error
+or missing copy on both registries stops the check. This fallback tests the
+historical application. Publication still requires both registry readbacks.
+
 ## Offline comparison of native rehearsal artifacts
 
 Use a trusted Fleet checkout with the pinned fixture revisions. Obtain both

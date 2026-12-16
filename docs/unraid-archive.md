@@ -51,6 +51,8 @@ PYTHONPATH=src python -P -m aio_fleet.qualification_packet trial-honcho-aio "$RU
 PYTHONPATH=src python -P -m aio_fleet.qualification_packet trial-honcho-aio "$RUN" "$FLEET_SHA" "$TRIAL_DIR" --offline-digest "$REPORT_PIN"
 ```
 
+For replay on a second machine, copy `trial.json` and the entire `evidence/objects` directory into a new private directory. Preserve owner-only permissions (mode `0700` on directories). The empty `evidence/bindings` directory is optional. Supply the original report digest separately.
+
 A trial produces `trial.json` and local evidence only. It does not stage data on Unraid, issue a qualification form or authorize a transfer.
 
 ## Authorize the specific policy
@@ -135,5 +137,13 @@ Finish the [public smoke, release, catalog and feed checks](production.md#verify
 Before creating a cleanup plan, the worker checks the recorded public smoke pulls from Docker Hub and GHCR against each restored native image configuration. Preserve the staging copy if either registry lacks a matching observation.
 
 The host adapter for [staging cleanup](../src/aio_fleet/nas_retention.py) supplies a current pinned read-only ledger and the existing backup reader. Under the same exclusive archive lock, use `prepare` with the independent reader, a fresh store and a deep check of all three backups. Save the exact plan and its digest before `retire`. Reopen the writer restricted to that plan. On interruption, reuse that plan. Each deletion names one signed staging version. The inventory is last. The worker refuses public tar deletion, a changed version set, an open reservation, a withdrawal or missing readback. Do not enable staging until this adapter has been verified on the target host.
+
+If a verified empty release window moves the ledger while the latest release stays
+the same, discard the old approval for any remaining deletions. With all versions
+intact, run `prepare` again. After partial deletion, use `replan` with the original
+head, plan, approved digest and complete recovered store. The independent reader
+rechecks the original signatures, all three backups and every remaining version
+in new scratch space. Review the new digest before continuing. If the latest
+release or backup window changed, keep the remaining evidence for investigation.
 
 A merge installs no host software, credentials, schedules, environments or publishing authority.

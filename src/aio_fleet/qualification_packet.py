@@ -101,7 +101,7 @@ def offline(root, manifest, selector, run, fleet, expected):
     """Replay previously observed trial bytes against an independently kept report digest."""
     if selector not in TRIAL_APPS or not all(
         (root / p).is_dir() and not (root / p).is_symlink()
-        for p in (".", "evidence", "evidence/objects", "evidence/bindings")
+        for p in (".", "evidence", "evidence/objects")
     ):
         raise Hold("Use an existing private trial directory")
     path = root / "trial.json"
@@ -118,7 +118,7 @@ def offline(root, manifest, selector, run, fleet, expected):
     if not isinstance(retained, dict):
         raise Hold("Invalid trial report")
     return trial(
-        EvidenceStore(root / "evidence"),
+        EvidenceStore(root / "evidence", read_only=True),
         manifest,
         run,
         fleet,

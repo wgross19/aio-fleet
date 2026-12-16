@@ -300,6 +300,10 @@ def test_single_trial_is_independently_replayable(tmp_path, monkeypatch, app):
     monkeypatch.setattr(hosted, "response", forbidden)
     offline = ["--offline-digest", pin]
     packet.main(args + offline)
+    bindings = root / "evidence" / "bindings"
+    bindings.rmdir()  # File-only transports omit empty directories.
+    packet.main(args + offline)
+    assert not bindings.exists()
 
     # A one-app rehearsal has exactly as many jobs as a reserved build.
     # The original ZIPs must still fail the reserved observation check.

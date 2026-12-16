@@ -22,9 +22,11 @@ from aio_fleet.publisher_policy import APPS
 from aio_fleet.release_build import policy
 from aio_fleet.release_chain import github, tip
 from aio_fleet.sealed_transfer import _unique
-from aio_fleet.source_evidence import ISSUER
 
 ROOT = github(gate.REPOSITORY)
+# Existing owner-side provisioning scripts import these names from this module.
+rule_plans = gate.rule_plans
+validate_rule = gate.validate_rule
 LEDGER = "FLEET_LEDGER_PRIVATE_KEY"
 ARCHIVE = "FLEET_ARCHIVE_CONFIG"
 HUB = {"FLEET_DOCKERHUB_USERNAME", "FLEET_DOCKERHUB_TOKEN"}
@@ -47,41 +49,6 @@ QUEUE = "/actions/workflows/control-plane.yml/runs"
 OPEN = ("requested", "queued", "in_progress", "pending", "waiting")
 
 
-def rule_plans(app_id):
-    if positive(app_id) in (ISSUER, 15368):
-        raise Hold("Require a dedicated ledger App")
-    shared = {
-        "target": "branch",
-        "enforcement": "active",
-        "conditions": {
-            "ref_name": {
-                "include": ["refs/heads/factory-release-" + name for name in APPS],
-                "exclude": [],
-            }
-        },
-    }
-    return {
-        "ledger_rule": {
-            **shared,
-            "name": "Fleet release ledger writer",
-            "bypass_actors": [
-                {
-                    "actor_type": "Integration",
-                    "actor_id": app_id,
-                    "bypass_mode": "always",
-                }
-            ],
-            "rules": [{"type": "creation"}, {"type": "update"}],
-        },
-        "history_rule": {
-            **shared,
-            "name": "Preserve Fleet release history",
-            "bypass_actors": [],
-            "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
-        },
-    }
-
-
 def environment_plan():
     return {
         "can_admins_bypass": False,
@@ -95,7 +62,7 @@ def environment_plan():
 
 
 def render(app_id, directory):
-    rules = rule_plans(app_id)
+    rules = gate.rule_plans(app_id)
     entries = {
         **rules,
         **{name: environment_plan() for name in PLACEMENT if name != ROLES["read"]},
@@ -160,29 +127,6 @@ def page(read, path, key):
     return indexed
 
 
-def validate_rule(live, expected, identifier):
-    if (
-        live["id"] != identifier
-        or live.get("source") != gate.REPOSITORY
-        or live.get("source_type") != "Repository"
-        or live["target"] != "branch"
-        or live["enforcement"] != "active"
-        or live.get("bypass_actors") != expected["bypass_actors"]
-        or set(live["conditions"]) != {"ref_name"}
-        or live["conditions"]["ref_name"].get("exclude") != []
-        or sorted(live["conditions"]["ref_name"]["include"])
-        != sorted(expected["conditions"]["ref_name"]["include"])
-        or sorted(r["type"] for r in live["rules"])
-        != sorted(r["type"] for r in expected["rules"])
-        or any(
-            r.get("parameters", {}).get("update_allows_fetch_and_merge", False)
-            is not False
-            for r in live["rules"]
-        )
-    ):
-        raise Hold("Missing or different owner ruleset, bypass or ref restrictions")
-
-
 def verify_identity(read):
     repo = read(ROOT)
     if (
@@ -196,7 +140,7 @@ def verify_identity(read):
         raise Hold("Run as the repository administrator against Fleet main")
     gate.main_rules(read)
     doc = read(ROOT + "/rulesets/" + str(gate.MAIN_RULE))
-    validate_rule(
+    gate.validate_rule(
         doc,
         {
             "bypass_actors": [],
@@ -256,13 +200,12 @@ def legacy_queue(read, main):
             old = not main or row.get("head_sha") != main
             recognized = False
             for job in jobs:
-                if job.get("status") == "completed":
-                    continue
                 name = job.get("name")
+                job_status = job.get("status")
                 if (
                     not isinstance(name, str)
                     or not name
-                    or job.get("status") not in OPEN
+                    or job_status not in (*OPEN, "completed")
                 ):
                     raise Hold("Cannot prove old writers drained")
                 if "publish" not in name.lower():
@@ -271,14 +214,15 @@ def legacy_queue(read, main):
                     r"(?:manual|poll)-registry-publish \(([^ /]+) / .+\)", name
                 )
                 if not match or match[1] not in pending:
+                    if job_status == "completed":
+                        continue
                     raise Hold("Competing publisher has an ambiguous target")
                 recognized = True
-                pending[match[1]] += 1
-            if (
-                old
-                and not recognized
-                and (not jobs or any(job["status"] != "completed" for job in jobs))
-            ):
+                if job_status != "completed":
+                    pending[match[1]] += 1
+            # An old run can be between the last completed poll check and
+            # expansion of its publisher matrix. Wait for it to settle.
+            if old and not recognized:
                 raise Hold("Cannot prove old writers drained before matrix expansion")
     return pending
 
@@ -300,9 +244,7 @@ def inspect(doc, read=get):
     if config:
         if not positive(config["installation"]):
             raise Hold("Missing controller installation")
-        for key, expected in rule_plans(config["app"]).items():
-            rid = positive(config[key])
-            validate_rule(read(ROOT + "/rulesets/" + str(rid)), expected, rid)
+        gate.ledger_details(config, read, owner=True)
         for app in APPS:
             gate.rules(app, doc, read)
     else:
@@ -370,7 +312,9 @@ def inspect(doc, read=get):
         gate.environment(name, identifier, read=read)
         if local and ARCHIVE in assigned:
             raise Hold("Remove cloud configuration before adopting local storage")
-        required = PLACEMENT[name] - ({ARCHIVE} if local else set())
+        # With no archive selected, report the missing policy. Do not direct
+        # an operator to provision cloud credentials for a future local route.
+        required = PLACEMENT[name] - ({ARCHIVE} if local or archive is None else set())
         missing = sorted(required - assigned)
         if missing:
             issues.append("missing-protected-configuration/" + name)
@@ -434,7 +378,23 @@ def main():
     if args.command == "plan":
         render(args.app_id, args.directory)
     else:
-        print(json.dumps(inspect(policy()), indent=2, sort_keys=True))
+        report = inspect(policy())
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if "sealed" in report["routes"].values() and any(
+            item.startswith(
+                (
+                    "legacy-docker-",
+                    "legacy-publisher-",
+                    "missing-protected-configuration/",
+                    "missing-environment/",
+                    "editor-identity-",
+                )
+            )
+            for item in report["configuration_findings"]
+        ):
+            raise SystemExit(
+                "Resolve credential and publisher findings before activating a sealed channel."
+            )
 
 
 if __name__ == "__main__":

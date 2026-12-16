@@ -1,5 +1,6 @@
 import base64
 import json
+import sys
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -59,7 +60,7 @@ def fixture(doc):
     }
     if doc["controller"]:
         controller = doc["controller"]
-        for name, rule in setup.rule_plans(controller["app"]).items():
+        for name, rule in setup.gate.rule_plans(controller["app"]).items():
             key = controller[name]
             data[f"/rulesets/{key}"] = {**rule, **shared, "id": key}
         for a in setup.APPS:
@@ -130,9 +131,9 @@ def test_local_plan_is_data_only(tmp_path, monkeypatch):
     ]
     with pytest.raises(FileExistsError):
         setup.render(991122, dest)
-    for app in (0, True, "201", setup.ISSUER, 15368):
+    for app in (0, True, "201", setup.gate.ISSUER, 15368):
         with pytest.raises(Hold):
-            setup.rule_plans(app)
+            setup.gate.rule_plans(app)
 
 
 @pytest.mark.parametrize(
@@ -169,7 +170,7 @@ def test_full_owner_snapshot(fault):
     if fault == "hidden":
         del ledger["bypass_actors"]
     if fault == "wrong-writer":
-        ledger["bypass_actors"][0]["actor_id"] = setup.ISSUER
+        ledger["bypass_actors"][0]["actor_id"] = setup.gate.ISSUER
     if fault == "force":
         data["/rulesets/60"]["bypass_actors"] = ledger["bypass_actors"]
     if fault == "scope":
@@ -232,6 +233,9 @@ def test_unconfigured_report_and_no_unrelated_data():
     data["/environments/registry-publish/secrets?per_page=100"] = page("secrets", [])
     result = inspect(doc, data)
     assert not result["pin_matches"]
+    assert (
+        setup.ARCHIVE not in result["environments"]["registry-publish"]["missing_names"]
+    )
     assert {
         "missing-environment/archive-ingest",
         "legacy-docker-credentials-still-present",
@@ -473,3 +477,64 @@ def test_only_approved_status_queries(monkeypatch):
         with pytest.raises(Hold):
             setup.get(path + query)
     assert len(requests) == 1 and "GET" in requests[0]
+
+
+@pytest.mark.parametrize("key", ["ledger_rule", "history_rule"])
+def test_hidden_bypass_must_be_checked_by_admin_only(key):
+    doc = config()
+    data = fixture(doc)
+    rid = doc["controller"][key]
+    del data[f"/rulesets/{rid}"]["bypass_actors"]
+    setup.gate.ledger_details(
+        doc["controller"], lambda url: data[url.removeprefix(setup.ROOT)], owner=False
+    )
+    with pytest.raises(Hold, match="bypass"):
+        inspect(doc, data)
+
+
+@pytest.mark.parametrize("job", ["control-plane", "poll-check (fastcrw-aio / main)"])
+def test_old_completed_checks_cannot_substitute_for_publisher_matrix(job):
+    def read(url):
+        if url.endswith("/jobs?per_page=100"):
+            return page("jobs", [{"name": job, "status": "completed"}])
+        rows = (
+            [
+                {
+                    "path": ".github/workflows/control-plane.yml",
+                    "id": 10,
+                    "head_sha": "f" * 40,
+                }
+            ]
+            if "status=in_progress" in url
+            else []
+        )
+        return page("workflow_runs", rows)
+
+    with pytest.raises(Hold, match="matrix expansion"):
+        setup.legacy_queue(read, FLEET)
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "legacy-docker-credentials-still-present",
+        "missing-protected-configuration/registry-publish",
+        "missing-environment/archive-ingest",
+        "editor-identity-unconfigured",
+        "legacy-publisher-drain-unverified",
+        "legacy-publisher-pending/honcho-aio",
+    ],
+)
+def test_owner_inspect_fails_after_printing_sealed_credential_findings(
+    monkeypatch, capsys, issue
+):
+    report = {"routes": {APP: "sealed"}, "configuration_findings": [issue]}
+    monkeypatch.setattr(sys, "argv", ["release_setup", "inspect"])
+    monkeypatch.setattr(setup, "policy", lambda: config())
+    monkeypatch.setattr(setup, "inspect", lambda _: report)
+    with pytest.raises(SystemExit, match="credential"):
+        setup.main()
+    assert json.loads(capsys.readouterr().out) == report
+    report["routes"][APP] = "legacy"
+    setup.main()
+    assert json.loads(capsys.readouterr().out) == report

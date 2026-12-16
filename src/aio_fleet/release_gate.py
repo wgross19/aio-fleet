@@ -18,6 +18,7 @@ from aio_fleet.release_build import policy
 from aio_fleet.release_chain import github, tip
 from aio_fleet.release_owner import REPOSITORY, WORKFLOW
 from aio_fleet.sealed_transfer import _unique
+from aio_fleet.source_evidence import ISSUER
 from aio_fleet.upstream import http_json
 
 ARCHIVE = ".github/workflows/archive-release.yml"
@@ -83,7 +84,7 @@ def enrolled(app, doc):
             }
         )
         != 3
-        or positive(controller["app"]) in (4643060, 15368)
+        or positive(controller["app"]) in (ISSUER, 15368)
         or not positive(controller["installation"])
     ):
         raise Hold("Incomplete reviewed release enrollment")
@@ -158,6 +159,75 @@ def main_rules(read=http_json):
         != {(name, 15368) for name in ("test", "infra", "recovery")}
     ):
         raise Hold("Fleet main check issuer, context or strictness changed")
+
+
+def rule_plans(app_id):
+    if positive(app_id) in (ISSUER, 15368):
+        raise Hold("Require a dedicated ledger App")
+    shared = {
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": {
+            "ref_name": {
+                "include": ["refs/heads/factory-release-" + name for name in APPS],
+                "exclude": [],
+            }
+        },
+    }
+    return {
+        "ledger_rule": {
+            **shared,
+            "name": "Fleet release ledger writer",
+            "bypass_actors": [
+                {
+                    "actor_type": "Integration",
+                    "actor_id": app_id,
+                    "bypass_mode": "always",
+                }
+            ],
+            "rules": [{"type": "creation"}, {"type": "update"}],
+        },
+        "history_rule": {
+            **shared,
+            "name": "Preserve Fleet release history",
+            "bypass_actors": [],
+            "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
+        },
+    }
+
+
+def validate_rule(live, expected, identifier, *, owner=True):
+    """Require owner-visible bypasses at setup. Reject visible drift at runtime."""
+    if (
+        live["id"] != identifier
+        or live.get("source") != REPOSITORY
+        or live.get("source_type") != "Repository"
+        or live["target"] != "branch"
+        or live["enforcement"] != "active"
+        or (
+            (owner or "bypass_actors" in live)
+            and live.get("bypass_actors") != expected["bypass_actors"]
+        )
+        or set(live["conditions"]) != {"ref_name"}
+        or live["conditions"]["ref_name"].get("exclude") != []
+        or sorted(live["conditions"]["ref_name"]["include"])
+        != sorted(expected["conditions"]["ref_name"]["include"])
+        or sorted(r["type"] for r in live["rules"])
+        != sorted(r["type"] for r in expected["rules"])
+        or any(
+            r.get("parameters", {}).get("update_allows_fetch_and_merge", False)
+            is not False
+            for r in live["rules"]
+        )
+    ):
+        raise Hold("Missing or different owner ruleset, bypass or ref restrictions")
+
+
+def ledger_details(config, read, *, owner):
+    for key, expected in rule_plans(config["app"]).items():
+        rid = positive(config[key])
+        live = read(github(REPOSITORY) + "/rulesets/" + str(rid))
+        validate_rule(live, expected, rid, owner=owner)
 
 
 def rules(app, doc, read=http_json):
@@ -265,6 +335,7 @@ def gate(app, workflow, purpose, *, approved=False, read=http_json):
     check_root()
     fleet, run = check_context(workflow, os.environ, read)
     rules(app, doc, read)
+    ledger_details(doc["controller"], read, owner=False)
     name = CONTROL if purpose == "control" else ROLES[purpose]
     identifier = {
         "control": doc["controller"]["environment"],
