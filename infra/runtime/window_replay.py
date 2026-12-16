@@ -1,4 +1,4 @@
-"""Read-only diagnostics for two immutable rehearsal runs. Never issue release receipts."""
+"""Read-only diagnostics for the immutable FastCRW rehearsal. Never issue release receipts."""
 
 import hashlib
 import json
@@ -14,7 +14,7 @@ from aio_fleet.baselines import docker
 from aio_fleet.candidate_rehearsal import LOCAL, inspect_candidate
 from aio_fleet.promotion import Hold
 
-RUNS = {"current": "49845270405", "previous": "49838641417"}
+RUNS = {"current": "49845270405"}
 ROOT = Path(__file__).resolve().parent
 
 
@@ -86,7 +86,7 @@ def main():
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
         and os.environ.get("GITHUB_REPOSITORY") == "wgross19/aio-fleet"
         and os.environ.get("GITHUB_REF")
-        == "refs/heads/test/closed-window-layouts-20261216"
+        == "refs/heads/test/closed-window-health-20261216"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
         and not any(
@@ -96,33 +96,14 @@ def main():
     )
     app = os.environ["APP"]
     arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
-    require(arch == os.environ["ARCH"])
+    require(app == "fastcrw-aio" and arch == os.environ["ARCH"] == "amd64")
     scratch = Path(os.environ["RUNNER_TEMP"])
     data = json.loads((ROOT / "window_inputs.json").read_bytes())[app][arch]
     current = subject(data["current"], "current", app, arch, scratch)
-    docker("tag", current, "settings:local")
-    if app != "fastcrw-aio":
-        previous = subject(data["previous"], "previous", app, arch, scratch)
-        require(previous != current)
-        docker("tag", previous, "previous:local")
-        docker("tag", current, "upgrade:local")
-    print("Bound settings image", app, arch, current, flush=True)
-    if app == "gbrain-aio":
-        subprocess.run(
-            [sys.executable, str(ROOT / "schema_replay.py"), "351"], check=True
-        )
-        # The saved-template probe takes its single image from previous:local.
-        docker("tag", current, "previous:local")
-        subprocess.run([sys.executable, str(ROOT / "migration_replay.py")], check=True)
-    else:
-        if app == "honcho-aio":
-            subprocess.run(
-                [sys.executable, str(ROOT / "migration_replay.py")], check=True
-            )
-        subprocess.run([sys.executable, str(ROOT / "settings_replay.py")], check=True)
-    require(docker("image", "inspect", "-f", "{{.Id}}", "settings:local") == current)
-    subprocess.run([sys.executable, str(ROOT / "capacity.py")], check=True)
-    print("Verified native settings and capacity", app, arch, current, flush=True)
+    docker("tag", current, "compat:local")
+    require(docker("image", "inspect", "-f", "{{.Id}}", "compat:local") == current)
+    subprocess.run([sys.executable, str(ROOT / "fastcrw_upgrade.py")], check=True)
+    print("Verified exact FastCRW image", current, flush=True)
 
 
 if __name__ == "__main__":

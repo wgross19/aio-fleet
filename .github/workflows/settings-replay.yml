@@ -1,4 +1,4 @@
-name: Verify exact saved settings and interruption recovery
+name: Verify Docker health and retained FastCRW settings
 # Diagnostic branch only. These job outputs are never release receipts.
 on:
   workflow_dispatch: {}
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   replay:
-    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/test/closed-window-layouts-20261216' && github.actor == 'wgross19' && github.run_attempt == 1
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/test/closed-window-health-20261216' && github.actor == 'wgross19' && github.run_attempt == 1
     strategy:
       fail-fast: false
       matrix:
@@ -16,34 +16,12 @@ jobs:
             arch: amd64
             runner: ubuntu-24.04
             current: "17023287247"
-            previous: ""
-          - app: gbrain-aio
-            arch: amd64
-            runner: ubuntu-24.04
-            current: "17021871938"
-            previous: "17018083792"
-          - app: gbrain-aio
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            current: "17022233346"
-            previous: "17019188832"
-          - app: honcho-aio
-            arch: amd64
-            runner: ubuntu-24.04
-            current: "17023555259"
-            previous: "17019766399"
-          - app: honcho-aio
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            current: "17023530190"
-            previous: "17019606853"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       APP: ${{ matrix.app }}
       ARCH: ${{ matrix.arch }}
       CURRENT_ID: ${{ matrix.current }}
-      PREVIOUS_ID: ${{ matrix.previous }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -62,11 +40,7 @@ jobs:
           set -euo pipefail
           [[ "$CURRENT_ID" =~ ^[0-9]+$ ]]
           gh api "repos/wgross19/aio-fleet/actions/artifacts/$CURRENT_ID/zip" > "$RUNNER_TEMP/current.zip"
-          if [[ -n "$PREVIOUS_ID" ]]; then
-            [[ "$PREVIOUS_ID" =~ ^[0-9]+$ ]]
-            gh api "repos/wgross19/aio-fleet/actions/artifacts/$PREVIOUS_ID/zip" > "$RUNNER_TEMP/previous.zip"
-          fi
-      - name: Check image identity, interrupt migrations, restore and test saved settings
+      - name: Check image identity, Docker health, saved settings and recovery
         env:
           PYTHONPATH: ${{ github.workspace }}/src
         run: |
