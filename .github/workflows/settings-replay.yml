@@ -28,7 +28,7 @@ jobs:
             runner: ubuntu-24.04-arm
         include:
           - app: fastcrw-aio
-            sha: 831cdc482279f42e6bebb883c396e6967a43dc29
+            sha: 6eceb2516423129a1fea4b330ec846edd66de472
           - app: gbrain-aio
             sha: 37319e9f87f172fed1b14826dd6de0de178db9e8
           - app: honcho-aio
