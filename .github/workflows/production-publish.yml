@@ -13,9 +13,9 @@ on:
         required: true
         type: choice
         default: status
-        options: [status, inventory, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, recover]
+        options: [status, inventory, catalog-check, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, release, catalog-pr, merge-catalog, finish, recover]
       reservation:
-        description: Active release key for source, release and promotion
+        description: Active release key from source-pr through finish
         type: string
       source_pr:
         description: Source PR number from merge-source through bind-source
@@ -28,6 +28,9 @@ on:
         type: string
       smoke_run:
         description: Completed public pulls run for verify-smoke
+        type: string
+      catalog_pr:
+        description: Catalog PR number for merge-catalog and finish
         type: string
       recover:
         description: Exact reviewed ledger commit for a stopped writer
@@ -43,6 +46,7 @@ env:
   RELEASE_PR: ${{ inputs.release_pr }}
   ARCHIVE_RUN: ${{ inputs.archive_run }}
   SMOKE_RUN: ${{ inputs.smoke_run }}
+  CATALOG_PR: ${{ inputs.catalog_pr }}
   RECOVERY_HEAD: ${{ inputs.recover }}
   PYTHONPATH: src
   FLEET_ACTIVE_POLICY: ${{ vars.FLEET_ACTIVE_POLICY }}
@@ -97,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLEET_LEDGER_PRIVATE_KEY: ${{ secrets.FLEET_LEDGER_PRIVATE_KEY }}
-          FLEET_EDITOR_KEY: ${{ contains(fromJSON('["source-pr","merge-source","release-pr","merge-release"]'), inputs.operation) && secrets.AIO_FLEET_APP_PRIVATE_KEY || '' }}
+          FLEET_EDITOR_KEY: ${{ contains(fromJSON('["source-pr","merge-source","release-pr","merge-release","release","catalog-pr","merge-catalog"]'), inputs.operation) && secrets.AIO_FLEET_APP_PRIVATE_KEY || '' }}
           FLEET_EDITOR_INSTALLATION: ${{ secrets.AIO_FLEET_APP_INSTALLATION_ID }}
         run: python -P -m aio_fleet.release_dispatch control
   promote:

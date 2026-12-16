@@ -221,6 +221,28 @@ class Ledger:
 
     def close(self, key, state):
         active = self._active(key, state)
+        if "initial" in self.data:
+            records = active.get("records", {})
+            if (
+                not self.data.get("writer")
+                or not all(
+                    records.get(k)
+                    for k in (
+                        "source",
+                        "build",
+                        "evidence",
+                        "distribution",
+                        "smoke",
+                        "github_release",
+                        "listing",
+                    )
+                )
+                or records["github_release"]["source"] != state["main_sha"]
+                or records["github_release"]["tag"] != state["version"]
+                or not records["listing"].get("catalog")
+                or not records["listing"].get("feed")
+            ):
+                raise Hold("Missing protected closing evidence")
         image = active["image"]
         tags = (state["version"],)
         if image and ("tags" in image or active.get("records")):

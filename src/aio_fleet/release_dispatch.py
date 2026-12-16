@@ -11,6 +11,7 @@ from aio_fleet import production_publish as publish
 from aio_fleet import release_api as api
 from aio_fleet import release_controller as control
 from aio_fleet import release_gate as guard
+from aio_fleet import release_listing as listing
 from aio_fleet import release_origin as origin
 from aio_fleet import release_readback as public
 from aio_fleet import release_smoke as smoke
@@ -28,13 +29,16 @@ from aio_fleet.release_ledger import Ledger
 from aio_fleet.release_owner import REPOSITORY, WORKFLOW
 from aio_fleet.upstream import http_json
 
-OBSERVE = {"status", "inventory"}
-VERSIONED = control.EDIT | {"bind-source", "promote", "verify-smoke"}
+OBSERVE = {"status", "inventory", "catalog-check"}
+VERSIONED = (
+    control.EDIT | listing.OPERATIONS | {"bind-source", "promote", "verify-smoke"}
+)
 PR_IDS = {
     "SOURCE_PR": {"merge-source", "release-pr", "merge-release", "bind-source"},
     "RELEASE_PR": {"merge-release", "bind-source"},
     "ARCHIVE_RUN": {"promote"},
     "SMOKE_RUN": {"verify-smoke"},
+    "CATALOG_PR": {"merge-catalog", "finish"},
 }
 
 
@@ -48,6 +52,7 @@ class Request:
     second: int | None
     archive: int | None
     smoke: int | None = None
+    catalog: int | None = None
 
 
 def request(env):
@@ -130,6 +135,18 @@ def summary(ledger, doc):
 
 def preflight(ledger, doc, fleet, req):
     fence(ledger, req)
+    if req.op in listing.OPERATIONS:
+        prepared = listing.prepare(ledger, doc, req)
+        print("Verified", req.op, "for", req.key)
+        if req.op == "release":
+            print(
+                "Release",
+                prepared["expected"]["name"],
+                prepared["expected"]["target_commitish"],
+            )
+        else:
+            print(json.dumps(prepared, sort_keys=True))
+        return listing.pin(req.op, prepared)
     if req.op == "verify-smoke":
         record = public_record(ledger, doc, fleet, req)
         print("Public pull evidence", record["run"]["id"], sorted(record["receipts"]))
@@ -215,6 +232,10 @@ def observe(repo, req):
     doc = policy()
     ledger = Ledger(repo)
     print(json.dumps(summary(ledger, doc), sort_keys=True))
+    if req.op == "catalog-check":
+        print(
+            "Observed public listing", json.dumps(listing.current(repo), sort_keys=True)
+        )
     if req.op == "inventory":
         if ledger.head:
             raise Hold("Initial inventory applies only before bootstrap")
@@ -290,6 +311,8 @@ def main(stage):
             )
         elif req.op == "verify-smoke":
             result = bind_public(ledger, doc, fleet, run, req, expected)
+        elif req.op in listing.OPERATIONS:
+            result = listing.execute(ledger, doc, fleet, run, req, expected)
         else:
             result = control.control(
                 ledger,

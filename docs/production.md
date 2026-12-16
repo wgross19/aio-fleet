@@ -125,6 +125,40 @@ all eight tags again. It binds the observations without registry write
 permission. The default `trial` uses one historical FastCRW image and
 cannot qualify a release.
 
+## Release and verify the catalog
+
+Keep the same reservation through all four operations. The controller
+rechecks both registries, the source commit and the bound public smoke
+record. The editor token is limited to the application or the catalog
+repository for a single operation. No registry credentials are supplied.
+
+| Operation | Additional input | Acceptance requirement |
+|---|---|---|
+| `release` | None | Create the stable GitHub release once at the approved commit with cumulative notes. Verify the tag, latest release ID, bot, body and target. |
+| `catalog-pr` | None | Prepare the exact XML and any changed icon through a signed bot PR on the current catalog base. |
+| `merge-catalog` | Catalog PR number | Verify the complete tree, protected validator workflow, PR job and reviewed head before squash merge. |
+| `finish` | Same catalog PR number | Verify the merged tree, separate push validation, current assets, fresh primary feed and live image tags before recording success. |
+
+Wait for the catalog check on each commit. If an unrelated change lands
+before merge, open a new proposal from the new base and verify it separately.
+The controller never force-pushes the old branch. A later commit may follow
+the completed merge if ancestry, protection and all application files still
+verify. A changed catalog validator requires review of its new blob ID.
+
+The primary Community Applications feed must be fresh, include the exact
+template URL and have a scan timestamp at or after the merge. The verifier
+checks the app identity, categories, links, settings and field values. It
+downloads the public XML and icon separately and compares the entire files.
+If the feed omits the change notes, the receipt identifies the linked XML
+as their source. A mirror, stale listing or network error leaves the release
+open. Wait for propagation and dispatch `finish` again. A failure in
+preflight has no writer to recover.
+
+Use `catalog-check` for an independent read-only comparison of the current
+catalog main, protected validator and served files. This operation can run
+before enrollment and cannot close a release. Only `finish` advances the
+published version and the last successful window after a distribution.
+
 ## Stop and resume
 
 When a dispatch loses a response, read `status`, the exact ledger commit,
