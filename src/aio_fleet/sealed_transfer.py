@@ -1,8 +1,8 @@
 """Transfer a qualified OCI graph under a cooperative lock, with no builder.
 
 Only a trusted controller can supply the independent envelope pin, live
-authority callback and pre-existing ledger reservation. No job enables this
-in production. The caller must also exclude all writers outside this lock.
+authority callback and pre-existing ledger reservation. The protected release
+controller requires explicit enrollment. Retire writers outside this lock.
 """
 
 import base64
@@ -22,8 +22,9 @@ from aio_fleet.promotion import Hold, Skopeo, Target
 from aio_fleet.public_release import DIGEST, decide
 from aio_fleet.publisher_policy import destinations
 from aio_fleet.qualified_transfer import INDEX, compare_blobs, digest, encode, hash_file
+from aio_fleet.registry_transport import LOCAL as HOSTS
+from aio_fleet.registry_transport import Transport
 from aio_fleet.release_ledger import Ledger
-from aio_fleet.registry_transport import LOCAL as HOSTS, Transport
 
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 LOCAL = ("127.0.0.1:5111/factory/sealed", "127.0.0.1:5112/factory/sealed")

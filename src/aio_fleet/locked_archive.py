@@ -19,6 +19,7 @@ from aio_fleet import previous_image
 from aio_fleet.archive_audit import MAX_TAR
 from aio_fleet.archive_stack import PREFIX, REPLICATOR, role_name, validate
 from aio_fleet.evidence_store import EvidenceStore, _canonical
+from aio_fleet.field_evidence import verify_retained
 from aio_fleet.manifest import load_manifest
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, decide
@@ -404,7 +405,7 @@ def restore(vault, store, repo, key, root):
     )
 
 
-def export_rescue(store, repo, key, receipt, versions):
+def export_rescue(store, repo, key, receipt, versions, attestor):
     """Recreate both OCI layouts without cloud access, Docker or publication."""
     if (
         receipt["origin"] != "rescue"
@@ -421,6 +422,7 @@ def export_rescue(store, repo, key, receipt, versions):
         or receipt["objects"] != len(data["objects"]) + 1
     ):
         raise Hold("Unexpected rescue inventory")
+    verified = verify_retained(store, repo, envelope, proof, attestor)
     out = store.root / "images"
     if out.exists() or out.is_symlink():
         raise Hold("Use a fresh private rescue directory")
@@ -446,6 +448,7 @@ def export_rescue(store, repo, key, receipt, versions):
     return {
         "candidate": [envelope["index"], count],
         "previous": [envelope["previous"]["dockerhub"], len(old)],
+        "qualification": verified,
     }
 
 
@@ -462,11 +465,18 @@ if __name__ == "__main__":
     parser.add_argument("size", type=int)
     parser.add_argument("out", type=Path)
     parser.add_argument(
+        "--attestor",
+        type=Path,
+        help="Independently pinned Ed25519 public key without a comment",
+    )
+    parser.add_argument(
         "--export-images",
         metavar="REPLICA_VERSIONS",
         help="Expected backup version hash from the independent custody receipt",
     )
     args = parser.parse_args()
+    if (args.attestor is None) != (args.export_images is None):
+        parser.error("Use --attestor together with --export-images")
     role = Vault(
         json.loads(args.config.read_text(), object_pairs_hook=_unique),
         args.policy,
@@ -484,6 +494,11 @@ if __name__ == "__main__":
     )
     if args.export_images:
         receipt["images"] = export_rescue(
-            store, repo, args.reservation, receipt, args.export_images
+            store,
+            repo,
+            args.reservation,
+            receipt,
+            args.export_images,
+            args.attestor.read_text().strip(),
         )
     print(json.dumps(receipt, indent=2))

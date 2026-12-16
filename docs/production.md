@@ -128,11 +128,35 @@ export PYTHONPATH=src
 python -P -m aio_fleet.qualification_packet "$APP" "$BUILD" "$RESERVATION" "$PACKET"
 ```
 
+The command outputs the candidate index, native manifest and runtime
+configuration digests. It also reconstructs `candidate/` from the verified
+build bytes. Compare the OCI index with `form.json` independently.
+
+```sh
+set -euo pipefail
+skopeo inspect --raw "oci:$PACKET/candidate:sealed" | sha256sum
+```
+
+Use a fresh isolated test host for each supported architecture. Verify its
+runtime image ID against the configuration digest for that platform. Keep
+the layout, original ZIPs under `evidence/`, form and output together until
+backup recovery passes. Never load the prior build into a user's container.
+If collection stops, discard the incomplete packet and use a new directory.
+
 Exercise the exact images using disposable data and the historical templates.
 Record real measurements and independent evidence hashes in a copy of
 `form.json`. Never put secrets, database content or private diagnostic details
 in this form. Review the candidate digests, signed source, field results and
 recovery observations before signing.
+
+Use the literal value `passed` only for checks that actually passed.
+For each receipt use the SHA-256 of the independent evidence, prefixed
+with `sha256:`. Retain private supporting records separately. Enter
+`measured_at` with an explicit time zone after the build finishes. Ingest
+within 72 hours of that observation and before build artifacts expire.
+Use integer workload counters, at least two concurrent requests, nonzero
+records and peak usage, and zero errors. A passing small synthetic trial
+cannot substitute for representative measurements.
 
 ```bash
 python -P -m aio_fleet.field_evidence filled.json --output request

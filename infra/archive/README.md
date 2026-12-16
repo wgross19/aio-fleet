@@ -132,7 +132,11 @@ GitHub and the primary account. Keep a trusted copy of the corresponding
 Fleet source, dependencies, manifest, signed results and cloud configuration
 available to the recovery operator. Record the approved configuration hash,
 app, reservation, `inventory` pair and `versions` hash for that exact replica
-restore. Do not infer the previous image from the newest version number.
+restore. Keep the independently approved public key from that release in
+`$ATTESTOR`, a local file containing the Ed25519 public key without a comment.
+Never use a key supplied by the recovered bundle. Keep the signing key
+off the recovery machine. Do not infer the previous image from the newest
+version number.
 
 On an isolated machine, use a trusted offline copy of Fleet and AWS CLI v2.
 Sign in as the backup operator and assume `aio-fleet-evidence-rescue` with
@@ -144,11 +148,17 @@ private output directory with an existing parent.
 
 ```sh
 python -m aio_fleet.locked_archive "$CONFIG" "$POLICY" "$SESSION" "$APP" \
-  "$RESERVATION" "$INVENTORY" "$BYTES" "$OUT" --export-images "$VERSIONS"
+  "$RESERVATION" "$INVENTORY" "$BYTES" "$OUT" \
+  --export-images "$VERSIONS" --attestor "$ATTESTOR"
 ```
 
 The export requires the independently recorded hash of the backup version
-set. It rehashes both graphs and makes both layouts available together under
+set. The verifier checks the signed source record, reconstructs the native
+build from the original ZIPs and compares the complete provenance, workload,
+runtime labels and tested digests. It uses the archived observations taken
+at qualification. This does not issue a fresh approval. No hosted workflow
+or registry access is needed. The verifier rehashes both graphs and makes
+both layouts available together under
 `$OUT/images`. A mismatch leaves no new export. Inspect the exact original
 manifest bytes offline and compare to the reported index digests.
 
@@ -158,7 +168,7 @@ skopeo inspect --raw "oci:$OUT/images/candidate:sealed" | sha256sum
 skopeo inspect --raw "oci:$OUT/images/previous:previous" | sha256sum
 ```
 
-Omitting `--export-images` recovers only the content-addressed evidence
+Omitting both optional flags recovers only the content-addressed evidence
 store and prints a receipt. The backup verifier, the independent operator
 and the primary consumer each receive distinct local bindings. Only the
 primary consumer can make a production binding. The ingest role cannot

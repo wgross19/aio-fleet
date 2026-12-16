@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_locked_archive import APP, KEY, PLATFORM, Service, bundle
+from test_offline_qualification import signed_bundle
 from test_release_rollback import fixture
 
 from aio_fleet import locked_archive as cloud
@@ -76,7 +77,7 @@ def test_no_archive_writes_before_prior_is_verified(tmp_path, fault):
     ["version", "wrong_reader", "damaged", "receipt", "symlink", "partial", None],
 )
 def test_two_offline_images_after_primary_loss(tmp_path, monkeypatch, fault):
-    args = bundle(tmp_path)
+    args, public = signed_bundle(tmp_path)
     _, repo, key = args[:3]
     remote = Service()
     pin = cloud.save(remote.open(), *args)
@@ -115,7 +116,9 @@ def test_two_offline_images_after_primary_loss(tmp_path, monkeypatch, fault):
         monkeypatch.setattr(old, "hash_file", lambda file: "0" * 64)
 
     def export():
-        return cloud.export_rescue(fresh, repo, key, receipt, record["versions"])
+        return cloud.export_rescue(
+            fresh, repo, key, receipt, record["versions"], public
+        )
 
     if fault is not None:
         with pytest.raises((Hold, OSError)):
@@ -124,6 +127,7 @@ def test_two_offline_images_after_primary_loss(tmp_path, monkeypatch, fault):
         return
 
     report = export()
+    assert report["qualification"]["artifacts"] == 2
     assert not backup.uploads
     assert not (fresh.root / "bindings" / f"production-{APP}-{KEY}").exists()
     for name, expected, ref in (

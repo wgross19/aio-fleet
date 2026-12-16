@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from aio_fleet.archive_audit import BUILD, MAX_TAR, checked_zip
 from aio_fleet.candidate_rehearsal import RUNNERS
-from aio_fleet.evidence_store import _canonical
+from aio_fleet.evidence_store import EvidenceStore, _canonical
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, SHA
 from aio_fleet.qualified_transfer import assemble, digest
@@ -323,3 +323,35 @@ def collect(store, repo, release, run, observed, fetch=download):
         "measurements": workloads,
         "artifacts": raw_pins,
     }, objects
+
+
+def replay_native(store, repo, build):
+    """Reassemble pinned native ZIPs in an isolated scratch store, never refetch."""
+    run = positive(build["identity"]["id"])
+    release = {name: build[name] for name in ("reservation", "source", "version")}
+    observed = build["identity"]
+    jobs, names = requirements(run, {repo.name: platform_names(repo)})
+    if (
+        set(observed["jobs"]) != set(jobs)
+        or set(observed["artifacts"]) != set(names)
+        or set(build["artifacts"]) != set(names)
+        or build["repo"] != repo.github_repo
+        or not SHA.fullmatch(observed["fleet"])
+        or build["build_run"] != str(run)
+    ):
+        raise Hold("Wrong retained qualification identity")
+    for name, maximum in names.items():
+        pin = observed["artifacts"][name]
+        if (
+            not DIGEST.fullmatch(pin["digest"])
+            or not 0 < positive(pin["size"]) <= maximum
+            or build["artifacts"][name] != [pin["digest"], pin["size"]]
+        ):
+            raise Hold("Different retained artifact")
+
+    def local_only(_, pin):
+        return store.verify(pin["digest"], pin["size"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = EvidenceStore(Path(tmp) / "isolated")
+        return collect(scratch, repo, release, run, observed, fetch=local_only)
