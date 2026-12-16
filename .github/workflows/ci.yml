@@ -131,3 +131,96 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
             --tmpfs /run/fleet-credentials:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700 \
             archive-worker:test selftest
+
+  archive-proof:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/fleet-proof-f4396de' && github.repository == 'wgross19/aio-fleet' && github.actor == 'wgross19'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify all worker and factory inputs against the reviewed tree
+        run: |
+          set -euo pipefail
+          git cat-file -e 'f4396dec961d54a6b1eaeb3466b855f13bf94661^{commit}'
+          git diff --exit-code f4396dec961d54a6b1eaeb3466b855f13bf94661 HEAD -- . ':(exclude).github/workflows/ci.yml' ':(exclude).github/archive-proof/'
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13'
+      - name: Install the hash-pinned runtime
+        run: >-
+          python -I -m pip install --no-deps --no-cache-dir --only-binary=:all: --require-hashes -r .github/production/requirements.txt
+      - name: Verify visible release controls with the read-only job identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python -BP - <<'PY'
+          from hashlib import sha256
+          from aio_fleet import release_gate as gate
+          from aio_fleet.upstream import http_json
+          from aio_fleet.release_chain import github
+          repo = github(gate.REPOSITORY)
+          ids = {r["name"]:r["id"] for r in http_json(repo + "/rulesets?per_page=100")}
+          settings = {"ledger_rule":ids["Fleet release ledger writer"],
+                      "history_rule":ids["Preserve Fleet release history"]}
+          rule = http_json(repo + "/rulesets/" + str(settings["ledger_rule"]))
+          if "bypass_actors" in rule:
+              actor, = rule["bypass_actors"]
+              settings["app"] = int(actor["actor_id"])
+              assert sha256(str(settings["app"]).encode()).hexdigest() == "d3ac72c3b9903f395f5599a2a2e075211c7c7b9c818ec514486cb91d74705a87"
+          else:
+              # The owner independently verifies bypass lists hidden from Actions.
+              settings["app"] = 1
+          gate.ledger_details(settings, http_json, owner=False)
+          for app in gate.APPS:
+              gate.rules(app, {"controller":settings})
+          print("Verified the effective branch rules and visible ledger settings")
+          for name in ("archive-ingest","archive-recovery","registry-publish","release-control"):
+              gate.environment(name, http_json(repo + "/environments/" + name)["id"])
+          print("Verified four protected owner review gates")
+          PY
+      - name: Build a synthetic signed test case
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: 'pytest>=9,<10' 'defusedxml==0.7.1' 'PyYAML==6.0.3'
+          PYTHONPATH=src python -BP .github/archive-proof/make.py
+          python -IB - "$RUNNER_TEMP/trial.sh" <<'PY'
+          import sys, json, pathlib
+          root = pathlib.Path(".github/archive-proof")
+          template = (root / "run.sh").read_text()
+          lab = (root / "lab.py").read_text()
+          doc = (root / "fixture").read_text()
+          assert len(json.loads(doc)[4]) == 21
+          assert "\n" not in doc and "PRIVATE KEY" not in doc
+          assert "PY" not in lab.splitlines() and "__FIXTURE__" not in lab
+          script = template.replace("__PY__", lab).replace("__FIXTURE__", doc)
+          pathlib.Path(sys.argv[1]).write_text(script)
+          PY
+          bash -n "$RUNNER_TEMP/trial.sh"
+      - name: Prepare the isolated archive test client
+        run: bash .github/scripts/public-container-reads.sh
+      - name: Check the pinned base through the public OCI client
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$REGISTRY_AUTH_FILE"
+          test "$REGISTRY_AUTH_FILE" = "$DOCKER_CONFIG/config.json"
+          ref=203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126
+          skopeo inspect --raw "docker://docker.io/dub19/aio-base@sha256:$ref" > "$RUNNER_TEMP/index"
+          echo "$ref  $RUNNER_TEMP/index" | sha256sum -c -
+          docker buildx version
+      - name: Build the reviewed worker and pull the pinned isolated store
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --iidfile "$RUNNER_TEMP/worker" -f infra/unraid/Worker.Dockerfile .
+          docker pull --platform linux/amd64 chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+      - name: Exercise cold recovery, retry, read-only credentials and corruption detection offline
+        run: |
+          set -euo pipefail
+          sudo -- /bin/bash "$RUNNER_TEMP/trial.sh" "$(cat "$RUNNER_TEMP/worker")"
