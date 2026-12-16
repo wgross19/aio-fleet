@@ -112,6 +112,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$(mktemp -d "$RUNNER_TEMP/fleet-public.XXXXXXXX")"
+          printf '%s\n' '{"auths":{}}' > "$config/config.json"
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s/config.json\n' "$config" "$config" >> "$GITHUB_ENV"
       - name: Rehearse isolated PostgreSQL and Redis recovery
         run: |
           set -euo pipefail
@@ -140,7 +148,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify all worker and factory inputs against the reviewed tree
         run: |
           set -euo pipefail
@@ -201,6 +209,24 @@ jobs:
           pathlib.Path(sys.argv[1]).write_text(script)
           PY
           bash -n "$RUNNER_TEMP/trial.sh"
+      - name: Isolate public container reads from runner credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$(mktemp -d "$RUNNER_TEMP/fleet-public.XXXXXXXX")"
+          printf '%s\n' '{"auths":{}}' > "$config/config.json"
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s/config.json\n' "$config" "$config" >> "$GITHUB_ENV"
+      - name: Check the pinned base through the public OCI client
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$REGISTRY_AUTH_FILE"
+          test "$REGISTRY_AUTH_FILE" = "$DOCKER_CONFIG/config.json"
+          ref=203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126
+          skopeo inspect --raw "docker://docker.io/dub19/aio-base@sha256:$ref" > "$RUNNER_TEMP/index"
+          echo "$ref  $RUNNER_TEMP/index" | sha256sum -c -
+          docker buildx version
       - name: Build the reviewed worker and pull the pinned isolated store
         run: |
           set -euo pipefail
