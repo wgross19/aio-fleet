@@ -67,6 +67,38 @@ def test_native_gate_uses_one_build_for_every_stage():
     ]
 
 
+def test_use_matching_wrapper_for_all_saved_layouts(trial):
+    def ref(name, job):
+        return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"][
+            job
+        ]
+
+    history = ref("gbrain-history.yml", "upgrade")
+    saved = ref("migration-replay.yml", "replay")["strategy"]["matrix"]["include"]
+    assert history["steps"][1]["with"]["ref"] == next(
+        s["sha"] for s in saved if s["app"] == "gbrain-aio"
+    )
+    prior = (RUNTIME / "gbrain-history.sh").read_text()
+    assert set(trial.HISTORICAL) == {"amd64", "arm64"}
+    assert all(
+        re.fullmatch("[0-9a-f]{64}", pin) and pin in prior
+        for pin in trial.HISTORICAL.values()
+    )
+
+
+def test_named_client_keeps_its_scope(trial, monkeypatch):
+    calls = []
+
+    def register(*args):
+        calls.append(args)
+        return "Client ID: temporary\nClient Secret: ephemeral"
+
+    monkeypatch.setattr(trial, "gcli", register)
+    assert trial.client("fixture", "my-brain") == ["temporary", "ephemeral"]
+    (args,) = calls
+    assert args[args.index("--source") + 1] == "my-brain"
+
+
 def test_historical_recreation_checks_source_and_configuration():
     script = (RUNTIME / "gbrain-history.sh").read_text()
     assert script.count('start "$candidate"\n  verify_identity') == 2

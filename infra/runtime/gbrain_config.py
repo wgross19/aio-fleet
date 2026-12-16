@@ -126,14 +126,18 @@ def boot(image, paths, env, online=False):
         docker("rm", "-v", name)
 
 
-def source_identity(name):
-    doc = json.loads(gcli(name, "sources", "writer", "status", "default", "--json"))
+def source_identity(name, source="default", *, scheduled=False):
+    doc = json.loads(gcli(name, "sources", "writer", "status", source, "--json"))
     (binding,) = doc["bindings"]
     require(
         binding["local_path"] == "/source/brain"
-        and binding["source_id"] == "default"
+        and binding["source_id"] == source
         and binding["owner_host_id"] == doc["local_host_id"]
-        and doc["onboarding"]["sources"][0]["state"] == "ready",
+        and binding["state"] == "active"
+        and [
+            r["state"] for r in doc["onboarding"]["sources"] if r["source_id"] == source
+        ]
+        == ["ready"],
         "Writer not ready",
     )
     docker(
@@ -145,9 +149,17 @@ def source_identity(name):
         set -- /source/.gbrain-owner-*.json
         test "$#" = 1 && test -s "$1" && test ! -L "$1"
         cmp -s "$1" /data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
-        test ! -e /run/gbrain-aio/scheduled
     """,
     )
+    timer = docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        "if test -e /run/gbrain-aio/scheduled; then echo yes; else echo no; fi",
+    )
+    if scheduled is not None:
+        require(timer == ("yes" if scheduled else "no"), "Unexpected scheduling policy")
     return (
         doc["brain_id"],
         binding["worktree_id"],
@@ -163,14 +175,14 @@ def source_identity(name):
     )
 
 
-def client(name):
+def client(name, source="default"):
     data = gcli(
         name,
         "auth",
         "register-client",
         "config-check",
         "--source",
-        "default",
+        source,
         "--scopes",
         "read write",
         "--token-endpoint-auth-method",
@@ -181,7 +193,7 @@ def client(name):
     ]
 
 
-def mcp(name, pair, phase):
+def mcp(name, pair, phase, source="default"):
     start = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -239,12 +251,12 @@ def mcp(name, pair, phase):
         require(code == 200, "Unexpected MCP status")
         return rpc_result(raw, n)
 
-    if phase == "after":
+    if phase in ("after", "again"):
         previous = call(
             2,
             "get_page",
-            slug="trial-before",
-            source_id="default",
+            slug="trial-before" if phase == "after" else "trial-after",
+            source_id=source,
             include_content=True,
         )
         require(
@@ -260,12 +272,12 @@ def mcp(name, pair, phase):
         "put_page",
         slug=slug,
         content=text,
-        source_id="default",
+        source_id=source,
         request_id=str(uuid.uuid4()),
         content_origin="tool_output",
     )
     require(not written.get("isError"), "Scoped MCP write failed")
-    read = call(4, "get_page", slug=slug, source_id="default", include_content=True)
+    read = call(4, "get_page", slug=slug, source_id=source, include_content=True)
     require(
         not read.get("isError")
         and "amberwing463" in str(read)
@@ -416,10 +428,149 @@ sys.exit(0 if cfg.get("embedding_model")=="ollama:embeddinggemma" and
         )
 
 
+# The newest public manual image. Use the exact platform objects also replayed
+# by gbrain-history.sh. This additional exercise starts with a working named
+# source, a deliberate default elsewhere and an already issued client.
+HISTORICAL = {
+    "amd64": "0a6567426e9fc7c5c3a0948973e09d1e3c7f75b8e8b6b015c7dfef4408a90843",
+    "arm64": "b2ee4b25ad067985eb0fde15d4e1eb06f2b38a59302c3d16832bbad565e9c17a",
+}
+
+
+def legacy_identity(name, source, *, old=False):
+    return (
+        *source_identity(name, source, scheduled=None if old else True),
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "postgres",
+            "psql",
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            "gbrain",
+            "-c",
+            "SELECT id,local_path,config->>'federated',archived FROM sources ORDER BY id;"
+            "SELECT key,value FROM config WHERE key IN ('sources.default','embedding_query_prefix') ORDER BY key",
+        ),
+    )
+
+
+def legacy(image, arch, stack):
+    old = "dub19/gbrain-aio@sha256:" + HISTORICAL[arch]
+    docker("pull", "-q", old)
+    require(
+        docker("image", "inspect", "-f", "{{.Architecture}}", old) == arch,
+        "Wrong historical platform",
+    )
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {**Brain().env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
+    source = "my-brain"
+    with boot(old, paths, env) as name:
+        # Operator setup on disposable volumes. The original wrapper served
+        # HTTP with its empty library still unbound. Preserve the parent
+        # record issued by GBrain itself before retiring the old container.
+        print("Establishing named source on historical image", arch, flush=True)
+        docker("exec", name, "chown", "99:100", "/source")
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "gbrain",
+            "sh",
+            "-ec",
+            r"""
+            cd /source/brain
+            test ! -e .gbrain-owner.json
+            if test ! -d .git; then git init -q -b main; fi
+            printf '%s\n' '---' 'title: Origin' 'type: note' '---' '# Origin' > origin.md
+            git add origin.md
+            git -c user.name=fixture -c user.email=fixture@invalid.local commit -qm origin
+            mkdir /data/aio/gbrain-home/secondary
+            echo test >/data/aio/gbrain-home/secondary/initial.md
+        """,
+        )
+        gcli(
+            name, "sources", "add", source, "--path", "/source/brain", "--no-federated"
+        )
+        gcli(
+            name,
+            "sources",
+            "add",
+            "secondary",
+            "--path",
+            HOME + "/secondary",
+            "--no-federated",
+        )
+        gcli(name, "sources", "default", "default")
+        gcli(name, "config", "set", "embedding_query_prefix", "preserved: ")
+        docker(
+            "exec",
+            name,
+            "gosu",
+            "gbrain",
+            "sh",
+            "-ec",
+            r"""
+            set -- /source/.gbrain-owner-*.json
+            test "$#" = 1 && test -s "$1" && test ! -L "$1" || exit 1
+            dir=/data/aio/gbrain-home/.gbrain/persistence
+            mkdir -p "$dir"
+            dest="$dir/source-parent-reservation.json"
+            test ! -L "$dest"
+            if test ! -e "$dest"; then install -m 600 "$1" "$dest"; fi
+            cmp -s "$1" "$dest"
+        """,
+        )
+        gcli(
+            name,
+            "put",
+            "sealed-note",
+            "--source-id",
+            "secondary",
+            "--content-origin",
+            "tool_output",
+            "--request-id",
+            str(uuid.uuid4()),
+            stdin=NOTE,
+        )
+        keys = client(name, source)
+        mcp(name, keys, "before", source)
+        before = legacy_identity(name, source, old=True)
+        print(
+            "Verified old client and saved the original writer reservation", flush=True
+        )
+    saved = {
+        **env,
+        "SOURCE_NAME": "brain",
+        "EMBEDDING_MODEL": "none",
+        "CHAT_MODEL": "ignored:cloud",
+    }
+    for phase in ("after", "again"):
+        with boot(image, paths, saved) as name:
+            require(
+                legacy_identity(name, source) == before,
+                "Legacy configuration or source identity changed",
+            )
+            require(
+                docker("exec", name, "cat", "/run/gbrain-aio/source") == source,
+                "Template name overrode the saved source",
+            )
+            mcp(name, keys, phase, source)
+            print(
+                "Verified old scoped client, saved defaults, writer and new write",
+                phase,
+                flush=True,
+            )
+
+
 def main():
     require(
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        and not os.environ.get("DOCKER_HOST"),
+        and not os.environ.get("DOCKER_HOST")
+        and not os.environ.get("DOCKER_CONTEXT"),
         "Requires an isolated native runner",
     )
     arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
@@ -432,6 +583,8 @@ def main():
     print("Testing native configuration", arch, image, flush=True)
     with ExitStack() as stack:
         exercise(image, stack)
+    with ExitStack() as stack:
+        legacy(image, arch, stack)
 
 
 if __name__ == "__main__":
