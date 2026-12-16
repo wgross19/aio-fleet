@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from aio_fleet.evidence_store import BLOCK
 from aio_fleet.image_statements import LIMIT
 from aio_fleet.promotion import Hold, immutable_tags
+from aio_fleet.public_release import DIGEST
 from aio_fleet.publisher_policy import destinations
 from aio_fleet.publisher_probe import scoped_token
 from aio_fleet.qualified_transfer import INDEX, digest
@@ -167,10 +168,15 @@ class Endpoint:
             return body
 
     def verify_blob(self, path):
+        self.verify_object("sha256:" + path.name, path.stat().st_size)
+
+    def verify_object(self, key, expected):
+        if not DIGEST.fullmatch(key) or type(expected) is not int or expected <= 0:
+            raise Hold("Malformed remote object identity")
+
         def compare(r):
             if r.status != 200:
                 raise Hold("Missing destination object")
-            expected = path.stat().st_size
             size = 0
             checksum = hashlib.sha256()
             while block := r.read(BLOCK):
@@ -178,10 +184,10 @@ class Endpoint:
                 if size > expected:
                     raise Hold("Oversized destination object")
                 checksum.update(block)
-            if size != expected or checksum.hexdigest() != path.name:
+            if size != expected or checksum.hexdigest() != key[7:]:
                 raise Hold("Destination blob mismatch")
 
-        with self.request("GET", "blobs/sha256:" + path.name) as r:
+        with self.request("GET", "blobs/" + key) as r:
             if r.status not in (302, 307):
                 compare(r)
                 return

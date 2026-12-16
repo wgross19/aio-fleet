@@ -32,6 +32,7 @@ def inputs(op):
         "APP": APP,
         "RESERVATION": KEY if op in rd.VERSIONED else "",
         "RECOVERY_HEAD": BASE if op == "recover" else "",
+        "ROLLBACK_TO": PREVIOUS if op == "rollback" else "",
         **{key: "123" if op in required else "" for key, required in rd.PR_IDS.items()},
     }
 
@@ -45,12 +46,25 @@ def test_permissions_and_input_contract():
     assert set(ops["options"]) == rd.OBSERVE | rd.VERSIONED | rc.PREPARE
     assert doc["permissions"] == {"actions": "read", "contents": "read"}
     jobs = doc["jobs"]
-    assert set(jobs) == {"preflight", "control", "promote"}
+    assert set(jobs) == {"preflight", "control", "promote", "rollback"}
+    assert "inputs.operation != 'rollback'" in jobs["control"]["if"]
+    assert "inputs.operation == 'rollback'" in jobs["rollback"]["if"]
+    assert jobs["rollback"]["permissions"] == {
+        **doc["permissions"],
+        "packages": "write",
+    }
+    assert "FLEET_EDITOR" not in str(jobs["rollback"])
+    assert jobs["rollback"]["steps"][-1]["env"] == jobs["promote"]["steps"][-1]["env"]
+    assert "aws" not in str(jobs["rollback"]).lower()
     assert not any(
         b in str(jobs["preflight"])
         for b in ("secrets.", "environment", "packages", "id-token")
     )
-    for name, role in (("control", "release-control"), ("promote", "registry-publish")):
+    for name, role in (
+        ("control", "release-control"),
+        ("promote", "registry-publish"),
+        ("rollback", "registry-publish"),
+    ):
         job = jobs[name]
         assert job["environment"] == role and job["needs"] == "preflight"
         assert job["concurrency"] == {
@@ -105,7 +119,14 @@ def test_permissions_and_input_contract():
 def test_selector_contract(op):
     data = inputs(op)
     assert rd.request(data).op == op
-    for name in ("APP", "OPERATION", "RESERVATION", *rd.PR_IDS, "RECOVERY_HEAD"):
+    for name in (
+        "APP",
+        "OPERATION",
+        "RESERVATION",
+        *rd.PR_IDS,
+        "RECOVERY_HEAD",
+        "ROLLBACK_TO",
+    ):
         with pytest.raises(Hold):
             rd.request({**data, name: "untrusted"})
         if data[name]:

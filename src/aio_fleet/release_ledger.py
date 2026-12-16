@@ -167,6 +167,7 @@ class Ledger:
         if (
             not active
             or key != active["id"]
+            or {"rollback", "restored"} & active.get("records", {}).keys()
             or self._remote() != self.head
             or any(
                 active["claim"][k] != state.get(k) for k in ("version", "upstream_sha")

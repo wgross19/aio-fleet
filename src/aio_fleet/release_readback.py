@@ -25,6 +25,8 @@ def distributed(ledger, doc, key):
     _, source = publish.source_record(ledger, doc, key)
     active = ledger.data["active"]
     records = active["records"]
+    if {"rollback", "restored"} & records.keys():
+        raise Hold("Withdrawn reservation is quarantined")
     image = active["image"]
     state = records["build"]["state"]
     evidence = records["evidence"]

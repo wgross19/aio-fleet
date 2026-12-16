@@ -171,3 +171,34 @@ all bindings intact. Never delete or reset the ledger. After any partial
 promotion, use the original archive ID and the original reservation.
 If an immutable tag conflicts, stop for investigation. The two independent
 registries cannot provide an atomic cross-registry update.
+
+## Withdraw a failed promotion
+
+Before bootstrap, use the read-only `rollback-check` operation for each
+application. It locates the exact public `latest` by digest and by its
+historical version or manual source tag. It rehashes every child manifest,
+config and layer from both registries, including attached attestations.
+Keep a separate protected archive. Registry reads prove availability at
+the time of observation only.
+
+An interrupted promotion can usually resume. If the release must be
+withdrawn after a partial move or failed public smoke, stop forward work.
+Use `rollback` only before smoke acceptance and before a public Git tag
+or GitHub release exists. Supply the active reservation and set
+`rollback_to` to the full previous index digest from its reviewed origin.
+The most recent formal version may differ from the image previously on
+`latest`. Use `recover` as above if the old writer has stopped. Review
+both observed tags, the source, the proposed digest and the ledger head
+before approving the separate registry job.
+
+The worker verifies both prior images, all six candidate version tags and
+every current `latest` before recording the rollback intent. It restores
+only `latest` on a destination still serving the candidate. An unrecognized
+image, competing writer or missing old blob stops the operation. A lost
+response requires another reviewed rollback with the same digest. The
+controller rechecks public reads and records `restored` on success. Neither
+the published floor nor the closed window advances. The active reservation
+stays quarantined and cannot be promoted again. Keep immutable tags and
+evidence for incident review. A replacement needs a reviewed recovery
+change. This operation does not revert Git, change user installations,
+undo a migration or restore a customer's data.
