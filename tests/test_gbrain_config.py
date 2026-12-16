@@ -1,0 +1,90 @@
+"""The native GBrain rehearsal must use disposable data with no publishing access."""
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "infra/runtime"
+
+
+@pytest.fixture
+def trial(monkeypatch):
+    monkeypatch.syspath_prepend(str(RUNTIME))
+    spec = importlib.util.spec_from_file_location(
+        "gbrain_config", RUNTIME / "gbrain_config.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_native_gate_uses_one_build_for_every_stage():
+    path = ROOT / ".github/workflows/gbrain-history.yml"
+    doc = yaml.safe_load(path.read_text())
+    assert doc["permissions"] == {"contents": "read"}
+    job = doc["jobs"]["upgrade"]
+    assert job["strategy"]["matrix"]["runner"] == ["ubuntu-24.04", "ubuntu-24.04-arm"]
+    assert "secrets." not in path.read_text() and "environment" not in job
+    checkout = [s for s in job["steps"] if "uses" in s]
+    for step in checkout:
+        assert re.fullmatch(r"actions/checkout@[a-f0-9]{40}", step["uses"])
+        assert not step["with"]["persist-credentials"]
+    assert checkout[1]["with"]["repository"] == "wgross19/gbrain-aio"
+    assert re.fullmatch("[a-f0-9]{40}", checkout[1]["with"]["ref"])
+    commands = [s["run"] for s in job["steps"] if "run" in s]
+    assert commands == [
+        "docker build -t gbrain-replay:local -t restore:local app",
+        "python3 infra/runtime/gbrain_config.py",
+        "python3 infra/runtime/stateful.py",
+        "bash infra/runtime/gbrain-history.sh",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("env", "host"), [("self-hosted", ""), ("github-hosted", "tcp://remote")]
+)
+def test_never_test_a_user_daemon(trial, monkeypatch, env, host):
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", env)
+    monkeypatch.setenv("DOCKER_HOST", host)
+    monkeypatch.setattr(
+        trial, "docker", lambda *a: pytest.fail("Touched external daemon")
+    )
+    with pytest.raises(RuntimeError, match="isolated"):
+        trial.main()
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["index_incomplete", "recovery_required", "unregistered_mount", "wrong_binding"],
+)
+def test_first_status_refuses_partial_setup(trial, monkeypatch, state):
+    payload = {"source": "default", "state": state}
+    if state == "wrong_binding":
+        payload = {"source": "secondary", "state": "indexed"}
+    monkeypatch.setattr(trial, "docker", lambda *a: json.dumps(payload))
+    with pytest.raises(RuntimeError):
+        trial.first_status("fixture", "indexed")
+
+
+def test_no_service_ports_and_no_real_provider(trial, monkeypatch):
+    calls = []
+    monkeypatch.setattr(trial, "docker", lambda *a: calls.append(a))
+    monkeypatch.setattr(trial, "wait_ready", lambda *a: None)
+    with trial.boot("immutable", {"/source/brain": "volume"}, {}, True):
+        pass
+    run, provider, stop, remove = calls
+    assert (
+        run[run.index("--network") + 1] == "none"
+        and "-p" not in run
+        and "-P" not in run
+    )
+    assert "OLLAMA_BASE_URL=http://127.0.0.1:11434" in run
+    assert provider[:4] == ("exec", "-d", "--user", "99:100")
+    compile(provider[-1], "fixture", "exec")
+    assert 'HTTPServer(("127.0.0.1",11434)' in provider[-1]
+    assert stop[0] == "stop" and remove[0] == "rm"
