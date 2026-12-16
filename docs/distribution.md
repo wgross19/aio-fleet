@@ -193,9 +193,16 @@ original credentials. A successful check does not validate GHCR access.
 The [base workflow](../.github/workflows/aio-base.yml) builds a multi-platform
 OCI archive on an unprivileged job. A second job uses the same archive to
 rehearse a two-registry transfer and an idempotent retry on loopback.
-Only a reviewed main deployment can enter the writer job. The writer checks
-the archive SHA-256, image index digest, architectures and attached manifest
-references. It copies the archive without rebuilding. Docker Hub uses
+On a main push or manual run, the rehearsal job then checks the current
+main revision, the same archive, both public predecessors and any existing
+version tags without a registry login. The writer requests deployment
+approval only after that step succeeds. A failed or skipped check keeps
+the writer closed. Pull requests use only the loopback registries.
+
+After approval the writer repeats the preflight before login. This catches
+changes while review was pending. It verifies the archive SHA-256, index,
+architectures and attached manifest references before copying the tested
+bytes without rebuilding. Docker Hub uses
 `dub19/aio-base` and GHCR uses `ghcr.io/wgross19/aio-base`.
 
 Editing the workflow or [base guide](../infra/aio-base/README.md) triggers a PR rehearsal. A main push changing only that guide and files outside `infra/aio-base/` does not request publication. Any other changed file inside `infra/aio-base/` still requests the protected workflow, even when the README also changes. Manual dispatches retain the same gates.
