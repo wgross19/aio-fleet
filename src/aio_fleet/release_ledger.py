@@ -9,7 +9,7 @@ import json
 from datetime import date, timedelta
 
 from aio_fleet.journal import SHA, canonical, git, transaction
-from aio_fleet.promotion import Hold, reconcile
+from aio_fleet.promotion import Hold, immutable_tags, reconcile
 from aio_fleet.public_release import APP_TESTS, DIGEST, VERSION, decide
 from aio_fleet.upstream import version_sort_key
 
@@ -146,7 +146,9 @@ class Ledger:
             raise Hold("Inactive or mismatched release")
         return active
 
-    def distribute(self, key, state, source, digest, targets, registry, guard):
+    def distribute(
+        self, key, state, source, digest, targets, registry, guard, *, full_tags=False
+    ):
         active = self._active(key, state)
         if not guard() or not DIGEST.fullmatch(digest):
             raise Hold("Distribution lock or digest missing")
@@ -156,6 +158,8 @@ class Ledger:
             source=state["main_sha"],
             previous={t.registry: t.previous for t in targets},
         )
+        if full_tags or not registry.rehearsal:
+            frozen["tags"] = list(immutable_tags(state))
         if active["image"] and active["image"] != frozen:
             raise Hold("Cannot substitute a new build or stable baseline")
         inputs = {
@@ -183,16 +187,22 @@ class Ledger:
             registry,
             lambda: guard() and self.head == self._remote(),
             checkpoint,
+            full_tags=full_tags,
         )
 
     def close(self, key, state):
         active = self._active(key, state)
+        image = active["image"]
+        tags = (state["version"],)
+        if image and ("tags" in image or active.get("records")):
+            tags = immutable_tags(state)
+            if image.get("tags") != list(tags):
+                raise Hold("Wrong release tags")
         expected = {
             reg + "/" + tag
             for reg in ("ghcr", "dockerhub")
-            for tag in (state["version"], "latest")
+            for tag in (*tags, "latest")
         }
-        image = active["image"]
         if (
             not image
             or image["platforms"] != state.get("candidate")

@@ -332,3 +332,39 @@ create-only links and filesystem sync. Administrators can still modify storage.
 Use a separate retention policy and backups. Protect the ledger from force pushes
 and deletion independently. No new workflow has registry credentials or uses
 the live adapter.
+
+## Shared channel ownership and registry transport
+
+Hosted runners have separate disks. The controller adds a durable [owner
+record](../src/aio_fleet/release_owner.py) to the per-app Git ledger, with a
+unique nonce, run ID, attempt and reviewed Fleet SHA. A normal fast-forward
+push arbitrates simultaneous claims. A second worker must see a clean handoff
+before it can publish. A change to the remote tip invalidates the holder.
+Protect this ref against deletion, rewinding and unrelated writes before use.
+
+Only a successful exit clears the owner. A crash or ambiguous response leaves
+the channel occupied. Stop competing clients, check both registries and inspect
+the last ledger commit. A recovery dispatch must explicitly name that commit.
+It must independently confirm that the old hosted dispatch ended and wait at
+least 15 minutes after the recorded update for short-lived grants to expire.
+The delay alone never grants control. A failed request to GitHub leaves the
+owner in place. Recovery preserves the reservation, source, build and evidence.
+Do not recover by deleting a branch or replacing the image.
+
+The [OCI client](../src/aio_fleet/registry_transport.py) runs synchronously
+without a Docker daemon, login file, app checkout or child copy process. It
+requests repository-specific grants from the two fixed issuers. It streams
+verified local objects, checks the destination bytes by digest, and rejects
+unknown upload locations. Signed blob redirects receive no authorization.
+It stages the package version, full source SHA and upstream alias on both
+destinations before moving either latest tag. Existing mismatched tags stop
+the transfer. It verifies all eight tag observations and rechecks the
+entire graph on each updated stable destination. The reviewer and separation
+of credentials remain necessary. A Git record cannot exclude a second client
+holding an independent registry token.
+
+The local [registry tests](../.github/workflows/promotion-rehearsal.yml)
+exercise the older copy routine and the new HTTP transport. The HTTP test
+loses the response on write seven, reopens the Git ledger, takes the explicit
+recovery path and proves a third pass causes no additional writes. The test
+uses no registry credentials or public targets.
