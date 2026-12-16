@@ -37,8 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install '.[dev]'
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends skopeo
+          test -x /usr/bin/skopeo
+          /usr/bin/skopeo --version
           for port in 5111 5112; do
             docker run -d --rm -p "127.0.0.1:$port:5000" \
               registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
