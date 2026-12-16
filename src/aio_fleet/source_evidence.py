@@ -53,6 +53,11 @@ def verify_merge(repo, proposal, read=http_json):
     Neither GitHub's merge flag nor a successful pre-merge check qualifies
     the resulting commit on its own.
     """
+    return _merged(repo, proposal, read, None)
+
+
+def _merged(repo, proposal, read, tip):
+    """Only the contiguous release-chain verifier may check an intermediate merge."""
     number = proposal["number"]
     base, head = proposal["base"], proposal["sha"]
     if (
@@ -96,7 +101,9 @@ def verify_merge(repo, proposal, read=http_json):
         raise ValueError("Merged PR identity mismatch")
 
     def check_main():
-        if read(root + "/git/ref/heads/main")["object"]["sha"] != merged:
+        if read(root + "/git/ref/heads/main")["object"]["sha"] != (
+            merged if tip is None else tip
+        ):
             raise ValueError("Main moved after merge")
 
     check_main()
