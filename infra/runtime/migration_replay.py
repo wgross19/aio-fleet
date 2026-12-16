@@ -1,5 +1,6 @@
 """Destructive rehearsal on fresh container volumes owned by this hosted job only."""
 
+import json
 import os
 import platform
 import re
@@ -88,6 +89,27 @@ def image(ref, arch):
     return config
 
 
+def mount_flags(paths):
+    return mounts(
+        {
+            path + (":ro" if path == "/session-logs" else ""): volume
+            for path, volume in paths.items()
+        }
+    )
+
+
+def verify_mounts(paths, actual):
+    targets = {m["Destination"]: m for m in actual}
+    for path, volume in paths.items():
+        m = targets.get(path, {})
+        require(
+            m.get("Type") == "volume"
+            and m.get("Name") == volume
+            and m.get("RW") is (path != "/session-logs"),
+            "Unexpected volume or write mode",
+        )
+
+
 @contextmanager
 def boot(app, config, paths, env, network="none", extra=(), pause=False):
     name = "replay-" + secrets.token_hex(12)
@@ -106,7 +128,7 @@ def boot(app, config, paths, env, network="none", extra=(), pause=False):
         "--memory-swap",
         "3g",
         *flags,
-        *mounts(paths),
+        *mount_flags(paths),
         *extra,
         config,
     )
@@ -115,6 +137,9 @@ def boot(app, config, paths, env, network="none", extra=(), pause=False):
         require(
             docker("inspect", "-f", "{{.Image}}", cid) == config,
             "Different running image",
+        )
+        verify_mounts(
+            paths, json.loads(docker("inspect", "-f", "{{json .Mounts}}", cid))
         )
         if not pause:
             if app == GBRAIN:
@@ -284,8 +309,6 @@ def gbrain(arch):
         )
         with ExitStack() as stack:
             storage = volumes(stack, [p.split(":")[0] for p in paths])
-            if "/session-logs" in storage:
-                storage["/session-logs"] += ":ro"
             explicit = saved.copy()
             if "/data/aio" in storage:
                 explicit["AIO_APPDATA"] = "/data/aio"

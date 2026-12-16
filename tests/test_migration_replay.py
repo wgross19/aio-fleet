@@ -74,3 +74,28 @@ def test_isolated_matrix():
     assert matrix["app"] == ["gbrain-aio", "honcho-aio"]
     assert matrix["runner"] == ["ubuntu-24.04", "ubuntu-24.04-arm"]
     assert "HONCHO_GIT_SHA=134d63f7685f9d4dd0b80aab5192da95fb305f5e" in body
+
+
+def test_readonly_mount_and_runtime_receipt(replay):
+    paths = {"/session-logs": "logs", "/data/aio": "saved"}
+    assert replay.mount_flags(paths) == [
+        "-v",
+        "logs:/session-logs:ro",
+        "-v",
+        "saved:/data/aio",
+    ]
+    actual = [
+        {"Type": "volume", "Name": "logs", "Destination": "/session-logs", "RW": False},
+        {"Type": "volume", "Name": "saved", "Destination": "/data/aio", "RW": True},
+    ]
+    replay.verify_mounts(paths, actual)
+    for incorrect in (
+        [],
+        actual[1:],
+        [{**actual[0], "RW": True}, actual[1]],
+        [actual[0], {**actual[1], "RW": False}],
+        [actual[0], {**actual[1], "Name": "empty"}],
+        [{**actual[0], "Type": "bind"}, actual[1]],
+    ):
+        with pytest.raises(RuntimeError, match="volume or write mode"):
+            replay.verify_mounts(paths, incorrect)
