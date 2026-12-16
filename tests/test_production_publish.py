@@ -1,0 +1,305 @@
+"""Real Git remotes, a signed miniature OCI graph and separate service maps."""
+
+import os
+import shutil
+import subprocess
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+import test_field_evidence as fields
+import test_locked_archive as cloud
+import test_release_chain as snapshots
+from test_release_gate import settings
+from test_release_owner import remote
+from test_sealed_transfer import APP, build
+
+from aio_fleet import production_publish as publish
+from aio_fleet import registry_transport as transport
+from aio_fleet import release_controller as control
+from aio_fleet import release_dispatch as dispatch
+from aio_fleet.evidence_store import EvidenceStore
+from aio_fleet.journal import git, transaction
+from aio_fleet.promotion import Hold, immutable_tags
+from aio_fleet.release_ledger import Ledger
+from aio_fleet.release_owner import own
+
+FLEET = "d" * 40
+ARCHIVE = 234
+
+
+def fixture(tmp_path, monkeypatch):
+    repo, entry, _ = snapshots.sample()
+    public, sign = fields.generate(tmp_path)
+    store = EvidenceStore(tmp_path / "staging")
+    _, _, _, _, index, size, platforms = build(store)
+    blobs = [
+        ("sha256:" + p.name, p.stat().st_size)
+        for p in (store.root / "objects").iterdir()
+    ]
+    old = build(EvidenceStore(tmp_path / "previous"), "old")
+    _, base, proof = fields.setup(APP)
+    state = base.pop("state")
+    state["source_pr"]["number"] = 1
+    state["release_pr"]["number"] = 2
+    versions = entry["plan"]["previous"]
+    first = versions[0]
+    initial = {
+        "app": APP,
+        "closed": "2026-12-11",
+        "floor": first,
+        "versions": versions,
+        "previous": dict.fromkeys(("ghcr", "dockerhub"), old[4]),
+        "indexes": {first: old[4], "latest": old[4], versions[1]: fields.DIGEST},
+        "history": {
+            first: old[-1],
+            versions[1]: dict.fromkeys(platforms, fields.DIGEST),
+        },
+    }
+    config = settings()
+    config["archive"]["policy"] = cloud.POLICY
+    config["attestor"] = public
+    config["channels"][APP]["activation"] = transaction(initial)
+    subprocess.run(["git", "init", "--bare", str(tmp_path / "remote")], check=True)
+    checkout = tmp_path / "working"
+    checkout.mkdir()
+    (checkout / "tests/fixtures").mkdir(parents=True)
+    shutil.copy("tests/fixtures/catalog-history.yml", checkout / "tests/fixtures")
+    monkeypatch.chdir(checkout)
+    git("init")
+    git("remote", "add", "origin", str(tmp_path / "remote"))
+    ledger = Ledger(repo)
+    ledger.seed(first, initial["closed"], initial=initial)
+    baseline = {**initial, "base": snapshots.BASE}
+    source = {**baseline, "state": state}
+    with own(ledger, run=11, attempt=1, fleet=FLEET, authorized=lambda: True) as owner:
+        key = owner.reserve(entry, state["version"], origin=baseline)
+        owner.bind(key, "source", source)
+    monkeypatch.setattr(cloud, "KEY", key)
+    proof.update(
+        index=index,
+        platforms=platforms,
+        size=size,
+        reservation=key,
+        artifacts={"native": list(store.receipt({"source": "fixture"}))},
+    )
+    proof["identity"]["fleet"] = FLEET
+    claim = sign(fields.filled(repo, source, proof))
+    sealed = fields.field.seal(
+        store, repo, source, proof, blobs, claim, public, fields.NOW
+    )
+    writer = cloud.Service()
+    root = publish.locked.save(writer.open(), store, repo, key, *sealed)
+    backup = cloud.Service("restore")
+    backup.items = deepcopy(writer.items)
+    result, _, _ = publish.locked.restore(
+        backup.open(), EvidenceStore(tmp_path / "backup"), repo, key, root
+    )
+    row = publish.archive._custody(
+        {
+            **result,
+            "app": APP,
+            "reservation": key,
+            "source": transaction(source),
+            "fleet": FLEET,
+            "archive": ARCHIVE,
+            "build": 42,
+        },
+        repo,
+        key,
+        source,
+        config,
+        FLEET,
+        ARCHIVE,
+    )
+    row["issuer"] = {
+        "id": ARCHIVE,
+        "path": publish.ARCHIVE,
+        "attempt": 1,
+        "fleet": FLEET,
+    }
+    primary = cloud.Service("read")
+    primary.items = writer.items.copy()
+    restored = EvidenceStore(tmp_path / "recovered")
+    verified = publish.restore(primary.open(), restored, repo, key, source, config, row)
+    assert verified["index"] == index and verified["state"]["candidate"] == platforms
+    assert not primary.uploads and not backup.uploads
+    return SimpleNamespace(
+        repo=repo,
+        key=key,
+        config=config,
+        source=source,
+        row=row,
+        store=restored,
+        old=old,
+        index=index,
+        state=verified["state"],
+        ledger=ledger,
+        entry=entry,
+    )
+
+
+def setup_authority(monkeypatch, f):
+    monkeypatch.setattr(publish.archive, "custody", lambda *args: f.row)
+    monkeypatch.setattr(
+        control.chain,
+        "tip",
+        lambda repo: (
+            FLEET if repo == control.REPOSITORY else f.source["state"]["main_sha"]
+        ),
+    )
+    monkeypatch.setattr(
+        control, "gate", lambda *args, **kwargs: (f.config, FLEET, f.run)
+    )
+    monkeypatch.setattr(control.chain, "refresh", lambda repo, entry: None)
+    monkeypatch.setattr(control.chain, "collect", lambda *args: f.source["state"])
+    monkeypatch.setattr(control.origin, "validate", lambda *args: None)
+    monkeypatch.setattr(control, "http_json", lambda url: remote(id=41, head_sha=FLEET))
+    monkeypatch.setattr(publish, "grants", lambda repo: SimpleNamespace(app=repo.name))
+    f.run = 41
+
+
+def test_interruption_preserves_single_signed_build(tmp_path, monkeypatch):
+    f = fixture(tmp_path, monkeypatch)
+    setup_authority(monkeypatch, f)
+    request = dispatch.Request(APP, "promote", f.key, "", None, None, ARCHIVE)
+    expected = dispatch.preflight(f.ledger, f.config, FLEET, request)
+    assert expected == transaction(f.row)
+    with pytest.raises(Hold, match="receipt changed"):
+        publish.match_approval(f.row, "0" * 64)
+
+    def publish_now(ledger, recover=""):
+        return publish.publish(
+            ledger, f.config, FLEET, f.run, f.key, ARCHIVE, recover, expected, f.store
+        )
+
+    endpoints = {}
+    writes = []
+    network = os.getenv("AIO_LOOPBACK_REGISTRIES") == "1"
+    if network:
+        # Map both approved destinations to separate, disposable registries.
+        # Never grant them a token, even in the CI runner.
+        monkeypatch.setattr(transport, "LOCAL", ("127.0.0.1:5121", "127.0.0.1:5122"))
+        with publish.transfer.recover(*f.old) as (layout, _, _):
+            for host in transport.LOCAL:
+                subprocess.run(
+                    [
+                        "skopeo",
+                        "copy",
+                        "--all",
+                        "--preserve-digests",
+                        "--dest-tls-verify=false",
+                        "oci:" + str(layout) + ":sealed",
+                        "docker://" + host + "/factory/approved:latest",
+                    ],
+                    check=True,
+                )
+        for host, local in zip(transport.HOSTS, transport.LOCAL, strict=True):
+            endpoints[host] = transport.Endpoint(
+                local, "factory/approved", None, lambda: True
+            )
+    else:
+        with f.old[0].open(f.old[4], f.old[5]) as stream:
+            raw = stream.read()
+
+        class Memory:
+            def __init__(self):
+                self.objects = {"latest": raw}
+
+            def read(self, tag):
+                return self.objects.get(tag)
+
+            def put_blob(self, path):
+                self.objects[path.name] = path.read_bytes()
+
+            def verify_blob(self, path):
+                assert self.objects[path.name] == path.read_bytes()
+
+            def put_manifest(self, tag, body, media):
+                self.objects[tag] = self.objects[transport.digest(body)] = body
+
+        endpoints = {host: Memory() for host in transport.HOSTS}
+
+    def endpoint(host, path, grants, guard):
+        assert grants.app == APP
+        assert path == ("dub19/" if host == transport.HOSTS[0] else "wgross19/") + APP
+        target = endpoints[host]
+        target.guard = guard
+
+        def put(tag, body, media):
+            assert guard()
+            target.put_manifest(tag, body, media)
+            if media == transport.INDEX:
+                writes.append((host, tag))
+                if len(writes) == 7:
+                    raise TimeoutError
+
+        return SimpleNamespace(
+            read=target.read,
+            put_blob=target.put_blob,
+            verify_blob=target.verify_blob,
+            put_manifest=put,
+        )
+
+    monkeypatch.setattr(transport, "Endpoint", endpoint)
+    with pytest.raises(TimeoutError):
+        publish_now(f.ledger)
+    fresh = Ledger(f.repo)
+    assert len(fresh.data["active"]["verified"]) == 6
+    assert fresh.data["writer"]["run"] == 41
+    assert fresh.data["active"]["records"]["evidence"] == f.row
+    assert transport.digest(endpoints[transport.HOSTS[1]].read("latest")) == f.old[4]
+
+    def expired(*args):
+        pytest.fail("must recover the bound receipt after Actions artifacts expire")
+
+    monkeypatch.setattr(publish.archive, "custody", expired)
+    f.run = 43
+    with pytest.raises(Hold):
+        publish.receipt(fresh, f.config, FLEET, f.key, ARCHIVE + 1)
+    with pytest.raises(Hold, match="occupied"):
+        publish_now(fresh)
+    assert f.index in publish_now(fresh, fresh.head)
+    f.run = 44
+    assert f.index in publish_now(Ledger(f.repo))
+    final = Ledger(f.repo).data
+    assert not final["writer"] and len(final["active"]["verified"]) == 8
+    assert final["active"]["records"]["distribution"]["index"] == f.index
+    assert writes == [
+        (host, tag)
+        for tag in (*immutable_tags(f.state), "latest")
+        for host in transport.HOSTS
+    ]
+    assert (
+        final["floor"] == f.source["floor"]
+        and "smoke" not in final["active"]["records"]
+    )
+
+
+def test_ledger_and_pins_cannot_be_swapped(tmp_path, monkeypatch):
+    f = fixture(tmp_path, monkeypatch)
+    setup_authority(monkeypatch, f)
+    assert publish.refresh(f.ledger, f.config, f.key) == f.source
+    for field, value in [
+        ("objects", 500),
+        ("source", "0" * 64),
+        ("app", "honcho-aio"),
+        ("build", 9),
+        ("fleet", "8" * 40),
+        ("proof", f.row["envelope"]),
+        ("policy", "a" * 64),
+    ]:
+        with pytest.raises(Hold):
+            publish.verify_local(
+                f.store, f.repo, f.key, f.source, f.config, {**f.row, field: value}
+            )
+    monkeypatch.setattr(
+        control.chain,
+        "collect",
+        lambda *a: {**f.source["state"], "release_notes": False},
+    )
+    with pytest.raises(Hold, match="checks or catalog"):
+        publish.refresh(f.ledger, f.config, f.key)
+    f.ledger.data["active"]["origin"]["base"] = "e" * 40
+    with pytest.raises(Hold, match="reservation"):
+        publish.source_record(f.ledger, f.config, f.key)

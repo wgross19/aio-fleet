@@ -14,6 +14,7 @@ from aio_fleet.change_scope import (
 )
 from aio_fleet.checks import check_run_satisfied
 from aio_fleet.manifest import FleetManifest, RepoConfig
+from aio_fleet.publisher_policy import APPS, legacy
 
 
 class PublishPathResolutionError(RuntimeError):
@@ -94,11 +95,15 @@ def poll_targets(
                     )
                     if not components:
                         components = _recent_main_publish_components(repo)
+                isolated = repo.name in APPS and not legacy(repo.name)
+                if isolated:
+                    components = []
                 scope = classify_required_check_scope(
                     repo,
                     changed_paths,
                     changed_file_statuses=changed_file_statuses,
                     publish=bool(components),
+                    fast_path_disabled=isolated,
                 )
                 targets.append(
                     PollTarget(

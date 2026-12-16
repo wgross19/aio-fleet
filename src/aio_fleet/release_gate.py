@@ -161,7 +161,17 @@ def check_context(workflow, env, read=http_json):
 def check_root():
     def git(*args):
         return subprocess.run(
-            ["git", *args], capture_output=True, text=True, check=True, timeout=20
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=20,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_TERMINAL_PROMPT": "0",
+            },
         ).stdout.strip()
 
     if (

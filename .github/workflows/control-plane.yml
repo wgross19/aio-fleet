@@ -129,6 +129,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check legacy route before requesting publication
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && ((inputs.mode == 'control-check' && inputs.publish) || (inputs.mode == 'release-prepare' && contains(fromJSON('["fastcrw-aio","gbrain-aio","honcho-aio"]'), inputs.repo)))
+        env:
+          FLEET_EXPECTED_APP: ${{ inputs.repo }}
+        run: /usr/bin/python3 -I -B src/aio_fleet/publisher_policy.py
+
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:

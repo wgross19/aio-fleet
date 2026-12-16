@@ -1,0 +1,120 @@
+# Protected application publishing
+
+The [controller](../.github/workflows/production-publish.yml) starts in read-only
+`status` mode. It has no schedule. [Policy](../production.json) starts with
+all three applications on the existing route. The new jobs cannot write
+until the release policy, live protections, independent evidence and owner
+approval agree. Keep that gate during qualification.
+
+## Prepare one application
+
+1. Dispatch `inventory` on current Fleet main. Review all public digests,
+   previous releases, the additional manually shipped versions and the
+   activation hash. The first selection includes the prior shipment day
+   to capture upgrades published later that day. Keep the reviewed hash.
+2. Prepare the [archive](../infra/archive/README.md) in separate AWS accounts.
+   Use the reviewed JSON as the repository variable `FLEET_ARCHIVE_CONFIG`.
+   Keep account and environment identifiers public-safe. Test independent
+   backup access. The example account numbers and retention are illustrative.
+3. Set up protected environments `archive-ingest`, `archive-recovery`,
+   `release-control` and the existing `registry-publish`. Each needs the
+   owner as sole required reviewer, self-approval allowed, protected branches
+   only and administrator bypass disabled. Reserve a new GitHub App with
+   Contents write on Fleet only. Restrict creation and updates of
+   `factory-release-<app>` to this App. A second rule prevents force pushes
+   and deletion even by that App. Keep main protected independently. The
+   ref contains only `release.json`. Never run a workflow from it.
+4. Store that App's key as `FLEET_LEDGER_PRIVATE_KEY` in release-control and
+   registry-publish only. Use the existing Fleet editor App for application
+   PRs. The registry job receives neither editor key nor app checkout.
+   Confirm GHCR package access and the dedicated environment credentials
+   `FLEET_DOCKERHUB_USERNAME` and `FLEET_DOCKERHUB_TOKEN` for dub19.
+   Eliminate competing clients and retire redundant credentials through a
+   separately reviewed change. Repository-scoped fallback is prohibited.
+5. In a reviewed policy change set one route to `hold`. Wait for prior
+   registry writers, including pending approvals, to drain. Inspect outstanding
+   upstream PRs and source changes. A hold disables legacy publication and
+   automatic upstream proposals for that channel. Full validation continues.
+6. Review a second change setting that route to `sealed` with `activation`
+   from the inventory. Set `archive` to the config hash and numeric
+   `ingest` and `restore` environment IDs. Set `controller` to numeric
+   `app`, `installation`, `environment`, `ledger_rule` and `history_rule`
+   IDs. Set `attestor` to an independently controlled Ed25519 public key
+   without a comment. Keep its private key outside GitHub. Only after
+   reviewing the whole policy and qualifying the live infrastructure,
+   set `FLEET_ACTIVE_POLICY` to the SHA-256 of the canonical policy.
+   Obtain it with the following command from the trusted Fleet checkout.
+
+```bash
+PYTHONPATH=src python -P -c 'from aio_fleet.release_build import policy,transaction; print(transaction(policy()))'
+```
+
+The status operation prints only the public channel summary. Verify the read-only
+report before requesting a protected operation. A GitHub reviewer must inspect
+the operation, inputs, exact ledger head and preflight pin. A changed plan,
+issuer, runtime policy or ledger head invalidates the dispatch. Each operation
+uses a fresh run from Fleet main, attempt one.
+
+## Select and prepare
+
+| Operation | Required selectors beyond the app | Result |
+|---|---|---|
+| `bootstrap` | None | Seed a missing ledger from the reviewed public state |
+| `reserve` | None | Reserve the highest eligible stable version or record a proven empty window |
+| `source-pr` | Reservation | Open or verify the exact bot-signed source pair |
+| `merge-source` | Reservation and source PR | Squash the verified PR head |
+| `release-pr` | Reservation and source PR | Verify the source push, then propose cumulative release files |
+| `merge-release` | Reservation and both PR numbers | Squash only the approved release head |
+| `bind-source` | Reservation and both PR numbers | Verify all four independent checks and both resulting trees |
+
+Use the full reservation key from the ledger. Leave unused fields empty. Wait
+for each Fleet pull request or push check before requesting its dependent step.
+The first eligible selection is at 00:37 Eastern for the window ending at
+midnight. A late retry uses the same reservation. A manual approval can
+delay the availability target. Never waive checks to catch up.
+
+## Qualify and transfer
+
+Dispatch [native qualification](../.github/workflows/qualified-build.yml) with
+the app and reservation. Download that successful run into a new private
+directory. Use the trusted checkout, its runtime dependencies and a read-only
+GitHub identity. Use absolute paths with no links or parent traversal.
+
+```bash
+export PYTHONPATH=src
+python -P -m aio_fleet.qualification_packet "$APP" "$BUILD" "$RESERVATION" "$PACKET"
+```
+
+Exercise the exact images using disposable data and the historical templates.
+Record real measurements and independent evidence hashes in a copy of
+`form.json`. Never put secrets, database content or private diagnostic details
+in this form. Review the candidate digests, signed source, field results and
+recovery observations before signing.
+
+```bash
+python -P -m aio_fleet.field_evidence filled.json --output request
+ssh-keygen -Y sign -f "$OFFLINE_KEY" -n aio-fleet-release-v1 request
+python -P -m aio_fleet.field_evidence request --signature request.sig --output signed.json
+```
+
+Use the [archive workflow](../.github/workflows/archive-release.yml) with the
+app, reservation, build run ID and compact signed JSON. Review the separate
+ingest and recovery approvals. Require success on the complete replica
+restore. For `promote`, enter the reservation and that archive run ID. Check
+the inventory, proof and envelope digests in preflight. The registry job
+reads primary storage, verifies the restored graph and signed evidence,
+takes ownership, binds the build and publishes the retained bytes. No
+release is closed by transfer alone.
+
+## Stop and resume
+
+When a dispatch loses a response, read `status`, the exact ledger commit,
+prior run, current branches and both registries. Resolve competing writers.
+If the stopped writer is still present, supply its exact ledger head as
+`recover` on a new dispatch after the 15-minute minimum. The controller
+requires proof the old run stopped. Use the standalone `recover` operation
+to clear a stopped owner whose transition already took effect. This keeps
+all bindings intact. Never delete or reset the ledger. After any partial
+promotion, use the original archive ID and the original reservation.
+If an immutable tag conflicts, stop for investigation. The two independent
+registries cannot provide an atomic cross-registry update.

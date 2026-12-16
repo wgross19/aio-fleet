@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import subprocess
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -21,6 +22,8 @@ from aio_fleet.nightly import SHA, discover
 from aio_fleet.upstream import resolve_github_tarball_sha
 
 BRANCH = "refs/heads/factory-shadow-state"
+# Only the guarded production publisher supplies a narrowly scoped git environment.
+GIT_SESSION = ContextVar("GIT_SESSION", default=None)
 FILE = "journal.json"
 
 
@@ -44,7 +47,7 @@ def git(*args, data=None, allowed=(0,)):
         input=data,
         capture_output=True,
         timeout=90,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env=GIT_SESSION.get() or {**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
     if proc.returncode not in allowed:
         raise RuntimeError(

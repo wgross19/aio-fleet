@@ -17,6 +17,7 @@ from aio_fleet.changelog import component_config
 from aio_fleet.control_plane import _secret_environment_key
 from aio_fleet.manifest import RepoConfig, load_manifest
 from aio_fleet.poll import PublishPathResolutionError, publish_components_required
+from aio_fleet.publisher_policy import APPS, legacy
 from aio_fleet.upstream import (
     UpstreamMonitorResult,
     _upstream_commit_paths,
@@ -512,7 +513,15 @@ def _append_upstream_monitor_actions(
                     "blockers": [result_dict(result) for result in blocked],
                 }
             )
-        if writeable_updates:
+        if writeable_updates and repo.name in APPS and not legacy(repo.name):
+            actions.append(
+                {
+                    "repo": repo.name,
+                    "action": "skipped",
+                    "reason": "protected-release-channel",
+                }
+            )
+        elif writeable_updates:
             actions.append(
                 create_or_update_upstream_pr(
                     repo,
