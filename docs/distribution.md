@@ -264,6 +264,15 @@ not a dishonest builder. The observations still require independent
 verification and durable storage. These fixtures confer no release
 authority. No application or registry credentials are supplied.
 
+The [Honcho exercise](../infra/runtime/honcho-history.py) keeps full release
+tags with each native manifest digest. It tests `v3.1.0-aio.1` and both
+`v3.3.0` releases on AMD64 and ARM64. On ARM64 the two `aio.1` images
+package x86_64 startup binaries. The test requires a failed start with
+the expected executable-format error. It uses data from `v3.3.0-aio.2`
+and records recovery separately. A generic timeout or a different error
+fails the exercise. Check the original message and a new write again after
+recreating the candidate on the same volumes.
+
 ## Offline comparison of native rehearsal artifacts
 
 Use a trusted Fleet checkout with the pinned fixture revisions. Obtain both

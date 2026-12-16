@@ -11,13 +11,21 @@ from urllib.parse import quote
 
 IMAGES = {
     "amd64": {
-        "aio.1": "7674c4fe8b7802a41c89123ceb2873b9634b8cea411f66b37d5a49be9f06c844",
-        "aio.2": "2f17f85fdca917621f184232e3574985254ac40eb738acb9ded7a9c8483fb199",
+        "v3.3.0-aio.2": "2f17f85fdca917621f184232e3574985254ac40eb738acb9ded7a9c8483fb199",
+        "v3.3.0-aio.1": "7674c4fe8b7802a41c89123ceb2873b9634b8cea411f66b37d5a49be9f06c844",
+        "v3.1.0-aio.1": "d8dfb758c491691af82f2fee2e125555ba7473c10209a4b72d05e804ad7de284",
     },
     "arm64": {
-        "aio.1": "83c3e43cc79ef5f61e31260af4741255d9d884fcde7b5bb589f5de780a19c997",
-        "aio.2": "615af2b7aa219ae8128eb6996626f9b626af478fa3679b1b878757b980b8fa53",
+        "v3.3.0-aio.2": "615af2b7aa219ae8128eb6996626f9b626af478fa3679b1b878757b980b8fa53",
+        "v3.3.0-aio.1": "83c3e43cc79ef5f61e31260af4741255d9d884fcde7b5bb589f5de780a19c997",
+        "v3.1.0-aio.1": "d57a90ffb31691e22063fd022a5a6ec58d0470505da6ac8b2d7a6e90fc87dede",
     },
+}
+# Both releases packaged the x86_64 s6 overlay in their ARM64 image.
+# Never infer this failure for an unknown release or a generic boot timeout.
+RECOVERY_SEEDS = {
+    ("arm64", "v3.3.0-aio.1"): "v3.3.0-aio.2",
+    ("arm64", "v3.1.0-aio.1"): "v3.3.0-aio.2",
 }
 
 
@@ -36,6 +44,9 @@ def docker(*args, timeout=120):
 
 
 def exercise(arch, version, candidate):
+    if version not in IMAGES.get(arch, {}):
+        raise ValueError("Unknown historical platform or version")
+    seed_version = RECOVERY_SEEDS.get((arch, version), version)
     name = "history-" + secrets.token_hex(8)
 
     def image(tag):
@@ -123,11 +134,10 @@ def exercise(arch, version, candidate):
                 time.sleep(2)
             raise RuntimeError("Health timeout")
 
-        broken = arch == "arm64" and version == "aio.1"
         # A previously non-booting image cannot seed an installation. Prove
         # recovery after the failed start using a working sibling as the seed.
         with ExitStack() as seed:
-            boot(image("aio.2" if broken else version), seed)
+            boot(image(seed_version), seed)
             for path, value in (
                 ("/v3/workspaces", "replay"),
                 (ws + "/peers", "user"),
@@ -137,7 +147,7 @@ def exercise(arch, version, candidate):
             old = post("before upgrade")
             verify(old, "before upgrade")
             docker("stop", name)
-        if broken:
+        if seed_version != version:
             with ExitStack() as failure:
                 docker("run", "-d", *flags, image(version))
                 failure.callback(docker, "rm", "-fv", name)
@@ -149,12 +159,15 @@ def exercise(arch, version, candidate):
                     timeout=15,
                 )
                 if (
-                    status == "0"
+                    not status.isdecimal()
+                    or int(status) == 0
+                    or logs.returncode != 0
                     or b"exec format error" not in (logs.stdout + logs.stderr).lower()
                 ):
                     raise RuntimeError("Expected historical binary failure")
                 print(
-                    "::warning::aio.1 arm64 failed as expected. Testing recovery from the aio.2 seed only."
+                    f"::warning::{version} {arch} failed as expected. "
+                    f"Testing recovery from the {seed_version} seed only."
                 )
         with ExitStack() as upgraded:
             boot(candidate, upgraded)
@@ -170,7 +183,9 @@ def exercise(arch, version, candidate):
                 "Verified",
                 arch,
                 version,
-                "recovery" if broken else "upgrade",
+                "recovery" if seed_version != version else "upgrade",
+                "seed",
+                seed_version,
                 "peak bytes",
                 docker("exec", name, "cat", "/sys/fs/cgroup/memory.peak"),
                 flush=True,
@@ -185,6 +200,6 @@ if __name__ == "__main__":
     if docker("image", "inspect", "-f", "{{.Architecture}}", local) != cpu:
         raise SystemExit("Wrong native image")
     print("Candidate", cpu, local, flush=True)
-    for previous in ("aio.2", "aio.1"):
-        print("Testing", previous, flush=True)
+    for previous, digest in IMAGES[cpu].items():
+        print("Testing", previous, cpu, "sha256:" + digest, flush=True)
         exercise(cpu, previous, local)
