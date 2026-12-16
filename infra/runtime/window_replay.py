@@ -1,4 +1,4 @@
-"""Read-only diagnostics for two immutable rehearsal runs. Never issue release receipts."""
+"""Check the original native artifact before concurrent fixture requests."""
 
 import hashlib
 import json
@@ -6,7 +6,6 @@ import os
 import platform
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 from aio_fleet.archive_audit import BUILD, checked_zip
@@ -86,9 +85,10 @@ def main():
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
         and os.environ.get("GITHUB_REPOSITORY") == "wgross19/aio-fleet"
         and os.environ.get("GITHUB_REF")
-        == "refs/heads/test/closed-window-layouts-20261216"
+        == "refs/heads/test/closed-window-load-20261216"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+        and os.environ.get("GITHUB_ACTOR") == "wgross19"
         and not any(
             os.getenv(k)
             for k in ("GH_TOKEN", "GITHUB_TOKEN", "DOCKER_HOST", "DOCKER_CONTEXT")
@@ -100,29 +100,20 @@ def main():
     scratch = Path(os.environ["RUNNER_TEMP"])
     data = json.loads((ROOT / "window_inputs.json").read_bytes())[app][arch]
     current = subject(data["current"], "current", app, arch, scratch)
-    docker("tag", current, "settings:local")
-    if app != "fastcrw-aio":
-        previous = subject(data["previous"], "previous", app, arch, scratch)
-        require(previous != current)
-        docker("tag", previous, "previous:local")
-        docker("tag", current, "upgrade:local")
-    print("Bound settings image", app, arch, current, flush=True)
-    if app == "gbrain-aio":
-        subprocess.run(
-            [sys.executable, str(ROOT / "schema_replay.py"), "351"], check=True
+    from window_load import exercise
+
+    exercise(app, arch, current)
+    require(
+        docker(
+            "image",
+            "inspect",
+            "-f",
+            "{{.Id}}",
+            LOCAL + "@" + data["current"]["facts"]["subject"],
         )
-        # The saved-template probe takes its single image from previous:local.
-        docker("tag", current, "previous:local")
-        subprocess.run([sys.executable, str(ROOT / "migration_replay.py")], check=True)
-    else:
-        if app == "honcho-aio":
-            subprocess.run(
-                [sys.executable, str(ROOT / "migration_replay.py")], check=True
-            )
-        subprocess.run([sys.executable, str(ROOT / "settings_replay.py")], check=True)
-    require(docker("image", "inspect", "-f", "{{.Id}}", "settings:local") == current)
-    subprocess.run([sys.executable, str(ROOT / "capacity.py")], check=True)
-    print("Verified native settings and capacity", app, arch, current, flush=True)
+        == current
+    )
+    print("Verified concurrent trial", app, arch, current, flush=True)
 
 
 if __name__ == "__main__":
