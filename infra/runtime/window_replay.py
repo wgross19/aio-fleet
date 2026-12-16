@@ -1,4 +1,4 @@
-"""Read-only diagnostics for two immutable rehearsal runs. Never issue release receipts."""
+"""Run the app-owned test suites against an exact diagnostic image on disposable runners."""
 
 import hashlib
 import json
@@ -14,7 +14,7 @@ from aio_fleet.baselines import docker
 from aio_fleet.candidate_rehearsal import LOCAL, inspect_candidate
 from aio_fleet.promotion import Hold
 
-RUNS = {"current": "49845270405", "previous": "49838641417"}
+RUNS = {"current": "49845270405"}
 ROOT = Path(__file__).resolve().parent
 
 
@@ -86,7 +86,7 @@ def main():
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
         and os.environ.get("GITHUB_REPOSITORY") == "wgross19/aio-fleet"
         and os.environ.get("GITHUB_REF")
-        == "refs/heads/test/closed-window-layouts-20261216"
+        == "refs/heads/test/closed-window-integration-20261216"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
         and not any(
@@ -100,29 +100,142 @@ def main():
     scratch = Path(os.environ["RUNNER_TEMP"])
     data = json.loads((ROOT / "window_inputs.json").read_bytes())[app][arch]
     current = subject(data["current"], "current", app, arch, scratch)
-    docker("tag", current, "settings:local")
-    if app != "fastcrw-aio":
-        previous = subject(data["previous"], "previous", app, arch, scratch)
-        require(previous != current)
-        docker("tag", previous, "previous:local")
-        docker("tag", current, "upgrade:local")
-    print("Bound settings image", app, arch, current, flush=True)
-    if app == "gbrain-aio":
-        subprocess.run(
-            [sys.executable, str(ROOT / "schema_replay.py"), "351"], check=True
+    record = data["current"]["facts"]
+    revision = os.environ["APP_REVISION"]
+    require(revision == record["revision"])
+    path = Path("reviewed").resolve()
+
+    def checkout():
+        require(
+            subprocess.check_output(
+                ["git", "-C", path, "rev-parse", "HEAD"], text=True
+            ).strip()
+            == revision
         )
-        # The saved-template probe takes its single image from previous:local.
-        docker("tag", current, "previous:local")
-        subprocess.run([sys.executable, str(ROOT / "migration_replay.py")], check=True)
+        subprocess.run(
+            ["git", "-C", path, "diff", "--exit-code", "--quiet", "HEAD"], check=True
+        )
+
+    checkout()
+    tag = app + ":pytest"
+    docker("tag", current, tag)
+    candidate = LOCAL + "@" + record["subject"]
+
+    def check_image():
+        for name in (tag, candidate):
+            require(docker("image", "inspect", "-f", "{{.Id}}", name) == current)
+
+    check_image()
+    print("Testing pinned application", app, arch, revision, current, flush=True)
+    if arch == "amd64":
+        timeout = 600 if app == "fastcrw-aio" else 90
+        env = dict(
+            os.environ, AIO_PYTEST_USE_PREBUILT_IMAGE="true", AIO_PYTEST_IMAGE=tag
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-m",
+                "aio_fleet.strict_pytest",
+                "--aio-strict-require-docker",
+                "--aio-strict-timeout-seconds",
+                "3100",
+                "--",
+                "-ra",
+                "tests/integration",
+                "-m",
+                "integration",
+                "--timeout=" + str(timeout),
+            ],
+            cwd=path,
+            env=env,
+            check=True,
+            timeout=3200,
+        )
     else:
+        require(arch == "arm64" and app in ("honcho-aio", "gbrain-aio"))
+        previous = {
+            "gbrain-aio": "dub19/gbrain-aio@sha256:11e652320b22305037588a1f0f2afbf2dce72c231e399e89bdee4450271a381a",
+            "honcho-aio": "dub19/honcho-aio@sha256:7a532cdc01e2d34cb52589fb64e3c784f8d8c979d027e81e4f1528c48a64511b",
+        }[app]
+        docker("pull", "--platform=linux/arm64", previous, timeout=900)
+        previous_id = docker("image", "inspect", "-f", "{{.Id}}", previous)
+        require(
+            previous_id != current
+            and docker("image", "inspect", "-f", "{{.Architecture}}", previous)
+            == "arm64"
+        )
+        print("Pinned previous", app, arch, previous, previous_id, flush=True)
+        out = scratch / "app-receipts"
+        junit = scratch / "release.xml"
+        require(not out.exists() and not junit.exists())
+        env = dict(
+            os.environ,
+            AIO_PREVIOUS_IMAGE=previous,
+            AIO_CANDIDATE_IMAGE=candidate,
+            AIO_RELEASE_ARCH=arch,
+            AIO_RELEASE_RECEIPTS_DIR=str(out),
+        )
         if app == "honcho-aio":
-            subprocess.run(
-                [sys.executable, str(ROOT / "migration_replay.py")], check=True
-            )
-        subprocess.run([sys.executable, str(ROOT / "settings_replay.py")], check=True)
-    require(docker("image", "inspect", "-f", "{{.Id}}", "settings:local") == current)
-    subprocess.run([sys.executable, str(ROOT / "capacity.py")], check=True)
-    print("Verified native settings and capacity", app, arch, current, flush=True)
+            env.update(AIO_RELEASE_NATIVE_DOCKER="1", AIO_SUITE_GIT_HEAD=revision)
+            module = "aio_fleet.honcho_native_check"
+            expected = [
+                "--expected-mode",
+                "host-default",
+                "--expected-arch",
+                arch,
+                "--expected-suite-sha",
+                revision,
+            ]
+        else:
+            module = "aio_fleet.native_release"
+            expected = ["--expected-sha", revision]
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "tests/release",
+                "--junitxml",
+                junit,
+            ],
+            cwd=path,
+            env=env,
+            check=True,
+            timeout=2900,
+        )
+        require(docker("image", "inspect", "-f", "{{.Id}}", previous) == previous_id)
+        subprocess.run(
+            [sys.executable, "-I", "-m", module, "junit", junit, "--pytest-rc", "0"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-m",
+                module,
+                "receipts",
+                out,
+                *expected,
+                "--expected-previous",
+                previous,
+                "--expected-previous-id",
+                previous_id,
+                "--expected-candidate",
+                candidate,
+                "--expected-candidate-id",
+                current,
+                "--summary",
+                scratch / "verified-summary.md",
+            ],
+            check=True,
+        )
+    checkout()
+    check_image()
+    print("Verified app-owned suite", app, arch, revision, current, flush=True)
 
 
 if __name__ == "__main__":
