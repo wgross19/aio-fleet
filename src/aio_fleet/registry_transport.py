@@ -198,7 +198,13 @@ class Endpoint:
             or not CDN[self.host].fullmatch(url.netloc)
             or url.fragment
         ):
-            raise Hold("Untrusted blob redirect")
+            # Never print a URL, signature, path, port or user information.
+            authority = url.hostname or ""
+            if url.netloc != authority or not re.fullmatch(
+                "[a-z0-9.-]{1,253}", authority
+            ):
+                authority = "redacted"
+            raise Hold(f"Untrusted blob redirect from {self.host} to {authority}")
         # Signed CDN locations must never receive registry credentials.
         with _response(
             url.netloc, "GET", url.path + ("?" + url.query if url.query else ""), {}

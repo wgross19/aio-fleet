@@ -164,6 +164,12 @@ def descriptor(d):
         or not 0 < d["size"] <= MAX_TAR
         or "urls" in d
         or "data" in d
+        and not (
+            d["mediaType"] == "application/vnd.oci.empty.v1+json"
+            and d["data"] == "e30="
+            and d["size"] == 2
+            and d["digest"] == digest(b"{}")
+        )
     ):
         raise Hold("Invalid historical descriptor")
     return d["digest"], d["size"]
