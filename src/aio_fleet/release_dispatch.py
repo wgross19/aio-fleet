@@ -7,6 +7,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from aio_fleet import nas_release
 from aio_fleet import production_publish as publish
 from aio_fleet import release_api as api
 from aio_fleet import release_controller as control
@@ -302,6 +303,24 @@ def main(stage):
         expected = check_approval(ledger, req)
         row = publish.receipt(ledger, doc, fleet, req.key, req.archive)
         publish.match_approval(row, expected)
+        if guard.single_host(doc):
+            if os.environ.get("FLEET_ARCHIVE_CONFIG"):
+                raise Hold("Unexpected cloud credentials for local replay")
+            if stage == "restore":
+                _, source = publish.source_record(ledger, doc, req.key)
+                target = store()
+                nas_release.replay(
+                    target,
+                    repo,
+                    req.key,
+                    source,
+                    doc,
+                    row,
+                    recovering="build" in ledger.data["active"]["records"],
+                )
+                build = publish.verify_local(target, repo, req.key, source, doc, row)
+                print("Verified original NAS-backed candidate", build["index"])
+            return
         config = guard.cloud_target(doc, "read", export=stage == "access")
         if stage == "restore":
             _, source = publish.source_record(ledger, doc, req.key)
