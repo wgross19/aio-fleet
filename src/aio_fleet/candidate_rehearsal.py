@@ -14,11 +14,11 @@ from aio_fleet.image_statements import LIMIT, statement_set
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, SHA
 
-# Existing history fixtures only. These are not approved releases.
+# Diagnostic branch only. Never merge these proposal fixtures or use them for release.
 FIXTURES = {
-    "fastcrw-aio": ("831cdc482279f42e6bebb883c396e6967a43dc29", "rehearsal:local"),
-    "gbrain-aio": ("37319e9f87f172fed1b14826dd6de0de178db9e8", "gbrain-replay:local"),
-    "honcho-aio": ("d9cdc943979421567f317d0c284e985e2763e4d4", "honcho-replay:local"),
+    "fastcrw-aio": ("423f436897419569451a82e39c0a3355fd973564", "rehearsal:local"),
+    "gbrain-aio": ("206f892464e3c1e3586f2d198d9c256513098958", "gbrain-replay:local"),
+    "honcho-aio": ("d0bdbcbd1707cf11f2be782341b57cf054a853fd", "honcho-replay:local"),
 }
 RUNNERS = {"amd64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}
 LOCAL = "127.0.0.1:5111/factory/candidate"
