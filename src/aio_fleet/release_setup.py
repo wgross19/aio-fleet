@@ -35,6 +35,13 @@ PLACEMENT = {
     ROLES["read"]: {LEDGER, ARCHIVE, *HUB},
 }
 ISOLATED = set.union(*PLACEMENT.values())
+LEGACY_HUB = {
+    "DOCKERHUB_PUBLISH_TOKEN",
+    "DOCKERHUB_DELETE_TOKEN",
+    "DOCKERHUB_TOKEN",
+    "DOCKERHUB_USERNAME",
+}
+CREDENTIAL_NAMES = ISOLATED | LEGACY_HUB | {"AIO_FLEET_APP_PRIVATE_KEY"}
 
 
 def rule_plans(app_id):
@@ -110,14 +117,14 @@ def get(url):
     endpoint = url.removeprefix("https://api.github.com/")
     cmd = ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint]
     if base.path.endswith("/variables"):
-        # Keep only the public activation fingerprint and flag any attempted
-        # use of the archive configuration as an unmasked Actions variable.
-        cmd.extend(
-            [
-                "--jq",
-                '{total_count,variables:[.variables[]|{name,value:(if .name=="FLEET_ACTIVE_POLICY" then .value else null end)}]}',
-            ]
-        )
+        # Only the repository pin is needed. Discard all environment values.
+        projection = "{total_count,variables:[.variables[]|{name}]}"
+        if base.path.endswith("/actions/variables"):
+            projection = (
+                "{total_count,variables:[.variables[]|{name,value:(if "
+                '(.name|ascii_upcase)=="FLEET_ACTIVE_POLICY" then .value else null end)}]}'
+            )
+        cmd.extend(["--jq", projection])
     result = subprocess.run(cmd, capture_output=True, timeout=45, check=False)
     if result.returncode:
         raise Hold("Owner read failed. Check repository administration access.")
@@ -126,12 +133,24 @@ def get(url):
 
 def page(read, path, key):
     result = read(ROOT + path + "?per_page=100")
-    entries = result[key]
-    if len(entries) != result["total_count"] or len(
-        {e["name"] for e in entries}
-    ) != len(entries):
+    if not isinstance(result, dict):
         raise Hold("Incomplete configuration inspection")
-    return {e["name"]: e for e in entries}
+    entries = result.get(key)
+    if (
+        not isinstance(entries, list)
+        or type(result.get("total_count")) is not int
+        or len(entries) != result["total_count"]
+    ):
+        raise Hold("Incomplete configuration inspection")
+    indexed = {}
+    seen = set()
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name or name.upper() in seen:
+            raise Hold("Incomplete configuration inspection")
+        seen.add(name.upper())
+        indexed[name if key == "environments" else name.upper()] = entry
+    return indexed
 
 
 def validate_rule(live, expected, identifier):
@@ -244,29 +263,31 @@ def inspect(doc, read=get):
     if ISOLATED & repo_secrets.keys():
         raise Hold("Protected credential found at repository scope")
     variables = page(read, "/actions/variables", "variables")
-    if ISOLATED & variables.keys():
+    if CREDENTIAL_NAMES & variables.keys():
         raise Hold("Sensitive configuration found in Actions variables")
     active = variables.get("FLEET_ACTIVE_POLICY", {}).get("value")
     if active and active != transaction(doc):
         raise Hold("Active pin differs from reviewed policy")
     environments = page(read, "/environments", "environments")
     results = {}
+    legacy_present = not LEGACY_HUB.isdisjoint(repo_secrets)
     editor_names = set(repo_secrets)
     for name, item in environments.items():
         if not re.fullmatch("[A-Za-z0-9_.-]{1,128}", name) or ".." in name:
             raise Hold("Unexpected environment name. Review placement manually")
         scope = "/environments/" + name
         secrets = page(read, scope + "/secrets", "secrets")
+        legacy_present |= not LEGACY_HUB.isdisjoint(secrets)
         if name == gate.CONTROL:
             editor_names.update(secrets)
         assigned = ISOLATED & secrets.keys()
         if assigned - PLACEMENT.get(name, set()):
             raise Hold("Unexpected environment credential placement")
+        overrides = page(read, scope + "/variables", "variables")
+        if (CREDENTIAL_NAMES | {"FLEET_ACTIVE_POLICY"}) & overrides.keys():
+            raise Hold("Unexpected environment variable override")
         if name not in PLACEMENT:
             continue
-        overrides = page(read, scope + "/variables", "variables")
-        if (ISOLATED | {"FLEET_ACTIVE_POLICY"}) & overrides.keys():
-            raise Hold("Unexpected environment variable override")
         identifier = positive(item["id"])
         if identifier != identifiers.get(name, identifier):
             raise Hold("Unexpected environment ID")
@@ -284,7 +305,7 @@ def inspect(doc, read=get):
         issues.append("missing-environment/" + name)
     if ROLES["read"] not in results:
         raise Hold("Existing publishing environment missing")
-    if bool(set(repo_secrets) & {"DOCKERHUB_USERNAME", "DOCKERHUB_PUBLISH_TOKEN"}):
+    if legacy_present:
         issues.append("legacy-docker-credentials-still-present")
     if (
         not {"AIO_FLEET_APP_PRIVATE_KEY", "AIO_FLEET_APP_INSTALLATION_ID"}

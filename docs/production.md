@@ -45,6 +45,15 @@ off hosted jobs.
 PYTHONPATH=src python -P -m aio_fleet.release_setup inspect
 ```
 
+The inspection checks the repository and every environment for legacy
+Docker Hub username, publication, deletion and general token names.
+[An environment secret can override a repository secret](https://docs.github.com/en/actions/reference/security/secrets).
+Treat `legacy-docker-credentials-still-present` as a cutover blocker.
+Check the protected overlay, manual and scheduled writers, and any external
+clients before removing credentials. A name inventory cannot establish
+token scope or rule out copies under other names. Never copy the dedicated
+publishing token to a legacy job.
+
 Review every entry in `configuration_findings`. The command verifies
 the checked-out policy against Fleet main, effective checks and issuers,
 immutable OIDC subject format, environment gates and credential names. It

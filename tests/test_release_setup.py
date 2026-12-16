@@ -239,6 +239,152 @@ def test_unconfigured_report_and_no_unrelated_data():
     assert "sensitive" not in str(result) and "OTHER_PRIVATE_NAME" not in str(result)
 
 
+LEGACY_NAMES = (
+    "DOCKERHUB_PUBLISH_TOKEN",
+    "DOCKERHUB_DELETE_TOKEN",
+    "DOCKERHUB_TOKEN",
+    "DOCKERHUB_USERNAME",
+)
+LOCATIONS = (
+    "actions",
+    "environments/registry-publish",
+    "environments/release-control",
+    "environments/archive-ingest",
+    "environments/archive-recovery",
+    "environments/unrelated",
+)
+
+
+def add_unrelated(data):
+    rows = data["/environments?per_page=100"]["environments"]
+    data["/environments?per_page=100"] = page(
+        "environments", [*rows, {"name": "unrelated", "id": 99}]
+    )
+    for kind in ("secrets", "variables"):
+        data[f"/environments/unrelated/{kind}?per_page=100"] = page(kind, [])
+
+
+def add_setting(data, scope, kind, name):
+    path = f"/{scope}/{kind}?per_page=100"
+    record = {"name": name}
+    if kind == "variables":
+        record["value"] = "fixture-private"
+    data[path] = page(kind, [*data[path][kind], record])
+
+
+@pytest.mark.parametrize("scope", LOCATIONS)
+@pytest.mark.parametrize("name", LEGACY_NAMES)
+def test_find_legacy_publisher_in_every_scope(scope, name):
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, scope, "secrets", name)
+    result = inspect(doc, data)
+    assert result["configuration_findings"] == [
+        "legacy-docker-credentials-still-present"
+    ]
+    assert f'"{name}"' not in json.dumps(result)
+
+
+def test_case_aliases_cannot_hide_a_legacy_token():
+    doc = config()
+    data = fixture(doc)
+    add_setting(
+        data, "environments/registry-publish", "secrets", "dockerhub_publish_token"
+    )
+    assert inspect(doc, data)["configuration_findings"] == [
+        "legacy-docker-credentials-still-present"
+    ]
+
+
+def test_legacy_copies_count_once_without_listing_unrelated_names():
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    for scope in LOCATIONS:
+        add_setting(data, scope, "secrets", "DOCKERHUB_PUBLISH_TOKEN")
+    add_setting(data, "environments/unrelated", "secrets", "SOMETHING_ELSE")
+    add_setting(data, "environments/unrelated", "variables", "UNRELATED_VARIABLE")
+    result = inspect(doc, data)
+    assert result["configuration_findings"] == [
+        "legacy-docker-credentials-still-present"
+    ]
+    assert all(
+        v not in str(result)
+        for v in (
+            "SOMETHING_ELSE",
+            "UNRELATED_VARIABLE",
+            "fixture-private",
+            "unrelated",
+        )
+    )
+
+
+@pytest.mark.parametrize("scope", LOCATIONS)
+@pytest.mark.parametrize(
+    "name", [*LEGACY_NAMES, *sorted(setup.ISOLATED), "AIO_FLEET_APP_PRIVATE_KEY"]
+)
+def test_credential_variable_outside_reviewed_scope(scope, name):
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, scope, "variables", name.lower())
+    with pytest.raises(Hold) as exc:
+        inspect(doc, data)
+    assert "fixture-private" not in str(exc.value) and name.lower() not in str(
+        exc.value
+    )
+
+
+def test_environment_outside_placement_cannot_override_active_policy():
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, "environments/unrelated", "variables", "fleet_active_policy")
+    with pytest.raises(Hold):
+        inspect(doc, data)
+
+
+@pytest.mark.parametrize("kind", ["secrets", "variables", "environments"])
+def test_duplicate_case_aliases_fail_closed(kind):
+    response = page(kind, [{"name": "alias"}, {"name": "ALIAS"}])
+    with pytest.raises(Hold):
+        setup.page(lambda _: response, "/test", kind)
+
+
+@pytest.mark.parametrize("count,name", [(True, "ok"), (1, ""), (1, None), (1, 12)])
+def test_malformed_scope_page_is_incomplete(count, name):
+    response = {"total_count": count, "secrets": [{"name": name}]}
+    with pytest.raises(Hold):
+        setup.page(lambda _: response, "/test", "secrets")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        [],
+        {},
+        {"secrets": [None], "total_count": 1},
+        {"secrets": {}, "total_count": 0},
+    ],
+)
+def test_missing_or_invalid_page_structure_is_incomplete(response):
+    with pytest.raises(Hold):
+        setup.page(lambda _: response, "/test", "secrets")
+
+
+def test_environment_variable_filter_never_returns_values(monkeypatch):
+    def run(args, **kwargs):
+        assert args[:6] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+        assert args[-2] == "--jq"
+        assert ".value" not in args[-1]
+        return SimpleNamespace(returncode=0, stdout=b"{}")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    setup.get(setup.ROOT + "/environments/unrelated/variables?per_page=100")
+
+
 def test_get_only_fixed_repo(monkeypatch):
     observed = []
 
