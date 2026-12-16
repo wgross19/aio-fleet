@@ -16,12 +16,22 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        fixture:
+          - schema: 350
+            version: v0.60.849.0
+            commit: d9b304079c281f1f9f91671d1c4e8782a638a359
+          - schema: 351
+            version: v0.60.851.0
+            commit: 3a346bd51384cd1fdd6905d82d6de5f033e287c4
+    name: schema ${{ matrix.fixture.schema }} (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       WRAPPER: 37319e9f87f172fed1b14826dd6de0de178db9e8
       PREVIOUS: fbad92a1cdef8ee36ef45c6d168bfc9d08d18ab5
-      UPGRADE: d9b304079c281f1f9f91671d1c4e8782a638a359
+      UPGRADE: ${{ matrix.fixture.commit }}
+      VERSION: ${{ matrix.fixture.version }}
+      TARGET_SCHEMA: ${{ matrix.fixture.schema }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -42,9 +52,9 @@ jobs:
           test "$(git -C baseline rev-parse HEAD)" = "$WRAPPER"
           docker build -q -t previous:local baseline
           docker build -q -t upgrade:local --build-arg GBRAIN_GIT_SHA="$UPGRADE" \
-            --build-arg UPSTREAM_VERSION=v0.60.849.0 baseline
+            --build-arg UPSTREAM_VERSION="$VERSION" baseline
           label='{{index .Config.Labels "org.opencontainers.image.revision"}}'
           test "$(docker image inspect -f "$label" previous:local)" = "$PREVIOUS"
           test "$(docker image inspect -f "$label" upgrade:local)" = "$UPGRADE"
       - name: Interrupt schema version writes and verify recovery from the clean backup
-        run: python infra/runtime/schema_replay.py
+        run: python infra/runtime/schema_replay.py "$TARGET_SCHEMA"
