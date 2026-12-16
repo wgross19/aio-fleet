@@ -15,6 +15,9 @@ BUILDKIT = (
     "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md"
 )
 LIMIT = 32 * 1024 * 1024
+BASE_REVISION = "f58aa3a3a82f1a5b17ee88ed3d6b6ffafa894f70"
+BASE_INDEX = "sha256:203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126"
+BASE_RUN = "32688981673"
 
 
 def public_reader(app, image):
@@ -55,8 +58,9 @@ def public_reader(app, image):
 
 def statement_set(app, revision, index_digest, platforms, read):
     """Match content to independently supplied image and source pins."""
+    history = (app, revision, index_digest) == ("aio-fleet", BASE_REVISION, BASE_INDEX)
     if (
-        app not in APP_TESTS
+        (app not in APP_TESTS and not history)
         or not SHA.fullmatch(revision)
         or not DIGEST.fullmatch(index_digest)
     ):
@@ -132,6 +136,14 @@ def statement_set(app, revision, index_digest, platforms, read):
                 "git@github.com:wgross19/" + app,
             )
             or vcs["revision"] != revision
+            or history
+            and (
+                run != BASE_RUN
+                or builder.get("github_workflow_ref")
+                != "wgross19/aio-fleet/.github/workflows/aio-base.yml@refs/heads/main"
+                or vcs.get("localdir:context") != "infra/aio-base"
+                or vcs.get("localdir:dockerfile") != "infra/aio-base"
+            )
         ):
             raise Hold("Build source mismatch")
         results[subjects[digest]] = {

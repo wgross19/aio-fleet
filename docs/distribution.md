@@ -216,6 +216,32 @@ successful publication. Rehearsal does not grant production access. Archive rete
 day, so an expired transfer needs a fresh reviewed build. Rerun all jobs
 together. The current publisher credentials remain unchanged until cutover.
 
+### Recover the original base
+
+The [historical workflow](https://github.com/wgross19/aio-fleet/blob/f58aa3a3a82f1a5b17ee88ed3d6b6ffafa894f70/.github/workflows/aio-base.yml)
+used the Docker Hub namespace on GHCR. [The run](https://github.com/wgross19/aio-fleet/actions/runs/32688981673)
+failed during a GHCR push. Keep that failure in the record even though
+Docker Hub serves the complete overlay. The image is a build stage only.
+Its existing consumer pin identifies the authoritative bytes for recovery.
+
+The [recovery workflow](../.github/workflows/base-recovery.yml) has read-only
+repository access. It pulls the exact digest anonymously, validates native
+images and attached SPDX and SLSA statements, and packages all 14 objects
+in a reproducible OCI archive. It restores each image into two empty
+loopback registries, repeats the transfer and compares every returned object.
+Verify a downloaded copy offline from a trusted checkout.
+
+```sh
+PYTHONPATH=src python -P -m aio_fleet.base_recovery inspect "$ARCHIVE"
+```
+
+Require SHA-256 `180b7f1d8fde704fb0a7d684e5a913dce2ad8a70267dfcf8ce01905a9149dc37`
+for the 5,376,000-byte archive. The index identity is
+`sha256:203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126`.
+Keep the report alongside the archive. A rebuild from the same source
+does not establish byte identity. This trial neither enrolls a new package
+nor changes visibility, tags or production permissions.
+
 ## Isolated application rehearsal
 
 [Native archive rehearsal](../.github/workflows/candidate-rehearsal.yml)

@@ -1,0 +1,59 @@
+name: Rehearse recovery of the historical base
+on:
+  workflow_dispatch: {}
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/base-recovery.yml
+      - src/aio_fleet/base_recovery.py
+      - src/aio_fleet/base_transfer.py
+      - src/aio_fleet/image_statements.py
+      - src/aio_fleet/sealed_transfer.py
+      - tests/test_base_recovery.py
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Recover the pinned public OCI graph without a login
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/base"
+          mkdir -m 700 "$root"
+          skopeo copy --all --preserve-digests \
+            docker://docker.io/dub19/aio-base@sha256:203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126 \
+            "oci:$root/graph:original"
+          python -P -m aio_fleet.base_recovery pack "$root/base.tar" --blobs "$root/graph/blobs/sha256" > "$root/report.json"
+          python -P -m aio_fleet.base_recovery inspect "$root/base.tar" | cmp - "$root/report.json"
+          skopeo inspect --raw "oci-archive:$root/base.tar" > "$root/reopened"
+          cmp "$root/reopened" "$root/graph/blobs/sha256/203e643ac3360e7c0930aa007fcaa0780d69cb068b5ce1bfe55bf1dfa4f36126"
+      - name: Reconstruct two missing copies, repeat and rehash every object
+        run: |
+          set -euo pipefail
+          for port in 5111 5112; do
+            docker run -d --rm -p "127.0.0.1:$port:5000" \
+              registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+            curl -fsS --retry 10 --retry-connrefused "http://127.0.0.1:$port/v2/"
+          done
+          python -P -m aio_fleet.base_recovery rehearse "$RUNNER_TEMP/base/base.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: historical-base-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/base/base.tar
+            ${{ runner.temp }}/base/report.json
+          if-no-files-found: error
+          retention-days: 7
