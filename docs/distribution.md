@@ -4,6 +4,9 @@ The product is the installable, recoverable application delivered through Unraid
 
 ## What runs today
 
+The [protected controller runbook](production.md) describes the manual
+release path. All new writes require explicit enrollment and live approval.
+
 - The [stable checkpoint](../.github/workflows/stable-checkpoint.yml) resolves release metadata. The [daily window](daily-release-preview.md) closes at midnight Eastern. A checkpoint records an observation. It does not replace the release ledger.
 - The [control plane](../.github/workflows/control-plane.yml) checks app pull requests through the existing GitHub App. Trusted changes on Fleet main to the workflow or validation policy can also pick up unseen PRs. This event ignores main-branch app commits, existing check runs and all publishing jobs.
 - The [catalog report](https://github.com/wgross19/awesome-unraid/actions/workflows/reliability.yml) distinguishes an attempted candidate, a verified release, the served CA fields and change notes in linked XML. A missing receipt stays unverified.
@@ -37,7 +40,7 @@ ledger records the source plan, public floor, immutable image identities,
 previous registry state and the tags read back successfully. A new candidate
 cannot replace an unfinished transaction, even on a later day.
 
-Production has no writer for this ledger yet. A trusted controller must seed
+The protected controller can seed
 each cursor from independently verified publication history, hold a single
 writer lock through distribution, and collect fresh evidence at each step.
 A branch update alone cannot lock an external registry. A failed or delayed
@@ -281,7 +284,7 @@ needed for a digest-only transfer, with a separate writer lock.
 
 ## Retaining a qualified image for transfer
 
-The transfer library is disconnected from the live publishing jobs. It accepts
+The protected controller uses the transfer library after enrollment. It accepts
 a verified local OCI layout. It has no build command. The protected controller
 must independently attest the source, test results, approved index and registry
 ownership before it can use that library. No app check may approve itself.
@@ -330,8 +333,8 @@ ownership before it can use that library. No app check may approve itself.
 The evidence API never overwrites a binding. Its private POSIX directory uses
 create-only links and filesystem sync. Administrators can still modify storage.
 Use a separate retention policy and backups. Protect the ledger from force pushes
-and deletion independently. No new workflow has registry credentials or uses
-the live adapter.
+and deletion independently. Only the protected promotion job can invoke
+the production adapter with registry credentials.
 
 ## Shared channel ownership and registry transport
 

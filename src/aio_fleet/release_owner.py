@@ -83,10 +83,10 @@ class Owner:
         self.ledger._save({**self.ledger.data, "active": active})
         self.check()
 
-    def reserve(self, entry, version):
+    def reserve(self, entry, version, *, origin=None):
         self.check()
         validate_entry(self.ledger.repo.name, entry)
-        key = self.ledger.reserve(entry, version)
+        key = self.ledger.reserve(entry, version, origin=origin)
         self.check()
         return key
 

@@ -38,6 +38,15 @@ class Ledger:
             active = self.data["active"]
             if active and active["id"] != transaction(active["claim"]):
                 raise Hold("Damaged release reservation")
+            if (
+                "initial" in self.data
+                and active
+                and (
+                    not active.get("origin")
+                    or active["claim"].get("origin") != transaction(active["origin"])
+                )
+            ):
+                raise Hold("Damaged release origin")
 
     def _remote(self):
         out = git(
@@ -75,12 +84,19 @@ class Ledger:
         self.head = commit
         self.data = json.loads(encoded)
 
-    def seed(self, floor, closed):
+    def seed(self, floor, closed, *, initial=None):
         """Bootstrap only with an independently verified floor and prior closed day."""
         if self.head or not VERSION.fullmatch(floor):
             raise Hold("Invalid initial release")
+        if initial is not None and (
+            initial["app"] != self.repo.name
+            or initial["floor"] != floor
+            or initial["closed"] != closed
+        ):
+            raise Hold("Different initial publication inventory")
         self._save(
             dict(
+                **({"initial": initial} if initial is not None else {}),
                 schema=1,
                 repo=self.repo.github_repo,
                 floor=floor,
@@ -89,7 +105,7 @@ class Ledger:
             )
         )
 
-    def reserve(self, entry, version):
+    def reserve(self, entry, version, *, origin=None):
         if not self.data:
             raise Hold("Missing verified floor")
         plan = entry["plan"]
@@ -123,14 +139,27 @@ class Ledger:
             upstream_sha=selected["upstream_sha"],
             closed=entry["closed"],
         )
+        if origin is not None:
+            if (
+                not SHA.fullmatch(origin["base"])
+                or origin["versions"] != plan["previous"]
+                or origin["floor"] != self.data["floor"]
+                or origin["previous"]
+                != dict.fromkeys(("dockerhub", "ghcr"), origin["indexes"]["latest"])
+            ):
+                raise Hold("Invalid release origin")
+            claim["origin"] = transaction(origin)
+        elif "initial" in self.data:
+            raise Hold("Require reviewed release origin")
         key = transaction(claim)
         if self.data["active"]:
             if self.data["active"]["id"] != key or self._remote() != self.head:
                 raise Hold("Recover the in-flight release first")
             return key
-        self._save(
-            {**self.data, "active": dict(id=key, claim=claim, image=None, verified=[])}
-        )
+        active = {"id": key, "claim": claim, "image": None, "verified": []}
+        if origin is not None:
+            active["origin"] = origin
+        self._save({**self.data, "active": active})
         return key
 
     def _active(self, key, state):

@@ -1,0 +1,158 @@
+name: Protected release controller
+run-name: ${{ inputs.operation }} / ${{ inputs.app }} / ${{ inputs.reservation }}
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Public application
+        required: true
+        type: choice
+        options: [fastcrw-aio, gbrain-aio, honcho-aio]
+      operation:
+        description: One reviewed step
+        required: true
+        type: choice
+        default: status
+        options: [status, inventory, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, recover]
+      reservation:
+        description: Active release key for source, release and promotion
+        type: string
+      source_pr:
+        description: Source PR number from merge-source through bind-source
+        type: string
+      release_pr:
+        description: Release PR number for merge-release and bind-source
+        type: string
+      archive_run:
+        description: Verified archive and recovery run for promote
+        type: string
+      recover:
+        description: Exact reviewed ledger commit for a stopped writer
+        type: string
+permissions:
+  actions: read
+  contents: read
+env:
+  APP: ${{ inputs.app }}
+  OPERATION: ${{ inputs.operation }}
+  RESERVATION: ${{ inputs.reservation }}
+  SOURCE_PR: ${{ inputs.source_pr }}
+  RELEASE_PR: ${{ inputs.release_pr }}
+  ARCHIVE_RUN: ${{ inputs.archive_run }}
+  RECOVERY_HEAD: ${{ inputs.recover }}
+  PYTHONPATH: src
+  FLEET_ACTIVE_POLICY: ${{ vars.FLEET_ACTIVE_POLICY }}
+jobs:
+  preflight:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      pin: ${{ steps.plan.outputs.pin }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Verify public evidence and requested transition
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+        run: python -P -m aio_fleet.release_dispatch preflight
+  control:
+    needs: preflight
+    if: inputs.operation != 'promote' && needs.preflight.outputs.pin != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release-control
+    env:
+      REVIEWED_HEAD: ${{ needs.preflight.outputs.head }}
+      REVIEWED_PIN: ${{ needs.preflight.outputs.pin }}
+    concurrency:
+      group: aio-fleet-publish-${{ inputs.app }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Recheck approval and perform one channel transition
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_LEDGER_PRIVATE_KEY: ${{ secrets.FLEET_LEDGER_PRIVATE_KEY }}
+          FLEET_EDITOR_KEY: ${{ contains(fromJSON('["source-pr","merge-source","release-pr","merge-release"]'), inputs.operation) && secrets.AIO_FLEET_APP_PRIVATE_KEY || '' }}
+          FLEET_EDITOR_INSTALLATION: ${{ secrets.AIO_FLEET_APP_INSTALLATION_ID }}
+        run: python -P -m aio_fleet.release_dispatch control
+  promote:
+    needs: preflight
+    if: inputs.operation == 'promote' && needs.preflight.outputs.pin != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    environment: registry-publish
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      packages: write
+    env:
+      REVIEWED_HEAD: ${{ needs.preflight.outputs.head }}
+      REVIEWED_PIN: ${{ needs.preflight.outputs.pin }}
+    concurrency:
+      group: aio-fleet-publish-${{ inputs.app }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Recheck approved inventory and read-only archive role
+        id: access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+        run: python -P -m aio_fleet.release_dispatch access
+      - name: Obtain temporary scoped AWS session
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ steps.access.outputs.region }}
+          role-to-assume: ${{ steps.access.outputs.role }}
+          allowed-account-ids: ${{ steps.access.outputs.account }}
+          role-session-name: fleet-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Recover and verify the complete retained graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_ARCHIVE_CONFIG: ${{ vars.FLEET_ARCHIVE_CONFIG }}
+        run: python -P -m aio_fleet.release_dispatch restore
+      - name: Bind one build and transfer the verified bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_LEDGER_PRIVATE_KEY: ${{ secrets.FLEET_LEDGER_PRIVATE_KEY }}
+          FLEET_DOCKERHUB_USERNAME: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+          FLEET_DOCKERHUB_TOKEN: ${{ secrets.FLEET_DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          python -P -m aio_fleet.release_dispatch transfer
