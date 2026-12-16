@@ -108,7 +108,18 @@ def inputs():
             for name in ("infra", "test", "recovery")
         ],
     }
+    details = {}
+    cfg = settings()["controller"]
+    for label, rule in rg.rule_plans(cfg["app"]).items():
+        rid = cfg[label]
+        details[f"/rulesets/{rid}"] = {
+            **rule,
+            "id": rid,
+            "source": rg.REPOSITORY,
+            "source_type": "Repository",
+        }
     return env, {
+        **details,
         "/git/ref/heads/main": main,
         "/actions/runs/42": run,
         "/environments/registry-publish": environment,
@@ -159,6 +170,10 @@ def test_foreign_context(field):
         "manual",
         "stop",
         "wrong-operation",
+        "writer-bypass",
+        "history-bypass",
+        "extra-branch",
+        "inactive",
     ],
 )
 def test_live_rules_and_approval(monkeypatch, fault):
@@ -228,6 +243,16 @@ def test_live_rules_and_approval(monkeypatch, fault):
         objects["/rules/branches/factory-release-" + APP][1]["ruleset_source"] = "other"
     elif fault == "main":
         objects["/git/ref/heads/main"]["object"]["sha"] = "9" * 40
+    elif fault == "writer-bypass":
+        objects["/rulesets/50"]["bypass_actors"][0]["actor_id"] = 999
+    elif fault == "history-bypass":
+        objects["/rulesets/60"]["bypass_actors"] = [{"actor_type": "RepositoryRole"}]
+    elif fault == "extra-branch":
+        objects["/rulesets/50"]["conditions"]["ref_name"]["include"].append(
+            "refs/heads/main"
+        )
+    elif fault == "inactive":
+        objects["/rulesets/60"]["enforcement"] = "evaluate"
     elif fault == "manual":
         doc["channels"][APP]["route"] = "legacy"
     for k, v in env.items():

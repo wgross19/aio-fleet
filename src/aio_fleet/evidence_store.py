@@ -122,7 +122,7 @@ def _publish(directory, name, stream, digest, size):
 class EvidenceStore:
     """Create the final root directory only. Its parent must already exist."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
         path = Path(root).absolute()
         if ".." in path.parts or not path.name:
             raise Hold("Unsafe evidence root")
@@ -130,8 +130,17 @@ class EvidenceStore:
         if sys.platform == "darwin" and path.parts[1] in {"var", "tmp"}:
             path = Path("/private", *path.parts[1:])
         self.root = path
+        self._read_only = read_only
         for section in ("objects", "bindings"):
-            with self._directory(section, create=True):
+            # File-only copies of unsigned trials omit the empty bindings
+            # directory. A request to resolve a missing binding still fails.
+            if (
+                read_only
+                and section == "bindings"
+                and not os.path.lexists(path / section)
+            ):
+                continue
+            with self._directory(section, create=not read_only):
                 pass
 
     @contextmanager
@@ -163,6 +172,8 @@ class EvidenceStore:
 
     def ingest(self, stream, digest, size):
         """Stream exact externally pinned bytes through a create-only commit."""
+        if self._read_only:
+            raise Hold("Read-only evidence store")
         key = _pin(digest, size)
         with self._directory("objects") as directory:
             _publish(directory, key, stream, digest, size)
@@ -190,6 +201,8 @@ class EvidenceStore:
         """Permanently associate a name with a verified object, idempotently."""
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise Hold("Invalid evidence binding name")
+        if self._read_only:
+            raise Hold("Read-only evidence store")
         self.verify(digest, size)
         data = _binding(name, digest, size)
         with self._directory("bindings") as directory:

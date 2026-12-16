@@ -228,3 +228,93 @@ def test_no_cleanup_plan_for_different_public_runtime(tmp_path, monkeypatch):
         retire.prepare(
             ledger, policy, worker, EvidenceStore(tmp_path / "other"), backups
         )
+
+
+def test_new_read_only_plan_after_empty_selection(tmp_path, monkeypatch):
+    ledger, policy, worker, backups, original = fixture(tmp_path, monkeypatch)
+    old_head = ledger.head
+    token = transaction(original)
+    deleted = []
+
+    def remove(Bucket, Key, VersionId):
+        assert Bucket == nas.BUCKET and original["versions"][Key] == VersionId
+        del worker.rows[Key]
+        deleted.append(Key)
+        if len(deleted) == 2:
+            raise TimeoutError("lost acknowledgement")
+
+    worker.delete_object = remove
+    with pytest.raises(TimeoutError):
+        retire.retire(ledger, policy, worker, original, token, backups)
+    ledger.head = "8" * 40
+    ledger._remote = lambda: ledger.head
+    # Protected reserve records an empty window without replacing last.
+    ledger.data.update(closed="2026-12-15", empty="a" * 64)
+    assert retire.closed(ledger, policy)["head"] == ledger.head
+    with pytest.raises(Hold):
+        retire.retire(ledger, policy, worker, original, token, backups)
+    retained = EvidenceStore(tmp_path / "clean")
+
+    def fresh(name, *, head=old_head, approved=token, plan=original, archive=retained):
+        return retire.replan(
+            ledger,
+            policy,
+            worker,
+            EvidenceStore(tmp_path / name),
+            backups,
+            prior_head=head,
+            prior_plan=plan,
+            prior_token=approved,
+            recovered=archive,
+        )
+
+    with pytest.raises(Hold):
+        fresh("bad-head", head=ledger.head)
+    with pytest.raises(Hold):
+        fresh("unapproved", approved="e" * 64)
+    with pytest.raises(Hold):
+        fresh("missing-copy", archive=EvidenceStore(tmp_path / "empty"))
+    altered = deepcopy(original)
+    altered["versions"][deleted[0]] = "replacement"
+    with pytest.raises(Hold):
+        fresh("resigned", plan=altered, approved=transaction(altered))
+    with monkeypatch.context() as patch:
+        patch.setitem(backups.rows[1], "version", "replacement")
+        with pytest.raises(Hold):
+            fresh("changed-backup")
+    with monkeypatch.context() as patch:
+        patch.setitem(worker.rows[next(iter(worker.rows))], "VersionId", "unexpected")
+        with pytest.raises(Hold):
+            fresh("staged-drift")
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "fault", "bytes")
+        with pytest.raises(Hold):
+            fresh("corrupt")
+    assert len(deleted) == 2
+    updated = fresh("fresh")
+    assert updated["channel"] != original["channel"]
+    assert updated["versions"] == original["versions"]
+    assert updated["window"] == original["window"]
+    with pytest.raises(Hold):
+        retire.retire(ledger, policy, worker, updated, token, backups)
+    assert (
+        retire.retire(ledger, policy, worker, updated, transaction(updated), backups)[
+            "retained"
+        ]
+        == 3
+    )
+    assert len(deleted) == len(original["versions"])
+    assert deleted[-1].endswith("/inventory") and not worker.rows
+
+
+def test_no_unexplained_selection_cursor(tmp_path, monkeypatch):
+    ledger, policy, *_ = fixture(tmp_path, monkeypatch)
+    for day, marker in (
+        ("2026-12-13", "a" * 64),
+        ("2026-12-15", None),
+        ("2026-12-15", "garbage"),
+        ("2026-12-99", "c" * 64),
+    ):
+        ledger.data.update(closed=day, empty=marker)
+        with pytest.raises(Hold):
+            retire.closed(ledger, policy)

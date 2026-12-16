@@ -65,7 +65,13 @@ the checked-out policy against Fleet main, effective checks and issuers,
 immutable OIDC subject format, environment gates and credential names. It
 requires complete bypass lists, which GitHub hides from read-only workflow
 tokens. It never reads secret values. Missing settings can be listed even
-when the command succeeds. An empty list alone cannot authorize a release.
+when the command succeeds. Until an archive is selected, the report records
+`archive-unconfigured` without requesting cloud credentials. With a sealed
+channel the command exits unsuccessfully on unresolved credential placement,
+missing protected environments, or pending or unverifiable legacy writers.
+The runtime also checks the ledger rules and any visible bypasses. Use the
+owner inspection to verify the full lists before activation and after changes.
+An empty list alone cannot authorize a release.
 The selected recovery drill, installer access, catalog validation, package permissions,
 independent qualification and owner approvals remain separate checks.
 

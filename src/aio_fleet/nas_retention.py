@@ -6,7 +6,7 @@ window check which verifies the versioned tars and their descriptor closure.
 """
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 
 from aio_fleet import nas_archive as nas
@@ -18,7 +18,25 @@ from aio_fleet.evidence_store import _canonical
 from aio_fleet.hosted_receipts import positive
 from aio_fleet.journal import transaction
 from aio_fleet.nas_archive import require
-from aio_fleet.public_release import DIGEST, VERSION
+from aio_fleet.public_release import DIGEST, SHA, VERSION
+
+
+def _cursor(last, data):
+    """A protected empty selection advances the cursor but leaves last intact."""
+    previous, current = last["claim"]["closed"], data["closed"]
+    try:
+        if any(
+            date.fromisoformat(value).isoformat() != value
+            for value in (previous, current)
+        ):
+            return False
+    except (ValueError, TypeError):
+        return False
+    return current == previous or (
+        current > previous
+        and isinstance(data.get("empty"), str)
+        and re.fullmatch("[a-f0-9]{64}", data["empty"]) is not None
+    )
 
 
 def closed(ledger, policy):
@@ -39,7 +57,7 @@ def closed(ledger, policy):
     key = last["id"]
     nas._prefix(repo.name, key)
     require(
-        last["claim"]["closed"] == data["closed"]
+        _cursor(last, data)
         and last["claim"]["version"] == data["floor"]
         and transaction(last["claim"]) == key,
         "Different closed reservation",
@@ -183,10 +201,24 @@ def prepare(ledger, policy, reader, store, backups):
     key = channel["reservation"]
     prefix = nas._prefix(channel["app"], key)
     receipt = channel["receipt"]
-    envelope, proof = nas.restore(reader, store, ledger.repo, key, receipt)
+    restored = nas.restore(reader, store, ledger.repo, key, receipt)
+    require(
+        restored == _verify_recovery(ledger, policy, channel, store),
+        "Different restored candidate",
+    )
+    plan = _plan(channel, backups.check(deep=True), nas.versions(reader, prefix))
+    require(
+        ledger.head == ledger._remote() and backups.app == channel["app"],
+        "Publication changed during independent restore",
+    )
+    return plan
+
+
+def _verify_recovery(ledger, policy, channel, store):
+    key, receipt = channel["reservation"], channel["receipt"]
     records = ledger.data["last"]["records"]
     evidence = records["evidence"]
-    source, verified, _ = custody.verify_material(
+    source, verified, proof = custody.verify_material(
         store,
         ledger.repo,
         key,
@@ -196,10 +228,9 @@ def prepare(ledger, policy, reader, store, backups):
         policy["attestor"],
     )
     require(
-        envelope == verified
-        and proof["approved_source"] == source
+        proof["approved_source"] == source
         and transaction(source) == evidence["source"]
-        and envelope["index"] == channel["index"],
+        and verified["index"] == channel["index"],
         "Different restored candidate",
     )
     # This is the last chance to compare public pulls with the original native
@@ -214,12 +245,63 @@ def prepare(ledger, policy, reader, store, backups):
             ),
             "Public smoke configuration differs from restored native evidence",
         )
-    plan = _plan(channel, backups.check(deep=True), nas.versions(reader, prefix))
+    return verified, proof
+
+
+def replan(
+    ledger,
+    policy,
+    reader,
+    scratch,
+    backups,
+    *,
+    prior_head,
+    prior_plan,
+    prior_token,
+    recovered,
+):
+    """Read only. Reapprove an interrupted cleanup at a new, independently checked head."""
     require(
-        ledger.head == ledger._remote() and backups.app == channel["app"],
-        "Publication changed during independent restore",
+        isinstance(prior_head, str)
+        and SHA.fullmatch(prior_head)
+        and prior_head != ledger.head
+        and transaction(prior_plan) == prior_token,
+        "Expected the original approved plan and head",
     )
-    return plan
+    channel = closed(ledger, policy)
+    entries = backups.check(deep=True)
+    versions = prior_plan["versions"]
+    require(
+        backups.app == channel["app"]
+        and prior_plan == _plan({**channel, "head": prior_head}, entries, versions),
+        "Prior closure, signed versions or published backups changed",
+    )
+    prefix = nas._prefix(channel["app"], channel["reservation"])
+    index = prefix + "inventory"
+    found = nas.versions(reader, prefix)
+    require(
+        index in found and found.items() < versions.items(),
+        "Require a partial, unchanged inventory",
+    )
+    _verify_recovery(ledger, policy, channel, recovered)
+    root = channel["receipt"]["inventory"]
+    data = nas.bundle._document(recovered, root)
+    pins = {**nas._objects(prefix, data), index: root}
+    require(
+        channel["receipt"]
+        == nas._receipt(ledger.repo, channel["reservation"], data, root, versions)
+        and pins.keys() == versions.keys()
+        and not any((scratch.root / "objects").iterdir())
+        and not any((scratch.root / "bindings").iterdir()),
+        "Use a fresh scratch store and the original recovered inventory",
+    )
+    for name, version in found.items():
+        nas._read(reader, scratch, name, pins[name], version)
+    require(
+        ledger.head == ledger._remote() and nas.versions(reader, prefix) == found,
+        "Staging or release changed during independent review",
+    )
+    return _plan(channel, entries, versions)
 
 
 def retire(ledger, policy, writer, plan, token, backups):
