@@ -126,6 +126,12 @@ def render(config, side):
         "Tags": [{"Key": "FleetPolicy", "Value": fingerprint}],
     }
     resources = {}
+    owners = ("ingest", "read") if primary else ("restore", "rescue")
+    readers = [
+        f"arn:aws:iam::{account}:role/{role_name(purpose)}" for purpose in owners
+    ]
+    if primary:
+        readers.append(replication)
     statements = [
         {
             "Sid": "RequireTLS",
@@ -147,8 +153,41 @@ def render(config, side):
             ],
             "Resource": bucket + "/*",
         },
+        {
+            # An unrelated role in the same account may already have broad S3
+            # permissions. A list of Allow statements alone cannot fence it.
+            "Sid": "OnlyArchiveReaders",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": [
+                "s3:GetObject",
+                "s3:GetObjectVersion",
+                "s3:GetObjectVersionForReplication",
+            ],
+            "Resource": bucket + "/*",
+            "Condition": {"ArnNotEquals": {"aws:PrincipalArn": readers}},
+        },
     ]
     if primary:
+        statements.append(
+            {
+                "Sid": "NoReplicationIntoPrimary",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": ["s3:ReplicateObject", "s3:ReplicateTags"],
+                "Resource": bucket + "/*",
+            }
+        )
+        statements.append(
+            {
+                "Sid": "OnlyIngestMayUpload",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:PutObject",
+                "Resource": bucket + "/*",
+                "Condition": {"ArnNotEquals": {"aws:PrincipalArn": readers[0]}},
+            }
+        )
         statements.append(
             {
                 "Sid": "NoUnconditionalWrites",
@@ -203,6 +242,14 @@ def render(config, side):
         # avoids requiring the replication role to exist at backup creation.
         statements.extend(
             [
+                {
+                    "Sid": "DenyOtherReplicationWriters",
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": ["s3:ReplicateObject", "s3:ReplicateTags"],
+                    "Resource": bucket + "/*",
+                    "Condition": {"ArnNotEquals": {"aws:PrincipalArn": replication}},
+                },
                 allow(
                     ["s3:ReplicateObject", "s3:ReplicateTags"],
                     target,

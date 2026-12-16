@@ -74,7 +74,17 @@ def test_permissions_and_input_contract():
         }
         assert "needs.preflight.outputs.pin != ''" in job["if"]
         for step in job["steps"][:-1]:
-            assert "secrets." not in str(step)
+            if name == "promote" and step.get("run", "").endswith(
+                ("release_dispatch access", "release_dispatch restore")
+            ):
+                assert step["env"] == {
+                    "GH_TOKEN": "${{ github.token }}",
+                    "FLEET_ARCHIVE_CONFIG": "${{ secrets.FLEET_ARCHIVE_CONFIG }}",
+                }
+            else:
+                assert "secrets." not in str(step)
+    assert "vars.FLEET_ARCHIVE_CONFIG" not in text
+    assert text.count("secrets.FLEET_ARCHIVE_CONFIG") == 2
     for job in jobs.values():
         assert job["steps"][0]["with"] == {"persist-credentials": False}
         assert "--require-hashes" in job["steps"][2]["run"]

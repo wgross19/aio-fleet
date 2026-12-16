@@ -23,11 +23,13 @@ FLEET = "f" * 40
 def test_isolated_two_account_workflow():
     raw = Path(ar.ARCHIVE).read_text()
     flow = yaml.safe_load(raw)
+    assert re.findall(r"secrets\.([A-Z0-9_]+)", raw) == ["FLEET_ARCHIVE_CONFIG"] * 4
+    assert "secrets." not in str(flow["jobs"]["preflight"])
     assert set(flow[True]) == {"workflow_dispatch"}
     assert all(
         value not in raw
         for value in (
-            "secrets.",
+            "vars.FLEET_ARCHIVE_CONFIG",
             "docker ",
             "packages:",
             "actions/cache",

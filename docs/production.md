@@ -13,8 +13,9 @@ approval agree. Keep that gate during qualification.
    activation hash. The first selection includes the prior shipment day
    to capture upgrades published later that day. Keep the reviewed hash.
 2. Prepare the [archive](../infra/archive/README.md) in separate AWS accounts.
-   Use the reviewed JSON as the repository variable `FLEET_ARCHIVE_CONFIG`.
-   Keep account and environment identifiers public-safe. Test independent
+   Store the same reviewed JSON as `FLEET_ARCHIVE_CONFIG` only in the
+   three protected environments that use cloud access. The public policy
+   pins its hash. Keep environment identifiers public-safe. Test independent
    backup access. The example account numbers and retention are illustrative.
 3. Set up protected environments `archive-ingest`, `archive-recovery`,
    `release-control` and the existing `registry-publish`. Each needs the

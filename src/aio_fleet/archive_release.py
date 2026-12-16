@@ -138,11 +138,11 @@ def main(stage):
     ledger = Ledger(repo)
     stable(repo, key, ledger)
     source = ledger.data["active"]["records"]["source"]
-    config = cloud_target(policy, purpose, export=stage in ("stage", "backup"))
     if stage == "preflight":
         gate(app, ARCHIVE, "restore")
         _input(policy, key, app, build)
         return
+    config = cloud_target(policy, purpose, export=stage in ("stage", "backup"))
     if stage == "backup":
         return
     root = Path(os.environ["RUNNER_TEMP"])

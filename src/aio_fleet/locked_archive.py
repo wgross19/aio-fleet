@@ -208,9 +208,12 @@ class Vault:
         )
 
     def append(self, store, app, key, pin):
+        return self._append(store, _route(app, key) + _pin(pin)[0][7:], pin)
+
+    def _append(self, store, ref, pin):
+        self._check_ref(ref, pin)
         if self.purpose != "ingest":
             raise Hold("This archive session is read-only")
-        ref = _route(app, key) + _pin(pin)[0][7:]
         path = store.verify(*pin)
         response = self._s3(
             "put-object",
@@ -237,7 +240,10 @@ class Vault:
         return version
 
     def fetch(self, store, app, key, pin):
-        ref = _route(app, key) + _pin(pin)[0][7:]
+        return self._fetch(store, _route(app, key) + _pin(pin)[0][7:], pin)
+
+    def _fetch(self, store, ref, pin):
+        self._check_ref(ref, pin)
         version = self._head(ref, pin)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "data"
@@ -257,6 +263,15 @@ class Vault:
             with path.open("rb") as stream:
                 store.ingest(stream, *pin)
         return version
+
+    @staticmethod
+    def _check_ref(ref, pin):
+        names = "|".join((*APPS, "drills"))
+        if not re.fullmatch(
+            re.escape(PREFIX) + "(?:" + names + ")/[a-f0-9]{64}/" + _pin(pin)[0][7:],
+            ref,
+        ):
+            raise Hold("Unexpected archive object path")
 
 
 def _document(store, pin, limit=LIMIT):
