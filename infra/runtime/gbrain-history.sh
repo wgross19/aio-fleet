@@ -9,6 +9,7 @@ case "$(uname -m):$arch" in
   *) exit 1 ;;
 esac
 echo "Candidate $arch $candidate"
+python3 infra/runtime/gbrain_config.py
 trial() (
   set -euo pipefail
   source_image="dub19/gbrain-aio@sha256:$2"
