@@ -158,6 +158,7 @@ def bundle(tmp_path):
     repo, state = complete(APP)
     store = EvidenceStore(tmp_path / "staging")
     _, _, _, run, index, size, platforms = build(store)
+    _, _, _, _, prior, _, history = build(store, "old")
     state["candidate"] = platforms
     state["receipts"][PLATFORM]["digest"] = platforms[PLATFORM]
     for k in (
@@ -179,7 +180,7 @@ def bundle(tmp_path):
             "qualification": state,
             "index": index,
             "size": size,
-            "previous": dict.fromkeys(("dockerhub", "ghcr"), "sha256:" + "0" * 64),
+            "previous": dict.fromkeys(("dockerhub", "ghcr"), prior),
         }
     )
     proof = store.receipt(
@@ -189,6 +190,18 @@ def bundle(tmp_path):
             "build_run": run,
             "index": index,
             "artifacts": {"test": list(store.receipt({"pinned": "archive"}))},
+            "attestation": {
+                "document": {
+                    "platforms": {
+                        PLATFORM: {
+                            "upgrades": {
+                                "v1.1.1-aio.1": {"from": history[PLATFORM]},
+                                "v1.1.0-aio.1": {"from": "sha256:" + "7" * 64},
+                            }
+                        }
+                    }
+                }
+            },
         }
     )
     objects = [
@@ -221,7 +234,10 @@ def test_write_once_and_full_backup_restore_after_lost_ack(tmp_path):
         assert receipt["objects"] == len(backend.reads) == len(backend.items)
         assert receipt["origin"] == backend.purpose
         assert doc["index"] == proof["index"]
-        assert fresh.resolve(f"production-{APP}-{KEY}") == args[3]
+        binding = "production" if backend.purpose == "read" else "replica"
+        assert fresh.resolve(f"{binding}-{APP}-{KEY}") == args[3]
+        if binding == "replica":
+            assert not (fresh.root / "bindings" / f"production-{APP}-{KEY}").exists()
         assert not backend.uploads
         with pytest.raises(Hold, match="read-only"):
             backend.open().append(fresh, APP, KEY, pin)

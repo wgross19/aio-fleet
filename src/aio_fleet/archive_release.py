@@ -11,6 +11,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from aio_fleet import previous_image
 from aio_fleet.archive_audit import checked_zip
 from aio_fleet.evidence_store import EvidenceStore, _canonical
 from aio_fleet.field_evidence import inspect_run, recheck, seal, signed
@@ -23,6 +24,7 @@ from aio_fleet.public_release import DIGEST
 from aio_fleet.release_build import stable
 from aio_fleet.release_gate import ARCHIVE, ROLES, cloud_target, environment, gate
 from aio_fleet.release_ledger import Ledger
+from aio_fleet.release_origin import Anonymous
 from aio_fleet.sealed_transfer import _unique
 
 JOBS = {
@@ -161,6 +163,14 @@ def main(stage):
             policy["attestor"],
             datetime.now(UTC),
         )
+        # Archive exactly the prior latest, even if it was a manual release.
+        # Only anonymous reads are needed, before any cloud session exists.
+        prior, _ = previous_image.capture(
+            store,
+            previous_image.endpoints(app, Anonymous(app), lambda: False),
+            previous_image.target(source),
+        )
+        pins.extend(prior)
         with request.open("xb") as f:
             f.write(
                 _canonical(

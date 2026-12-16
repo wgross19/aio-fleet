@@ -143,7 +143,13 @@ python -P -m aio_fleet.field_evidence request --signature request.sig --output s
 Use the [archive workflow](../.github/workflows/archive-release.yml) with the
 app, reservation, build run ID and compact signed JSON. Review the separate
 ingest and recovery approvals. Require success on the complete replica
-restore. For `promote`, enter the reservation and that archive run ID. Check
+restore. Retain the verified custody receipt independently of GitHub. It
+pins both the inventory and the backup version set. Each inventory includes
+the candidate and the exact image previously served on `latest`. An absent
+or untested predecessor stops ingestion. See [independent recovery](../infra/archive/README.md#independent-recovery)
+for offline export.
+
+For `promote`, enter the reservation and that archive run ID. Check
 the inventory, proof and envelope digests in preflight. The registry job
 reads primary storage, verifies the restored graph and signed evidence,
 takes ownership, binds the build and publishes the retained bytes. No
@@ -221,8 +227,10 @@ Before bootstrap, use the read-only `rollback-check` operation for each
 application. It locates the exact public `latest` by digest and by its
 historical version or manual source tag. It rehashes every child manifest,
 config and layer from both registries, including attached attestations.
-Keep a separate protected archive. Registry reads prove availability at
-the time of observation only.
+It reconstructs a local OCI layout from retained bytes and discards that
+temporary copy. Registry reads prove availability at the time of observation
+only. Before promotion, the release archive independently retains and
+verifies this graph against the operator's signed upgrade observations.
 
 An interrupted promotion can usually resume. If the release must be
 withdrawn after a partial move or failed public smoke, stop forward work.
@@ -245,3 +253,9 @@ stays quarantined and cannot be promoted again. Keep immutable tags and
 evidence for incident review. A replacement needs a reviewed recovery
 change. This operation does not revert Git, change user installations,
 undo a migration or restore a customer's data.
+
+If either registry has lost the prior graph, keep the reservation held.
+Use the backup operator's read-only session to recover and inspect the
+two image layouts. Reintroducing missing public objects requires a separate
+review of the incident, destination, expected digests and write authority.
+An offline export has no authority to change public tags.

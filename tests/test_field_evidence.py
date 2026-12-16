@@ -228,6 +228,11 @@ def test_signed_escrow_restores_the_same_qualified_graph(tmp_path, keys):
         doc = json.load(f)
     with store.open(*proof) as f:
         facts = json.load(f)
+    origin["previous"] = doc["previous"]
+    platform = "linux/amd64"
+    origin["history"]["v1.1.1-aio.1"][platform] = facts["attestation"]["document"][
+        "platforms"
+    ][platform]["upgrades"]["v1.1.1-aio.1"]["from"]
     build.update(
         index=doc["index"],
         platforms=doc["qualification"]["candidate"],

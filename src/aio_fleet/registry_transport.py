@@ -172,13 +172,17 @@ class Endpoint:
     def verify_blob(self, path):
         self.verify_object("sha256:" + path.name, path.stat().st_size)
 
-    def verify_object(self, key, expected):
+    def verify_object(self, key, expected, *, retain=None):
         if not DIGEST.fullmatch(key) or type(expected) is not int or expected <= 0:
             raise Hold("Malformed remote object identity")
 
         def compare(r):
             if r.status != 200:
                 raise Hold("Missing destination object")
+            if retain is not None:
+                # ingest bounds the stream, hashes it and publishes by digest only.
+                retain.ingest(r, key, expected)
+                return
             size = 0
             checksum = hashlib.sha256()
             while block := r.read(BLOCK):

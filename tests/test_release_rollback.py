@@ -36,9 +36,9 @@ def test_only_canonical_empty_inline_descriptor(change):
     }
     if change:
         with pytest.raises(Hold):
-            r.descriptor({**d, **change})
+            r.previous_image.descriptor({**d, **change})
     else:
-        assert r.descriptor(d) == (t.digest(b"{}"), 2)
+        assert r.previous_image.descriptor(d) == (t.digest(b"{}"), 2)
 
 
 def test_rollback_requires_reviewed_origin_and_bound_immutable_pair(
@@ -165,9 +165,13 @@ def test_read_only_rehearsal(tmp_path, monkeypatch, fault):
     tags["latest"] = tags[tag]
     old = tags[tag]
 
-    def verify_object(key, size):
+    def verify_object(key, size, *, retain=None):
         if fault == "bad_size" or len(tags[key]) != size:
             raise Hold("Bad blob")
+        if retain is not None:
+            import io
+
+            retain.ingest(io.BytesIO(tags[key]), key, size)
 
     def read(ref):
         if fault == "absent" and ref == item["previous"]:
@@ -185,6 +189,7 @@ def test_read_only_rehearsal(tmp_path, monkeypatch, fault):
     history = {
         "app": repo.name,
         "indexes": {"latest": t.digest(old), tag: t.digest(old)},
+        "previous": dict.fromkeys(("ghcr", "dockerhub"), t.digest(old)),
         "history": {tag: item["history"]},
     }
     if fault is not None:

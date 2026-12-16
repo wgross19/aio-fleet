@@ -39,6 +39,11 @@ def fixture(tmp_path, monkeypatch):
         for p in (store.root / "objects").iterdir()
     ]
     old = build(EvidenceStore(tmp_path / "previous"), "old")
+    for obj in (old[0].root / "objects").iterdir():
+        pin = ("sha256:" + obj.name, obj.stat().st_size)
+        with old[0].open(*pin) as stream:
+            store.ingest(stream, *pin)
+        blobs.append(pin)
     _, base, proof = fields.setup(APP)
     state = base.pop("state")
     state["source_pr"]["number"] = 1
