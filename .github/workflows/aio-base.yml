@@ -62,6 +62,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: build
+    outputs:
+      approval_ready: ${{ steps.preflight.outcome }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -86,8 +88,18 @@ jobs:
           python3 -I src/aio_fleet/base_transfer.py
           python3 -I src/aio_fleet/base_transfer.py
 
+      - name: Check public predecessors and candidate before deployment review
+        id: preflight
+        if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          ARCHIVE_SHA: ${{ needs.build.outputs.archive }}
+          INDEX_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 -I src/aio_fleet/base_transfer.py --preflight
+
   publish-aio-base:
-    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.rehearse.outputs.approval_ready == 'success'
     needs: [build, rehearse]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
