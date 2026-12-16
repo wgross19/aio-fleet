@@ -22,6 +22,12 @@ each step. Never paste a token into dispatch inputs. Start with **inspect**.
 It requests only read access. A package hidden from the workflow identity
 remains unresolved even if the workflow succeeds.
 
+GitHub can return either `Not Found` or `Package not found.` for an
+unlisted package. The read-only result in either case is a hold for owner
+review. [GitHub can also hide private resources behind a 404](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#404-not-found-for-an-existing-resource).
+Never infer absence from this response. Conflicting status fields,
+unrecognized responses and permission errors stop the inspection.
+
 Review the authenticated owner's full container package inventory including
 private packages, pending changes and any previous recovery attempts. Record
 the inventory time and result outside the public log. A failed pull or a
@@ -29,6 +35,13 @@ workflow-token 404 cannot establish absence. Pause the regular base publisher,
 drain pending approvals and confirm there are no other registry writers.
 Keep that exclusion in effect throughout both stages. A registry tag update
 cannot atomically exclude an independent writer.
+
+For initial staging, the registry must also return a single `NAME_UNKNOWN`
+error with HTTP 404. A visible registry repository with no tags can be a
+partial upload. Stop if it disagrees with the package inventory. Once the
+first child manifest is accepted, the controller requires current private,
+Fleet-linked package metadata before any further write. If this check
+fails, inspect the partial package with the owner before any new action.
 
 ## Choose a single operation
 

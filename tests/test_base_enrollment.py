@@ -23,6 +23,13 @@ class Response(io.BytesIO):
         return self.headers.get(key)
 
 
+PACKAGE_404 = {
+    "message": "Package not found.",
+    "status": "404",
+    "documentation_url": "https://docs.github.com/rest/packages/packages#get-a-package-for-a-user",
+}
+
+
 @pytest.fixture
 def case(tmp_path, monkeypatch):
     env, live = inputs()
@@ -67,6 +74,9 @@ def case(tmp_path, monkeypatch):
         report=report,
         index=index,
         linked=False,
+        missing=(404, {"message": "Not Found"}),
+        registry_missing=(404, {"errors": [{"code": "NAME_UNKNOWN"}]}),
+        registry_headers={},
         stored={},
         writes=[],
         grants=[],
@@ -111,11 +121,7 @@ def case(tmp_path, monkeypatch):
                 and path == b.DETAIL
                 and headers["Authorization"] == "Bearer workflow"
             )
-            yield (
-                Response(200, metadata)
-                if state.linked
-                else Response(404, {"message": "Not Found"})
-            )
+            yield Response(200, metadata) if state.linked else Response(*state.missing)
             return
         assert host == "ghcr.io"
         if path.startswith("/token?"):
@@ -138,7 +144,7 @@ def case(tmp_path, monkeypatch):
                 elif state.linked:
                     yield Response(200, {"name": b.NAME, "tags": list(state.tags)})
                 else:
-                    yield Response(404, {"errors": [{"code": "NAME_UNKNOWN"}]})
+                    yield Response(*state.registry_missing, **state.registry_headers)
                     if state.fault == "race":
                         state.linked = True
             elif ref.startswith("sha256:"):
@@ -163,7 +169,7 @@ def case(tmp_path, monkeypatch):
                 assert ref == "uploads/session?digest=" + b.digest(raw)
             else:
                 assert kind == "manifests"
-                state.linked = True
+                state.linked = state.fault != "invisible-after-first-manifest"
                 raw = body
                 if ref in (b.TAG, "latest"):
                     assert ref not in state.tags
@@ -190,7 +196,9 @@ def case(tmp_path, monkeypatch):
     return state
 
 
-def test_two_separate_reviews_and_default_read_only(case):
+@pytest.mark.parametrize("message", [{"message": "Not Found"}, PACKAGE_404])
+def test_two_separate_reviews_and_default_read_only(case, message):
+    case.missing = 404, message
     for name in ("OPERATION", "STAGE", "OWNER_REVIEW", "EXPECTED_INDEX"):
         case.env.pop(name)
     assert "Unlisted" in case.execute()
@@ -212,6 +220,92 @@ def test_two_separate_reviews_and_default_read_only(case):
     case.select("inspect")
     case.execute()
     assert len(case.writes) == 15 and case.grants[-1].endswith(":pull")
+
+
+def test_unlisted_package_is_only_a_hold(case):
+    case.missing = 404, PACKAGE_404
+    assert case.execute() == "Unlisted to Fleet. Hold for complete owner inventory."
+    for op, stage in (("latest", "preflight"), ("latest", "apply")):
+        case.select(op, stage)
+        with pytest.raises(Hold):
+            case.execute()
+    case.select("version", "apply")
+    case.env["OWNER_REVIEW"] = "none"
+    with pytest.raises(Hold):
+        case.execute()
+    case.select("version", "apply")
+    case.live["/actions/runs/42/approvals"] = []
+    with pytest.raises(Hold):
+        case.execute()
+    assert not case.writes and not case.grants
+
+
+@pytest.mark.parametrize(
+    "status, data",
+    [
+        (401, PACKAGE_404),
+        (403, PACKAGE_404),
+        (429, PACKAGE_404),
+        (500, PACKAGE_404),
+        (404, {"message": "Package not found."}),
+        (404, {**PACKAGE_404, "status": "403"}),
+        (404, {**PACKAGE_404, "message": "Access denied"}),
+        (404, {**PACKAGE_404, "name": "aio-base"}),
+        (404, {"message": "Not Found", "status": "500"}),
+        (404, {"message": "Not Found", "status": None}),
+        (404, {"message": "Not Found", "visibility": "private"}),
+        (404, b'{"message":"Access denied","message":"Not Found"}'),
+        (404, []),
+    ],
+)
+def test_unrecognized_package_response_cannot_enable_enrollment(case, status, data):
+    case.missing = status, data
+    for op, stage in (("inspect", "preflight"), ("version", "apply")):
+        case.select(op, stage)
+        with pytest.raises(Hold):
+            case.execute()
+    assert not case.writes and not case.grants
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (200, {"name": b.NAME, "tags": []}),
+        (200, {"name": b.NAME, "tags": [b.TAG]}),
+        (404, {"errors": [{"code": "NAME_UNKNOWN"}], "tags": []}),
+        (404, {"errors": [{"code": "NAME_UNKNOWN"}, {"code": "DENIED"}]}),
+        (404, {"errors": [{"code": "MANIFEST_UNKNOWN"}]}),
+        (404, {"errors": [{"code": "NAME_UNKNOWN", "tags": []}]}),
+        (404, {"message": "Not Found"}),
+        (404, {"errors": [None]}),
+        (404, {"errors": []}),
+        (403, {"errors": [{"code": "NAME_UNKNOWN"}]}),
+    ],
+)
+def test_unlisted_metadata_requires_explicit_unknown_registry_name(case, status, body):
+    case.missing = 404, PACKAGE_404
+    case.registry_missing = status, body
+    case.select("version", "apply")
+    with pytest.raises(Hold):
+        case.execute()
+    assert not case.writes and not case.stored
+
+
+def test_unlisted_registry_must_not_offer_another_page(case):
+    case.registry_headers["Link"] = "more"
+    case.select("version", "apply")
+    with pytest.raises(Hold):
+        case.execute()
+    assert not case.writes
+
+
+def test_first_child_requires_private_package_readback_before_more_writes(case):
+    case.select("version", "apply")
+    case.fault = "invisible-after-first-manifest"
+    with pytest.raises(Hold):
+        case.execute()
+    children = [ref for ref in case.writes if ref.startswith("sha256:")]
+    assert len(children) == 1 and not case.tags
 
 
 @pytest.mark.parametrize("stage", ["version", "latest"])

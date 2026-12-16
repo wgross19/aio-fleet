@@ -95,7 +95,20 @@ def package(token):
         },
     ) as response:
         data = json.loads(registry._bytes(response), object_pairs_hook=_unique)
-        if response.status == 404 and data.get("message") == "Not Found":
+        if response.status == 404:
+            # Neither GitHub's generic 404 nor the user Packages endpoint's
+            # specific response proves that the owner's package is absent.
+            require(
+                isinstance(data, dict)
+                and data.keys() <= {"message", "status", "documentation_url"}
+                and (
+                    data.get("message") == "Not Found"
+                    and data.get("status", "404") == "404"
+                    or data.get("message") == "Package not found."
+                    and data.get("status") == "404"
+                ),
+                "Unrecognized package lookup response",
+            )
             return None  # Invisible to this workflow. Never an absence proof.
         require(
             response.status == 200
@@ -192,23 +205,30 @@ class Overlay(registry.Endpoint):
 
     def tags(self, *, unlisted):
         with self.request("GET", "tags/list") as response:
+            # A visible empty repository can be a partially staged package.
+            # Only accept it after checking private Fleet-linked metadata.
             require(
-                response.status == 200 or unlisted and response.status == 404,
+                response.status == (404 if unlisted else 200)
+                and not response.getheader("Link"),
                 "Cannot inspect GHCR tags",
             )
             doc = json.loads(
                 registry._bytes(response, 65536), object_pairs_hook=_unique
             )
-            if response.status == 404 and unlisted:
+            if unlisted:
                 require(
-                    [e["code"] for e in doc["errors"]] == ["NAME_UNKNOWN"],
+                    isinstance(doc, dict)
+                    and doc.keys() == {"errors"}
+                    and isinstance(doc["errors"], list)
+                    and len(doc["errors"]) == 1
+                    and isinstance(doc["errors"][0], dict)
+                    and doc["errors"][0].keys() <= {"code", "message", "detail"}
+                    and doc["errors"][0].get("code") == "NAME_UNKNOWN",
                     "Cannot distinguish hidden package from missing target",
                 )
                 return set()
             require(
-                response.status == 200
-                and not response.getheader("Link")
-                and doc["name"] == NAME
+                doc["name"] == NAME
                 and isinstance(doc["tags"], list)
                 and len(doc["tags"]) == len(set(doc["tags"]))
                 and set(doc["tags"]) <= {TAG, "latest"},
@@ -263,7 +283,9 @@ def enroll(archive, env, token):
             nonlocal identifier
             check()
             current = package(token)
-            if identifier is not None or not manifest_staged:
+            if manifest_staged and identifier is None:
+                require(current, "Review partial package before retry")
+            else:
                 require(current == identifier, "GHCR package changed during transfer")
             identifier = current
 
