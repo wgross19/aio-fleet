@@ -25,6 +25,7 @@ def closed_ledger(store, repo, key, policy, source, record):
         "fleet": SHA,
     }
     env = local.custody.bundle._document(store, evidence["envelope"])
+    proof = local.custody.bundle._document(store, evidence["proof"])
     state = env["qualification"]
     tags = list(immutable_tags(state))
     initial = {k: v for k, v in source.items() if k not in ("state", "base")}
@@ -81,7 +82,10 @@ def closed_ledger(store, repo, key, policy, source, record):
         "subject": transaction(item),
         "run": {"path": gate.SMOKE, "attempt": 1},
         "receipts": {
-            r + "-" + p.split("/")[1]: {"verified": True}
+            r + "-" + p.split("/")[1]: {
+                "config": proof["facts"][p]["config"],
+                "record": nas.digest((r + p).encode()),
+            }
             for r in retire.public.REGISTRIES
             for p in state["candidate"]
         },
@@ -186,6 +190,7 @@ def test_retention_holds_on_any_changed_boundary(tmp_path, monkeypatch):
         (ledger.data, "floor", "v4.0.0-aio.1"),
         (last["records"], "rollback", {}),
         (last["records"]["smoke"], "subject", "b" * 64),
+        (last["records"]["smoke"]["receipts"], "ghcr-amd64", {}),
         (last["records"]["listing"], "catalog", None),
         (last["records"]["github_release"], "source", "2" * 40),
         (last["records"]["evidence"], "versions", "sha256:" + "5" * 64),
@@ -212,3 +217,14 @@ def test_retention_holds_on_any_changed_boundary(tmp_path, monkeypatch):
             retire.retire(ledger, policy, worker, fake, reviewed, backups)
     del worker.rows[nas._prefix(channel["app"], channel["reservation"]) + "inventory"]
     reject()
+
+
+def test_no_cleanup_plan_for_different_public_runtime(tmp_path, monkeypatch):
+    ledger, policy, worker, backups, _ = fixture(tmp_path, monkeypatch)
+    receipts = ledger.data["last"]["records"]["smoke"]["receipts"]
+    for receipt in receipts.values():
+        receipt["config"] = "sha256:" + "a" * 64
+    with pytest.raises(Hold, match="Public smoke configuration"):
+        retire.prepare(
+            ledger, policy, worker, EvidenceStore(tmp_path / "other"), backups
+        )

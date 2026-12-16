@@ -40,6 +40,19 @@ docker run "${limits[@]}" --network none "$IMAGE" selftest
 
 The [worker image](../infra/unraid/Worker.Dockerfile) uses a pinned base and [hash-checked Linux dependencies](../infra/unraid/requirements-linux.txt). The offline self-test uses a disposable key. It verifies the signature tool, manifest, fixture, temporary credential mount and private evidence store. It prints the local policy fingerprint.
 
+## Rehearse one app without a reservation
+
+Dispatch [Qualify reserved images](../.github/workflows/qualified-build.yml) on Fleet main with `trial-honcho-aio`, `trial-gbrain-aio` or `trial-fastcrw-aio` and leave the reservation empty. The default `trial` runs all three. Each choice uses the same pinned revisions and native checks. Trial observations and image labels carry the literal version `trial`. They cannot qualify a release.
+
+For Honcho, use the successful run ID, full Fleet commit and a new private directory. The first command needs Fleet Actions read access. Keep the printed `sha256:` digest separately as `REPORT_PIN`. The second command rechecks the saved ZIPs and OCI graph offline from the same reviewed Fleet revision.
+
+```bash
+PYTHONPATH=src python -P -m aio_fleet.qualification_packet trial-honcho-aio "$RUN" "$FLEET_SHA" "$TRIAL_DIR"
+PYTHONPATH=src python -P -m aio_fleet.qualification_packet trial-honcho-aio "$RUN" "$FLEET_SHA" "$TRIAL_DIR" --offline-digest "$REPORT_PIN"
+```
+
+A trial produces `trial.json` and local evidence only. It does not stage data on Unraid, issue a qualification form or authorize a transfer.
+
 ## Authorize the specific policy
 
 Only after independent infrastructure review, use the normal `hold` and `sealed` sequence. Set the following fields under `archive` in the reviewed policy. Leave `FLEET_ARCHIVE_CONFIG` unset in every GitHub environment. Keep S3 credentials, host addresses and both signing keys out of GitHub.
@@ -55,6 +68,8 @@ Only after independent infrastructure review, use the normal `hold` and `sealed`
 The top-level `attestor` is the separate field signer's public key. Keep both private keys under independent control outside the archive worker and the controller. A shared key, a missing policy field or a cloud receipt stops local promotion. The activation pin remains a separate owner action.
 
 ## Collect and recover
+
+Collection compares the packaged policy, manifest and saved-template history with the reviewed Fleet revision. It also verifies the protected release plan and source against the same reservation checks used by the publisher. A mismatch stops collection before any evidence is staged. Rebuild the worker from the reviewed Fleet revision if its packaged inputs are stale.
 
 First complete the [field qualification](production.md) on the actual reserved build. Keep a copy of its public signed result as `field.json`. Use a new private workspace per reservation. Set `WORK` to an absolute directory writable by UID 1000 under a non-shared parent, with room for the original graphs, temporary OCI layouts and an independent restore. Set `CLIENT` to the protected credential directory. Lock against concurrent archive operations and verify the storage container identity.
 
@@ -116,6 +131,8 @@ After successful review, supply this workflow's run ID as `archive_run` for `pro
 ## Close and rotate
 
 Finish the [public smoke, release, catalog and feed checks](production.md#verify-public-service). The existing host archive worker is the only owner of `releases/` rotation. It must verify three distinct current backups and complete its pending retirement journal before any staged content is released.
+
+Before creating a cleanup plan, the worker checks the recorded public smoke pulls from Docker Hub and GHCR against each restored native image configuration. Preserve the staging copy if either registry lacks a matching observation.
 
 The host adapter for [staging cleanup](../src/aio_fleet/nas_retention.py) supplies a current pinned read-only ledger and the existing backup reader. Under the same exclusive archive lock, use `prepare` with the independent reader, a fresh store and a deep check of all three backups. Save the exact plan and its digest before `retire`. Reopen the writer restricted to that plan. On interruption, reuse that plan. Each deletion names one signed staging version. The inventory is last. The worker refuses public tar deletion, a changed version set, an open reservation, a withdrawal or missing readback. Do not enable staging until this adapter has been verified on the target host.
 

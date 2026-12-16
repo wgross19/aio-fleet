@@ -33,6 +33,8 @@ def fixture(doc):
         "default_branch": "main",
         "permissions": {"admin": True},
     }
+    for status in setup.OPEN:
+        data[setup.QUEUE + f"?status={status}&per_page=100"] = page("workflow_runs", [])
     data["/actions/oidc/customization/sub"] = {
         "use_default": True,
         "use_immutable_subject": True,
@@ -404,3 +406,70 @@ def test_get_only_fixed_repo(monkeypatch):
             setup.get(url)
     assert setup.get(setup.ROOT + "/actions/variables?per_page=100") == {}
     assert len(observed) == 1 and "--jq" in observed[0]
+
+
+@pytest.mark.parametrize("scope", LOCATIONS[1:])
+def test_editor_cannot_be_shadowed_by_environment_secrets(scope):
+    doc = config()
+    data = fixture(doc)
+    add_unrelated(data)
+    add_setting(data, scope, "secrets", "aio_fleet_app_private_key")
+    with pytest.raises(Hold, match="editor"):
+        inspect(doc, data)
+
+
+def test_owner_inspection_shows_queue_and_inactive_pin():
+    doc = config()
+    data = fixture(doc)
+    data["/actions/variables?per_page=100"] = page("variables", [])
+    data[setup.QUEUE + "?status=waiting&per_page=100"] = page(
+        "workflow_runs",
+        [
+            {
+                "path": ".github/workflows/control-plane.yml",
+                "head_sha": "a" * 40,
+                "id": 15,
+            }
+        ],
+    )
+    jobs = data["/actions/runs/15/jobs?per_page=100"] = page(
+        "jobs",
+        [
+            {
+                "name": "manual-registry-publish (" + APP + " / aio / sensitive)",
+                "status": "waiting",
+            }
+        ],
+    )
+    result = inspect(doc, data)
+    assert result["configuration_findings"] == [
+        "sealed-policy-not-activated",
+        "legacy-publisher-pending/" + APP,
+    ]
+    assert result["pending_legacy_publishers"][APP] == 1
+    assert result["registry_write_access"] == "untested"
+    assert "sensitive" not in str(result)
+    jobs["total_count"] = 42
+    held = inspect(doc, data)
+    assert held["pending_legacy_publishers"] is None
+    assert "legacy-publisher-drain-unverified" in held["configuration_findings"]
+
+
+def test_only_approved_status_queries(monkeypatch):
+    requests = []
+
+    def run(args, **kwargs):
+        requests.append(args)
+        return SimpleNamespace(returncode=0, stdout=b"{}")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    path = setup.ROOT + setup.QUEUE
+    setup.get(path + "?status=waiting&per_page=100")
+    for query in (
+        "?status=completed&per_page=100",
+        "?status=waiting&per_page=50",
+        "?status=waiting&per_page=100&event=push",
+    ):
+        with pytest.raises(Hold):
+            setup.get(path + query)
+    assert len(requests) == 1 and "GET" in requests[0]

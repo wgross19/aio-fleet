@@ -270,3 +270,49 @@ if os.getenv("AIO_LOOPBACK_REGISTRIES") == "1":
                 assert rt.digest(st.Skopeo(True).read(host + ":" + tag)) == new[4]
         final = st.Ledger(repo).data
         assert final["writer"] is None and len(final["active"]["verified"]) == 8
+
+
+def test_check_authority_after_opening_blob_session(tmp_path, monkeypatch):
+    blob = tmp_path / rt.digest(b"data")[7:]
+    blob.write_bytes(b"data")
+    e = endpoint()
+    calls = mock(
+        monkeypatch,
+        Response(404),
+        Response(202, Location=e.prefix + "blobs/uploads/id"),
+    )
+    e.guard = lambda: len(calls) < 2
+    with pytest.raises(Hold, match="authority"):
+        e.put_blob(blob)
+    assert [call[1] for call in calls] == ["HEAD", "POST"]
+
+
+def test_identity_and_grant_rechecked_after_rotation(monkeypatch):
+    clock = 0
+    requests = []
+    credentials = rt.Grants(APP, "dub19", "fixture", "wgross19", "example")
+
+    def identity(user, secret):
+        assert (user, secret) == ("dub19", "fixture")
+        return "owner"
+
+    def repo(user, app, bearer, *, private):
+        assert (user, app, bearer, private) == ("dub19", APP, "owner", False)
+        requests.append("repo")
+        if clock > 0:
+            raise ValueError("sensitive metadata")
+
+    value = rt.base64.urlsafe_b64encode(b'{"exp":1300}').decode().rstrip("=")
+    grant = "header." + value + ".signature"
+    monkeypatch.setattr(rt, "verified_owner", identity)
+    monkeypatch.setattr(rt, "require_repo", repo)
+    monkeypatch.setattr(rt, "scoped_token", lambda *args: grant)
+    monkeypatch.setattr(rt.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(rt.time, "time", lambda: 1000 + clock)
+    assert credentials.token(rt.HOSTS[0]) == credentials.token(rt.HOSTS[0]) == grant
+    clock = 121
+    with pytest.raises(Hold, match="identity") as exc:
+        credentials.token(rt.HOSTS[0])
+    assert "sensitive" not in str(exc.value) and requests == ["repo", "repo"]
+    with pytest.raises(Hold):
+        rt.Grants(APP, "dub19", "fixture", "other", "example")

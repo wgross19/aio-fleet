@@ -138,6 +138,10 @@ def test_never_mix_receipts_or_archive_authorities(tmp_path, monkeypatch):
     def check(data, app=repo, ref=HEAD, revision=SHA, settings=policy):
         local.verify(app, key, source, settings, revision, ref, RUN, data)
 
+    with pytest.raises(Hold, match="Mismatched field evidence"):
+        local.verify(
+            repo, key, {**source, "base": HEAD}, policy, SHA, HEAD, RUN, record
+        )
     for k in ("qualification", "recovery"):
         wrong = deepcopy(record)
         wrong[k]["signature"] = record[

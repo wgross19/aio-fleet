@@ -75,7 +75,7 @@ def validate_keys(attestor, recovery):
 
 
 def verify_checkout(fleet, read=http_json):
-    """Pin the two local public inputs to the reviewed revision before collection."""
+    """Pin all three packaged inputs to the reviewed Fleet commit."""
     require(chain.tip(REPOSITORY, read) == chain.oid(fleet), "Stale Fleet revision")
     root = chain.github(REPOSITORY)
     remote = read(root + "/git/commits/" + fleet)
@@ -83,30 +83,48 @@ def verify_checkout(fleet, read=http_json):
     tree = chain.oid(remote["tree"]["sha"])
     result, files = chain.tree(REPOSITORY, tree, read)
     require(result == tree, "Unexpected Fleet tree")
-    for name in ("production.json", "fleet.yml"):
-        local = Path(name)
+
+    def check(folder, entries, name):
+        local = folder / name
         require(
             local.is_file()
             and not local.is_symlink()
-            and files[name] == ("100644", "blob", chain.blob_id(local.read_bytes())),
-            "Local Fleet policy or package manifest changed",
+            and entries.get(name)
+            == ("100644", "blob", chain.blob_id(local.read_bytes())),
+            "Local Fleet policy, package manifest or saved templates changed",
         )
+
+    folder = Path(".")
+    for name in ("production.json", "fleet.yml"):
+        check(folder, files, name)
+    for name in ("tests", "fixtures"):
+        folder /= name
+        require(
+            folder.is_dir()
+            and not folder.is_symlink()
+            and files.get(name, ())[:2] == ("040000", "tree"),
+            "Invalid saved template directory",
+        )
+        subtree = files[name][2]
+        observed, files = chain.tree(REPOSITORY, subtree, read)
+        require(observed == subtree, "Different saved template tree")
+    check(folder, files, "catalog-history.yml")
 
 
 def source_at(repo, key, fleet, head):
     verify_checkout(fleet)
     ledger = Snapshot(repo, head)
     stable(repo, key, ledger)
-    active = ledger.data["active"]
+    # The publisher also imports the local receipt verifier. Load only its
+    # read-only reservation validator here, after module initialization.
+    from aio_fleet.production_publish import source_record
+
     require(
-        "initial" in ledger.data
-        and transaction(ledger.data["initial"])
-        == policy()["channels"][repo.name]["activation"]
-        and active["origin"]
-        and active["claim"]["origin"] == transaction(active["origin"]),
+        "initial" in ledger.data and ledger.data["active"].get("origin"),
         "Missing protected origin",
     )
-    return active["records"]["source"]
+    _, source = source_record(ledger, policy(), key)
+    return source
 
 
 def assemble(

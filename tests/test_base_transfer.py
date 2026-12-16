@@ -106,8 +106,27 @@ def test_both_registry_checks_precede_approval_and_credential_access():
         ]
     assert "login-action" not in str(writer["steps"][:3])
     assert "secrets." not in str(writer["steps"][:3])
-    assert all("docker/login-action@" in step["uses"] for step in writer["steps"][3:5])
-    assert "--publish" in writer["steps"][5]["run"]
+    identity, hub, ghcr, transfer = writer["steps"][3:]
+    assert identity["env"] == {
+        "PUBLISHER_ID": "${{ secrets.FLEET_DOCKERHUB_USERNAME }}"
+    }
+    assert identity["run"].strip().splitlines() == [
+        "set -euo pipefail",
+        'test "$PUBLISHER_ID" = dub19',
+    ]
+    assert all("docker/login-action@" in step["uses"] for step in (hub, ghcr))
+    assert hub["with"] == {
+        "username": "${{ secrets.FLEET_DOCKERHUB_USERNAME }}",
+        "password": "${{ secrets.FLEET_DOCKERHUB_TOKEN }}",
+    }
+    assert ghcr["with"] == {
+        "registry": "ghcr.io",
+        "username": "${{ github.actor }}",
+        "password": "${{ github.token }}",
+    }
+    assert str(workflow).count("secrets.FLEET_DOCKERHUB_TOKEN") == 1
+    assert "secrets.DOCKERHUB_" not in str(workflow)
+    assert "--publish" in transfer["run"]
 
 
 @pytest.mark.parametrize(
@@ -207,7 +226,16 @@ def test_stale_or_pr_head(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "fault", ["checksum", "digest", "platform", "subject", "duplicate", None]
+    "fault",
+    [
+        "checksum",
+        "digest",
+        "platform",
+        "subject",
+        "duplicate",
+        "shared_attestation",
+        None,
+    ],
 )
 def test_transfer_identity(monkeypatch, tmp_path, fault):
     path = tmp_path / "archive"
@@ -235,6 +263,8 @@ def test_transfer_identity(monkeypatch, tmp_path, fault):
         items[1]["annotations"]["vnd.docker.reference.digest"] = "sha256:" + "9" * 64
     if fault == "duplicate":
         items.append(items[0])
+    if fault == "shared_attestation":
+        items[3]["digest"] = items[1]["digest"]
     raw = json.dumps({"schemaVersion": 2, "manifests": items}).encode()
     monkeypatch.setattr(b, "inspect", lambda ref: raw)
     expected = "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -261,6 +291,7 @@ def test_transfer_identity(monkeypatch, tmp_path, fault):
         "foreign",
         "partial",
         "late",
+        "late_version",
         "race",
         "old",
         None,
@@ -291,6 +322,8 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
             raise RuntimeError("advanced")
         if fault == "late" and len(copies) == 2:
             data[targets[3]] = b"other"
+        if fault == "late_version" and len(copies) == 2:
+            data[targets[1]] = b"other"
         if fault == "race":
             data[targets[0]] = b"other"
 
@@ -316,7 +349,7 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
             targets[:1]
             if fault == "corrupt"
             else targets[:2]
-            if fault == "late"
+            if fault in {"late", "late_version"}
             else []
         )
         return
@@ -328,3 +361,10 @@ def test_copy_order_and_restart(monkeypatch, tmp_path, fault):
     publish()
     publish()
     assert copies == targets
+
+
+@pytest.mark.parametrize("tag", ["s6-3.2.0.9", "s6-3.2.01.0", b.BASELINE])
+def test_base_version_cannot_regress_or_change_in_place(monkeypatch, tmp_path, tag):
+    monkeypatch.setattr(b, "inspect", lambda *_args, **_kwargs: pytest.fail("network"))
+    with pytest.raises(RuntimeError, match="newer base"):
+        b.transfer(tmp_path, b"new", tag, publish=True)

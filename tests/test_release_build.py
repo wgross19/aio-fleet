@@ -20,6 +20,9 @@ def test_exclusive_unprivileged_build_path():
     parsed = yaml.safe_load(wf)
     assert set(parsed[True]) == {"workflow_dispatch"}
     assert set(parsed[True]["workflow_dispatch"]["inputs"]) == {"app", "reservation"}
+    choice = parsed[True]["workflow_dispatch"]["inputs"]["app"]
+    assert choice["default"] == "trial" and choice["type"] == "choice"
+    assert choice["options"] == [*rb.TRIAL_APPS, *rb.APPS]
     assert parsed["permissions"] == {"contents": "read"}
     assert not any(
         value in wf
@@ -73,6 +76,31 @@ def test_trial_is_never_a_release(monkeypatch):
     for name in ("trial", "bad", *rb.APPS):
         with pytest.raises(rb.Hold):
             rb.plan(name, "0" * 64)
+
+
+@pytest.mark.parametrize("app", rb.APPS)
+def test_one_app_trial_uses_only_original_native_rows(monkeypatch, app):
+    def unexpected(*args):
+        pytest.fail("trial opened the release path")
+
+    for name in ("Ledger", "tip", "policy"):
+        monkeypatch.setattr(rb, name, unexpected)
+    selector = "trial-" + app
+    selected = rb.plan(selector, "")["include"]
+    assert selected == [r for r in rb.plan("trial", "")["include"] if r["app"] == app]
+    assert [r["arch"] for r in selected] == (
+        ["amd64"] if app == APP else ["amd64", "arm64"]
+    )
+    assert all(
+        r["sha"] == rb.TRIAL[app] and r["key"] == r["version"] == "trial"
+        for r in selected
+    )
+    for invalid in (None, " ", "trial", "a" * 64):
+        with pytest.raises(rb.Hold):
+            rb.plan(selector, invalid)
+    for invalid in (app, selector.upper(), selector + "/other", "trial-"):
+        with pytest.raises(rb.Hold):
+            rb.plan(invalid, "")
 
 
 def source(app):

@@ -21,7 +21,7 @@ from aio_fleet.image_statements import LIMIT
 from aio_fleet.promotion import Hold, immutable_tags
 from aio_fleet.public_release import DIGEST
 from aio_fleet.publisher_policy import destinations
-from aio_fleet.publisher_probe import scoped_token
+from aio_fleet.publisher_probe import require_repo, scoped_token, verified_owner
 from aio_fleet.qualified_transfer import INDEX, digest
 
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -85,12 +85,7 @@ def _bytes(response, limit=LIMIT):
 class Grants:
     def __init__(self, app, username, pat, actor, github):
         destinations(app)
-        if (
-            username != "dub19"
-            or not pat
-            or not github
-            or not re.fullmatch("[a-zA-Z0-9-]+", actor)
-        ):
+        if username != "dub19" or not pat or not github or actor != "wgross19":
             raise Hold("Invalid protected registry identity")
         self.app, self._pat, self._actor, self._github = app, pat, actor, github
         self._cache = {}
@@ -101,8 +96,27 @@ class Grants:
         if previous and now < previous[0]:
             return previous[1]
         if host == HOSTS[0]:
-            grant = scoped_token(self.app, self._pat)
-            claims = json.loads(base64.urlsafe_b64decode(grant.split(".")[1] + "==="))
+            # A previous grant probe cannot cover rotation or a changed
+            # repository. Verify both again with the actual publishing PAT.
+            try:
+                owner = verified_owner("dub19", self._pat)
+                require_repo("dub19", self.app, owner, private=False)
+                grant = scoped_token(self.app, self._pat)
+                claims = json.loads(
+                    base64.urlsafe_b64decode(grant.split(".")[1] + "===")
+                )
+            except (
+                KeyError,
+                IndexError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                http.client.HTTPException,
+            ):
+                raise Hold(
+                    "Docker Hub identity or repository grant unavailable"
+                ) from None
             lifetime = min(120, int(claims["exp"]) - int(time.time()) - 30)
         elif host == HOSTS[1]:
             auth = base64.b64encode(
@@ -151,6 +165,10 @@ class Endpoint:
     def request(self, method, suffix, body=None, **headers):
         if self.grants is not None:
             headers["Authorization"] = "Bearer " + self.grants.token(self.host)
+        # A token renewal or opening a blob session may outlive authority.
+        # Fence every mutating HTTP request, including the final blob PUT.
+        if method in {"POST", "PUT"} and not self.guard():
+            raise Hold("Channel authority lost before registry write")
         return _response(self.host, method, self.prefix + suffix, headers, body)
 
     def read(self, tag):
@@ -224,8 +242,6 @@ class Endpoint:
                 return
             if r.status != 404:
                 raise Hold("Cannot confirm destination blob status")
-        if not self.guard():
-            raise Hold("Channel authority lost before upload")
         with self.request("POST", "blobs/uploads/", b"") as r:
             if r.status != 202:
                 raise Hold("Registry refused upload session")
@@ -250,8 +266,6 @@ class Endpoint:
                 raise Hold("Unconfirmed blob write")
 
     def put_manifest(self, name, body, media):
-        if not self.guard():
-            raise Hold("Channel authority lost before manifest write")
         with self.request(
             "PUT", "manifests/" + name, body, **{"Content-Type": media}
         ) as r:

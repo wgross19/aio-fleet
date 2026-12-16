@@ -388,3 +388,180 @@ def test_ledger_and_pins_cannot_be_swapped(tmp_path, monkeypatch):
     f.ledger.data["active"]["origin"]["base"] = "e" * 40
     with pytest.raises(Hold, match="reservation"):
         publish.source_record(f.ledger, f.config, f.key)
+
+
+def test_recover_nas_after_lost_first_claim(tmp_path, monkeypatch):
+    """The first promotion commit changes the head covered by the NAS signature."""
+    from test_nas_archive import SHA as nas_fleet
+    from test_nas_archive import Local, claim, example
+
+    from aio_fleet import nas_archive as nas
+    from aio_fleet import nas_custody as custody
+    from aio_fleet import nas_release as local
+    from aio_fleet import release_gate as gate
+
+    store, repo, key, root, first, second, sign, source = example(tmp_path, monkeypatch)
+    initial = {k: v for k, v in source.items() if k not in {"state", "base"}}
+    origin = {**initial, "base": source["base"]}
+    policy = settings()
+    policy["attestor"] = first
+    policy["archive"].update(
+        kind=nas.ORIGIN, recovery_key=second, policy=nas.FINGERPRINT
+    )
+    policy["channels"][APP]["activation"] = transaction(initial)
+    gate.enrolled(APP, policy)
+    subprocess.run(["git", "init", "--bare", str(tmp_path / "remote")], check=True)
+    checkout = tmp_path / "work"
+    (checkout / "tests/fixtures").mkdir(parents=True)
+    shutil.copy("tests/fixtures/catalog-history.yml", checkout / "tests/fixtures")
+    monkeypatch.chdir(checkout)
+    git("init")
+    git("remote", "add", "origin", str(tmp_path / "remote"))
+    ledger = Ledger(repo)
+    ledger.seed(initial["floor"], initial["closed"], initial=initial)
+    reservation = claim(source)
+    entry = {
+        "id": reservation["plan_id"],
+        "plan": reservation["plan"],
+        "closed": reservation["closed"],
+    }
+    with own(
+        ledger, run=11, attempt=1, fleet=nas_fleet, authorized=lambda: True
+    ) as owner:
+        assert owner.reserve(entry, reservation["version"], origin=origin) == key
+        owner.bind(key, "source", source)
+    host = Local()
+    receipt = nas.stage(host, store, repo, key, root)
+    isolated = EvidenceStore(tmp_path / "isolated")
+    subject = custody.recover(
+        host, isolated, repo, key, receipt, ledger.head, nas_fleet, 42, first, second
+    )
+    proof = custody.bundle._document(store, receipt["proof"])
+    package = {
+        "qualification": proof["attestation"],
+        "recovery": sign(subject, custody.NAMESPACE),
+    }
+    issuer = {"id": ARCHIVE, "path": gate.NAS_ARCHIVE, "attempt": 1, "fleet": nas_fleet}
+
+    def approved(store, repo, key, source, policy, fleet, head, run):
+        return {
+            **local.verify(repo, key, source, policy, fleet, head, run, package),
+            "issuer": issuer,
+        }
+
+    monkeypatch.setattr(local, "receipt", approved)
+    monkeypatch.setattr(
+        nas, "local_client", lambda *_: pytest.fail("Runner contacted NAS")
+    )
+
+    class Clock(fields.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fields.NOW
+
+    monkeypatch.setattr(local, "datetime", Clock)
+    monkeypatch.setattr(control, "gate", lambda *a, **kw: (policy, nas_fleet, run))
+    monkeypatch.setattr(
+        control, "http_json", lambda url: remote(id=41, head_sha=nas_fleet)
+    )
+    monkeypatch.setattr(
+        control.chain,
+        "tip",
+        lambda name: (
+            nas_fleet if name == control.REPOSITORY else source["state"]["main_sha"]
+        ),
+    )
+    monkeypatch.setattr(publish, "grants", lambda repo: SimpleNamespace(app=repo.name))
+    monkeypatch.setattr(publish, "refresh", lambda *_: source)
+    run = 41
+    req = dispatch.Request(APP, "promote", key, "", None, None, ARCHIVE)
+    expected = dispatch.preflight(ledger, policy, nas_fleet, req)
+
+    def runner(ledger):
+        row = publish.receipt(ledger, policy, nas_fleet, key, ARCHIVE)
+        assert transaction(row) == expected
+        target = EvidenceStore(tmp_path / str(run))
+        for item in proof["artifacts"].values():
+            with store.open(*item) as stream:
+                target.ingest(stream, *item)
+        local.replay(
+            target,
+            repo,
+            key,
+            source,
+            policy,
+            row,
+            recovering="build" in ledger.data["active"]["records"],
+        )
+        return target
+
+    def lost_ack(data):
+        Ledger._save(ledger, data)
+        raise TimeoutError
+
+    monkeypatch.setattr(ledger, "_save", lost_ack)
+    with pytest.raises(TimeoutError):
+        publish.publish(
+            ledger, policy, nas_fleet, run, key, ARCHIVE, "", expected, runner(ledger)
+        )
+    stopped = Ledger(repo)
+    assert stopped.data["writer"]["run"] == run
+    records = stopped.data["active"]["records"]
+    assert set(records) == {"source", "build"}
+    assert records["build"]["custody"]["signed"] == package
+    assert records["build"]["custody"]["ledger"] != stopped.head
+    monkeypatch.setattr(
+        local, "receipt", lambda *_: pytest.fail("Replaced the original receipt")
+    )
+    run = 43
+    recovered = runner(stopped)
+    approved_calls = []
+    original = local.prior
+
+    def prior(*args):
+        approved_calls.append(stopped.data["writer"]["run"])
+        return original(*args)
+
+    monkeypatch.setattr(local, "prior", prior)
+
+    # Exercise the actual promotion and tag reconciliation. Replace only the
+    # remote object stores, and verify both receive the exact reviewed graph.
+    previous = source["indexes"]["latest"]
+    with store.open(
+        previous, dict(custody.bundle._document(store, root)["objects"])[previous]
+    ) as stream:
+        baseline = stream.read()
+    destinations = {}
+
+    class Registry:
+        def __init__(self, host, path, grants, guard):
+            assert approved_calls[-1] == run
+            assert host in transport.HOSTS and grants.app == APP
+            self.guard = guard
+            self.objects = destinations[host] = {"latest": baseline}
+
+        def read(self, tag):
+            return self.objects.get(tag)
+
+        def put_blob(self, path):
+            self.objects[path.name] = path.read_bytes()
+
+        def verify_blob(self, path):
+            assert self.objects[path.name] == path.read_bytes()
+
+        def put_manifest(self, tag, body, media):
+            assert self.guard()
+            self.objects[tag] = self.objects[transport.digest(body)] = body
+
+    monkeypatch.setattr(transport, "Endpoint", Registry)
+    assert subject["index"] in publish.publish(
+        stopped, policy, nas_fleet, run, key, ARCHIVE, stopped.head, expected, recovered
+    )
+    final = Ledger(repo).data
+    assert not final["writer"]
+    assert final["active"]["records"]["evidence"] == records["build"]["custody"]
+    assert len(final["active"]["verified"]) == 8
+    assert set(destinations) == set(transport.HOSTS)
+    for objects in destinations.values():
+        for tag in (*immutable_tags(source["state"]), "latest"):
+            assert transport.digest(objects[tag]) == subject["index"]

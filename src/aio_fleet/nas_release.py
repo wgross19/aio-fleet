@@ -59,6 +59,7 @@ def verify(repo, key, source, policy, fleet, head, run, package):
         and record["repo"] == repo.github_repo
         and record["reservation"] == key
         and record["source"] == source["state"]["main_sha"]
+        and record["origin"] == nas.digest(_canonical(source))
         and record["version"] == source["state"]["version"]
         and record["build_run"] == str(build)
         and build != positive(run),

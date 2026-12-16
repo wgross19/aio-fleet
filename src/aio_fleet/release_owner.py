@@ -93,7 +93,13 @@ class Owner:
     def bind(self, key, phase, value):
         """Single assignment across runners. Never replace a prior candidate."""
         self.check()
-        active = self.ledger.data.get("active")
+        updated = self._binding(self.ledger.data.get("active"), key, phase, value)
+        if updated is not None:
+            self.save(updated)
+
+    @staticmethod
+    def _binding(active, key, phase, value):
+        """Validate without writing, so the first build can share the claim commit."""
         if not active or key != active["id"] or key != transaction(active["claim"]):
             raise Hold("Different reservation")
         if phase not in (
@@ -135,7 +141,7 @@ class Owner:
         }.get(phase)
         if predecessor and predecessor not in records:
             raise Hold("Missing prior publication phase")
-        self.save({**active, "records": {**records, phase: value}})
+        return {**active, "records": {**records, phase: value}}
 
     def approves(self, app, key, pin):
         active = self.ledger.data.get("active")
@@ -158,7 +164,15 @@ class Owner:
 
 @contextmanager
 def own(
-    ledger: Ledger, *, run, attempt, fleet, authorized, recover=None, read_run=None
+    ledger: Ledger,
+    *,
+    run,
+    attempt,
+    fleet,
+    authorized,
+    recover=None,
+    read_run=None,
+    promotion=None,
 ):
     """Run only after live policy verification and before any external write."""
     identity = _identity(
@@ -181,7 +195,15 @@ def own(
         raise Hold("No crashed owner at this commit")
     if authorized() is not True:
         raise Hold("Authorization changed before ownership")
-    ledger._save({**ledger.data, "writer": identity})
+    data = {**ledger.data, "writer": identity}
+    if promotion is not None:
+        # Advancing the ledger without the receipt would invalidate its signed
+        # head. Preserve the complete verified build even on a lost push reply.
+        key, build = promotion
+        updated = Owner._binding(data["active"], key, "build", build)
+        if updated is not None:
+            data["active"] = updated
+    ledger._save(data)
     owner = Owner(ledger, identity, authorized)
     try:
         owner.check()

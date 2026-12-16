@@ -24,6 +24,7 @@ ARCHIVE = ".github/workflows/archive-release.yml"
 NAS_ARCHIVE = ".github/workflows/nas-receipt.yml"
 SMOKE = ".github/workflows/release-smoke.yml"
 READINESS = ".github/workflows/registry-readiness.yml"
+BASE_ENROLLMENT = ".github/workflows/base-enrollment.yml"
 DRILL = ".github/workflows/archive-drill.yml"
 REGISTRY = 20148459623
 MAIN_RULE = 29607968
@@ -175,7 +176,16 @@ def check_context(workflow, env, read=http_json):
     fleet = env["GITHUB_SHA"]
     run = positive(int(env["GITHUB_RUN_ID"]))
     if (
-        workflow not in (ARCHIVE, NAS_ARCHIVE, WORKFLOW, SMOKE, READINESS, DRILL)
+        workflow
+        not in (
+            ARCHIVE,
+            NAS_ARCHIVE,
+            WORKFLOW,
+            SMOKE,
+            READINESS,
+            DRILL,
+            BASE_ENROLLMENT,
+        )
         or not SHA.fullmatch(fleet)
         or env["GITHUB_WORKFLOW_REF"] != f"{REPOSITORY}/{workflow}@refs/heads/main"
         or env["GITHUB_REPOSITORY"] != REPOSITORY

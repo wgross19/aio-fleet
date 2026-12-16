@@ -81,6 +81,12 @@ def closed(ledger, policy):
         and smoke["run"]["attempt"] == 1
         and smoke["run"]["path"] == gate.SMOKE
         and set(smoke["receipts"]) == expected
+        and all(
+            isinstance(row, dict)
+            and set(row) == {"config", "record"}
+            and all(isinstance(v, str) and DIGEST.fullmatch(v) for v in row.values())
+            for row in smoke["receipts"].values()
+        )
         and records["listing"]["catalog"]
         and records["listing"]["feed"]
         and ledger.head == ledger._remote(),
@@ -178,7 +184,8 @@ def prepare(ledger, policy, reader, store, backups):
     prefix = nas._prefix(channel["app"], key)
     receipt = channel["receipt"]
     envelope, proof = nas.restore(reader, store, ledger.repo, key, receipt)
-    evidence = ledger.data["last"]["records"]["evidence"]
+    records = ledger.data["last"]["records"]
+    evidence = records["evidence"]
     source, verified, _ = custody.verify_material(
         store,
         ledger.repo,
@@ -195,6 +202,18 @@ def prepare(ledger, policy, reader, store, backups):
         and envelope["index"] == channel["index"],
         "Different restored candidate",
     )
+    # This is the last chance to compare public pulls with the original native
+    # qualification. The three published backups do not retain the build ZIPs.
+    for platform, facts in proof["facts"].items():
+        arch = platform.split("/")[1]
+        require(
+            all(
+                records["smoke"]["receipts"][f"{registry}-{arch}"]["config"]
+                == facts["config"]
+                for registry in public.REGISTRIES
+            ),
+            "Public smoke configuration differs from restored native evidence",
+        )
     plan = _plan(channel, backups.check(deep=True), nas.versions(reader, prefix))
     require(
         ledger.head == ledger._remote() and backups.app == channel["app"],

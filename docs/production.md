@@ -54,6 +54,12 @@ clients before removing credentials. A name inventory cannot establish
 token scope or rule out copies under other names. Never copy the dedicated
 publishing token to a legacy job.
 
+Check `pending_legacy_publishers` before switching any route. A positive
+count blocks that channel. A null report means the controller could not
+establish which jobs can still publish. Repeat the inspection after the
+queue settles. The status of a legacy channel may still be inspected.
+A sealed operation stops if the queue cannot be verified.
+
 Review every entry in `configuration_findings`. The command verifies
 the checked-out policy against Fleet main, effective checks and issuers,
 immutable OIDC subject format, environment gates and credential names. It
@@ -272,6 +278,10 @@ requires proof the old run stopped. Use the standalone `recover` operation
 to clear a stopped owner whose transition already took effect. This keeps
 all bindings intact. Never delete or reset the ledger. After any partial
 promotion, use the original archive ID and the original reservation.
+The first promotion claim records the verified build and its recovery
+receipt in the same ledger commit. If the response was lost, verify that
+binding and resume with the original inputs. Never sign a substitute build
+to clear a stopped writer.
 The Unraid route requires those original native ZIPs to remain available
 for hosted replay. If they expire, preserve the local copy, leave the
 reservation held and review independent recovery before continuing.

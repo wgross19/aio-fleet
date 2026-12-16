@@ -168,7 +168,7 @@ jobs:
           docker push --quiet "${repo}:test"
           candidate="$(docker image inspect \
             --format '{{range .RepoDigests}}{{println .}}{{end}}' "${repo}:test" \
-            | grep -m1 -F "${repo}@sha256:" || true)"
+            | grep -F "${repo}@sha256:")"
           if [[ ! "${candidate}" =~ ^127\.0\.0\.1:[0-9]+/gbrain-arm64-[0-9]+-[0-9]+@sha256:[0-9a-f]{64}$ ]]; then
             echo "loopback did not return an immutable candidate digest: ${candidate}" >&2
             exit 1

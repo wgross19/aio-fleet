@@ -26,9 +26,9 @@ from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, SHA
 from aio_fleet.publisher_policy import APPS
 from aio_fleet.release_build import policy
-from aio_fleet.release_chain import github
 from aio_fleet.release_ledger import Ledger
-from aio_fleet.release_owner import REPOSITORY, WORKFLOW
+from aio_fleet.release_owner import WORKFLOW
+from aio_fleet.release_setup import legacy_queue
 from aio_fleet.upstream import http_json
 
 OBSERVE = {"status", "inventory", "catalog-check", "rollback-check"}
@@ -89,29 +89,8 @@ def request(env):
 
 def drained(app, read=http_json):
     """Reject old publishers even across workflow revisions and runner restarts."""
-    root = github(REPOSITORY) + "/actions/"
-
-    def page(path, key):
-        result = read(root + path + "per_page=100")
-        if result["total_count"] != len(result[key]):
-            raise Hold("Cannot prove old writers drained")
-        return result[key]
-
-    for status in ("waiting", "pending", "queued", "in_progress", "requested"):
-        for row in page(
-            "workflows/control-plane.yml/runs?status=" + status + "&", "workflow_runs"
-        ):
-            if row["path"] != ".github/workflows/control-plane.yml":
-                raise Hold("Unexpected publisher queue")
-            run = positive(row["id"])
-            for job in page(f"runs/{run}/jobs?", "jobs"):
-                if job["status"] != "completed" and job["name"].startswith(
-                    tuple(
-                        prefix + "-registry-publish (" + app + " /"
-                        for prefix in ("manual", "poll")
-                    )
-                ):
-                    raise Hold(f"Competing publisher in run {run}")
+    if app not in APPS or legacy_queue(read, os.getenv("GITHUB_SHA"))[app]:
+        raise Hold("Competing legacy publisher")
 
 
 def fence(ledger, req):
@@ -264,7 +243,12 @@ def observe(repo, req):
             guard.gate(req.app, WORKFLOW, purpose)
         for purpose in ("ingest", "restore"):
             guard.environment(guard.ROLES[purpose], doc["archive"][purpose])
-    drained(req.app)
+        drained(req.app)
+    else:
+        try:
+            drained(req.app)
+        except Hold:
+            print("::warning::Legacy publisher drain unverified. Hold cutover.")
 
 
 def main(stage):

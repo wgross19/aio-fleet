@@ -4,15 +4,17 @@ import base64
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 import yaml
-from test_nas_archive import HEAD, NOW, SHA, Local, example
+from test_nas_archive import HEAD, NOW, SHA, Local, claim, example
 from test_release_setup import config
 
+from aio_fleet import hosted_receipts, nas_release, release_build
 from aio_fleet import nas_worker as worker
 from aio_fleet.evidence_store import _canonical
 from aio_fleet.promotion import Hold
@@ -110,7 +112,7 @@ def test_reader_credential_never_falls_back_or_survives(tmp_path, monkeypatch, h
 
 
 def test_only_verified_envelope_enters_staging(tmp_path, monkeypatch):
-    store, repo, key, pin, first, second, sign, _ = example(tmp_path, monkeypatch)
+    store, repo, key, pin, first, second, sign, source = example(tmp_path, monkeypatch)
     req = {
         "app": repo.name,
         "reservation": key,
@@ -125,7 +127,52 @@ def test_only_verified_envelope_enters_staging(tmp_path, monkeypatch):
     settings["archive"].update(
         kind=worker.nas.ORIGIN, recovery_key=second, policy=worker.nas.FINGERPRINT
     )
-    monkeypatch.setattr(worker.gate, "policy", lambda: settings)
+    # Keep only the non-code inputs available in the read-only worker image.
+    image = tmp_path / "worker-image"
+    fixtures = image / "tests/fixtures"
+    fixtures.mkdir(parents=True)
+    shutil.copyfile("fleet.yml", image / "fleet.yml")
+    shutil.copyfile(
+        "tests/fixtures/catalog-history.yml", fixtures / "catalog-history.yml"
+    )
+    origin = {k: v for k, v in source.items() if k != "state"}
+    initial = {k: v for k, v in origin.items() if k != "base"}
+    settings["channels"][repo.name]["activation"] = worker.transaction(initial)
+    (image / "production.json").write_bytes(_canonical(settings))
+    monkeypatch.chdir(image)
+    active = {
+        "id": key,
+        "claim": claim(source),
+        "origin": origin,
+        "records": {"source": source},
+        "image": None,
+        "verified": [],
+    }
+    snapshot = SimpleNamespace(
+        repo=repo,
+        head=HEAD,
+        _remote=lambda: HEAD,
+        data={"active": active, "initial": initial},
+    )
+    monkeypatch.setattr(worker.custody, "Snapshot", lambda *_: snapshot)
+    checkout = worker.custody.verify_checkout
+    rows = checkout_rows(image)
+    monkeypatch.setattr(
+        worker.custody,
+        "verify_checkout",
+        lambda fleet: checkout(fleet, rows.__getitem__),
+    )
+    monkeypatch.setattr(release_build, "tip", lambda _: source["state"]["main_sha"])
+    monkeypatch.setattr(worker.custody, "datetime", SimpleNamespace(now=lambda _: NOW))
+    inventory = worker.custody.bundle._document(store, pin)
+    proof = worker.custody.bundle._document(store, inventory["proof"])
+    downloads = {
+        f"artifacts/{p['id']}/zip": (p["digest"], p["size"])
+        for p in proof["identity"]["artifacts"].values()
+    }
+    monkeypatch.setattr(
+        hosted_receipts, "response", lambda path: store.open(*downloads[path])
+    )
     oid = worker.transaction(req)
     folder = tmp_path / "creds"
     folder.mkdir()
@@ -141,8 +188,21 @@ def test_only_verified_envelope_enters_staging(tmp_path, monkeypatch):
         return local
 
     monkeypatch.setattr(worker.nas, "local_client", client)
-    payload = {"request": oid, "inventory": list(pin)}
     with patch.dict(os.environ, {}, clear=True):
+        reader = folder / "actions-read"
+        reader.write_text("disposable-reader-example")
+        reader.chmod(0o600)
+        working = worker.EvidenceStore(tmp_path / "collected")
+        with (
+            patch.dict(active["records"], {"source": {**source, "base": HEAD}}),
+            pytest.raises(Hold, match="bound source"),
+        ):
+            worker.execute("collect", repo, req, proof["attestation"], working)
+        assert not any((working.root / "objects").iterdir())
+        payload = worker.execute("collect", repo, req, proof["attestation"], working)
+        assert payload == {"request": oid, "inventory": list(pin)}
+        assert "GH_TOKEN" not in os.environ
+        reader.unlink()
         (folder / "worker").touch()
         for changed in (
             {"build": 43},
@@ -154,7 +214,7 @@ def test_only_verified_envelope_enters_staging(tmp_path, monkeypatch):
             with pytest.raises(Hold):
                 worker.execute("stage", repo, {**req, **changed}, payload, store)
         assert not calls and not local.rows
-        receipt = worker.execute("stage", repo, req, payload, store)
+        receipt = worker.execute("stage", repo, req, payload, working)
         assert calls == ["worker", "closed"]
         request = tmp_path / "request.json"
         request.write_bytes(_canonical(req))
@@ -186,6 +246,8 @@ def test_only_verified_envelope_enters_staging(tmp_path, monkeypatch):
         doc = json.loads(package.read_bytes())
         assert set(doc) == {"qualification", "recovery"} and doc["recovery"] == signed
         assert doc["qualification"]["document"]["index"] == document["index"]
+        reviewed = nas_release.verify(repo, key, source, settings, SHA, HEAD, 123, doc)
+        assert reviewed["inventory"] == list(pin)
         signed["document"]["build"] = 1234
         response.write_bytes(_canonical(signed))
         with pytest.raises(Hold):
@@ -204,15 +266,13 @@ def test_reject_untrusted_files(tmp_path, data):
         worker.load(path)
 
 
-def test_collect_binds_public_inputs_to_exact_main(tmp_path, monkeypatch):
+def checkout_rows(directory):
     chain = worker.custody.chain
     root = chain.github(worker.custody.REPOSITORY)
     ref = root + "/git/ref/heads/main"
-    monkeypatch.chdir(tmp_path)
     files = []
     for name in ("production.json", "fleet.yml"):
-        data = ("test-" + name).encode()
-        (tmp_path / name).write_bytes(data)
+        data = (directory / name).read_bytes()
         files.append(
             {"path": name, "mode": "100644", "type": "blob", "sha": chain.blob_id(data)}
         )
@@ -222,10 +282,41 @@ def test_collect_binds_public_inputs_to_exact_main(tmp_path, monkeypatch):
         root + "/git/commits/" + SHA: {"sha": SHA, "tree": {"sha": tree}},
         root + "/git/trees/" + tree: {"sha": tree, "tree": files, "truncated": False},
     }
+    saved = directory / "tests/fixtures/catalog-history.yml"
+    for name, child in (("tests", "1" * 40), ("fixtures", "2" * 40)):
+        files.append({"path": name, "mode": "040000", "type": "tree", "sha": child})
+        files = []
+        rows[root + "/git/trees/" + child] = {
+            "sha": child,
+            "tree": files,
+            "truncated": False,
+        }
+    files.append(
+        {
+            "path": saved.name,
+            "mode": "100644",
+            "type": "blob",
+            "sha": chain.blob_id(saved.read_bytes()),
+        }
+    )
+    return rows
+
+
+def test_collect_binds_public_inputs_to_exact_main(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = [
+        Path("production.json"),
+        Path("fleet.yml"),
+        Path("tests/fixtures/catalog-history.yml"),
+    ]
+    paths[-1].parent.mkdir(parents=True)
+    for path in paths:
+        path.write_text("test-" + path.name)
+    rows = checkout_rows(tmp_path)
     worker.custody.verify_checkout(SHA, rows.__getitem__)
     with pytest.raises(Hold):
         worker.custody.verify_checkout(HEAD, rows.__getitem__)
-    for path in tmp_path.iterdir():
+    for path in paths:
         saved = path.read_bytes()
         path.write_bytes(b"changed")
         with pytest.raises(Hold):

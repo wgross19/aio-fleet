@@ -28,6 +28,7 @@ TRIAL = {
     **{app: r[0] for app, r in native.FIXTURES.items()},
     "fastcrw-aio": "cff4f8d6bda8dcf78e609f50ec6f09feb91d8011",
 }
+TRIAL_APPS = {"trial": APPS, **{f"trial-{app}": (app,) for app in APPS}}
 RAM = {"fastcrw-aio": 512, "gbrain-aio": 1536, "honcho-aio": 1280}
 COUNTERS = {
     "data_before",
@@ -102,15 +103,21 @@ def stable(repo, key, ledger):
 
 
 def plan(app, key):
-    if app == "trial" and not key:
-        return {
-            "include": [
-                {**r, "sha": TRIAL[r["app"]], "key": "trial", "version": "trial"}
-                for r in native.matrix()["include"]
-            ]
-        }
+    if app in TRIAL_APPS:
+        if key != "":
+            raise Hold("A trial cannot take a release reservation")
+        rows = [
+            {**r, "sha": TRIAL[r["app"]], "key": "trial", "version": "trial"}
+            for r in native.matrix()["include"]
+            if r["app"] in TRIAL_APPS[app]
+        ]
+        if {r["app"] for r in rows} != set(TRIAL_APPS[app]):
+            raise Hold("Missing trial channel")
+        return {"include": rows}
     if (
         app not in APPS
+        or not isinstance(key, str)
+        or not re.fullmatch("[0-9a-f]{64}", key)
         or policy()["channels"][app]["route"] != "sealed"
         or os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch"
         or os.environ["GITHUB_REPOSITORY"] != REPOSITORY

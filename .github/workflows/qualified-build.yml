@@ -6,10 +6,17 @@ on:
         description: Read-only trial or reserved public channel
         required: true
         type: choice
-        options: [trial, fastcrw-aio, gbrain-aio, honcho-aio]
+        options:
+          - trial
+          - trial-fastcrw-aio
+          - trial-gbrain-aio
+          - trial-honcho-aio
+          - fastcrw-aio
+          - gbrain-aio
+          - honcho-aio
         default: trial
       reservation:
-        description: Release ledger key (empty for trial)
+        description: Release ledger key (leave empty for all trial choices)
         type: string
         required: false
 concurrency:

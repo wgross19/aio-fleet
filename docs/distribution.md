@@ -30,7 +30,7 @@ The [protected controller runbook](production.md) describes the sealed route. It
 
 1. Freeze a candidate per app and local day with the verified stable floor, upstream commit, dependency pins and both previous releases. Reject a moved or withdrawn tag. Keep the last successful watermark until the transaction closes.
 2. Produce signed, allowlisted source and release changes. Validate the exact bot, base, head and Fleet check issuer. Revalidate the resulting merge SHA.
-3. Build each native platform once in isolation. Bind SBOM, provenance, tests, resources and upgrade receipts to those digests. Require real service operations, retention of existing credentials, supported historical XML and populated backup recovery. FastCRW goes first, then Honcho and GBrain.
+3. Build each native platform once in isolation. Bind SBOM, provenance, tests, resources and upgrade receipts to those digests. Require real service operations, retention of existing credentials, supported historical XML and populated backup recovery. Qualify each application independently.
 4. Reconcile outstanding protected publisher requests before enabling a mutually exclusive publishing path. Never approve an old run to clear a queue. Preserve existing protection for unrelated changes and keep registry credentials out of app code.
 5. With a per-channel lock, copy both versioned manifests before moving either stable tag. Re-read both registries after any ambiguous failure. Resume a partial update using the same digests. Never rebuild to reconcile delayed metadata.
 6. Verify public pulls, release notes, merged catalog content and the independent CA listing. Keep catalog propagation pending until verified. A late morning deadline cannot waive a failed gate.
@@ -185,7 +185,7 @@ repository exposure. Verify its scope and expiry in the owner interface.
    tested immutable transfers before switching writers. Verify rollback
    readiness and other consumers before separately revoking old credentials.
 
-The probe cannot authorize a release. Existing publishers still use their
+The probe cannot authorize a release. Legacy app publishers still use their
 original credentials. A successful check does not validate GHCR access.
 
 ## Shared base overlay
@@ -200,7 +200,14 @@ approval only after that step succeeds. A failed or skipped check keeps
 the writer closed. Pull requests use only the loopback registries.
 
 After approval the writer repeats the preflight before login. This catches
-changes while review was pending. It verifies the archive SHA-256, index,
+changes while review was pending. Only the protected job uses the dedicated
+`FLEET_DOCKERHUB_USERNAME` and `FLEET_DOCKERHUB_TOKEN` pair. It requires
+the `dub19` identity and has no fallback to the legacy publishing token.
+Keep this pair in `registry-publish` only. Check placement with
+`python -P -m aio_fleet.release_setup inspect` from the trusted checkout
+with `PYTHONPATH=src` before approving the job.
+
+The writer verifies the archive SHA-256, index,
 architectures and attached manifest references before copying the tested
 bytes without rebuilding. Docker Hub uses
 `dub19/aio-base` and GHCR uses `ghcr.io/wgross19/aio-base`.
@@ -252,6 +259,10 @@ for the 5,376,000-byte archive. The index identity is
 Keep the report alongside the archive. A rebuild from the same source
 does not establish byte identity. This trial neither enrolls a new package
 nor changes visibility, tags or production permissions.
+
+Use the [private enrollment procedure](base-enrollment.md) only for the
+missing original GHCR package. It requires a new owner inspection and two
+separate deployment approvals. It cannot make a package public.
 
 ## Isolated application rehearsal
 

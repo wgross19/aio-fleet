@@ -188,10 +188,15 @@ def publish(ledger, policy, fleet, run, key, archive_run, recover, expected, sto
         repo, "read", policy, fleet, run, source["state"]["main_sha"]
     )
     live.full()
-    credentials = grants(repo)
-    with control.claim(ledger, live, recover) as owner:
+    if "build" not in ledger.data["active"]["records"]:
+        # A changed source must not consume the one-time build slot.
         refresh(ledger, policy, key)
-        owner.bind(key, "build", build)
+    credentials = grants(repo)
+    # Pin the original build with the writer claim. A NAS signature binds
+    # the pre-claim ledger head and cannot be reissued by this controller.
+    with control.claim(ledger, live, recover, promotion=(key, build)) as owner:
+        refresh(ledger, policy, key)
+        match_approval(receipt(ledger, policy, fleet, key, archive_run), expected)
         owner.bind(key, "evidence", row)
         live.full()
         pin = tuple(row["envelope"])

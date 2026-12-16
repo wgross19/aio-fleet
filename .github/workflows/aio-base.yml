@@ -128,11 +128,17 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I src/aio_fleet/base_transfer.py --preflight
+      - name: Require the dedicated Fleet publisher
+        env:
+          PUBLISHER_ID: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          test "$PUBLISHER_ID" = dub19
       - name: Log in to Docker Hub
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_PUBLISH_TOKEN }}
+          username: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.FLEET_DOCKERHUB_TOKEN }}
       - name: Log in to GHCR
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with:

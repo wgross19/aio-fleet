@@ -41,7 +41,10 @@ LEGACY_HUB = {
     "DOCKERHUB_TOKEN",
     "DOCKERHUB_USERNAME",
 }
+EDITOR = {"AIO_FLEET_APP_PRIVATE_KEY", "AIO_FLEET_APP_INSTALLATION_ID"}
 CREDENTIAL_NAMES = ISOLATED | LEGACY_HUB | {"AIO_FLEET_APP_PRIVATE_KEY"}
+QUEUE = "/actions/workflows/control-plane.yml/runs"
+OPEN = ("requested", "queued", "in_progress", "pending", "waiting")
 
 
 def rule_plans(app_id):
@@ -111,7 +114,11 @@ def get(url):
         or base.fragment
         or ".." in url
         or not re.fullmatch(r"[/A-Za-z0-9_.-]+", base.path)
-        or base.query not in ("", "per_page=100")
+        or (
+            base.query not in ("", "per_page=100")
+            and url
+            not in {ROOT + QUEUE + f"?status={status}&per_page=100" for status in OPEN}
+        )
     ):
         raise Hold("Unexpected owner inspection path")
     endpoint = url.removeprefix("https://api.github.com/")
@@ -215,6 +222,67 @@ def verify_identity(read):
         raise Hold("Reviewed OIDC subject format changed")
 
 
+def legacy_queue(read, main):
+    """Inventory only the old control-plane workflow, never this controller.
+
+    An old or unidentified run may not have expanded its publisher matrix
+    yet. A current-main poll still has to pass the active channel policy.
+    Unknown active publisher names cannot establish channel isolation.
+    """
+    pending = dict.fromkeys(APPS, 0)
+
+    def rows(url, key):
+        result = read(ROOT + url + "per_page=100")
+        items = result.get(key) if isinstance(result, dict) else None
+        if (
+            not isinstance(items, list)
+            or type(result.get("total_count")) is not int
+            or result["total_count"] != len(items)
+            or any(not isinstance(row, dict) for row in items)
+        ):
+            raise Hold("Cannot prove old writers drained")
+        return items
+
+    observed = set()
+    for status in OPEN:
+        for row in rows(QUEUE + "?status=" + status + "&", "workflow_runs"):
+            if row.get("path") != ".github/workflows/control-plane.yml":
+                raise Hold("Unexpected publisher queue")
+            run = positive(row.get("id"))
+            if run in observed:
+                raise Hold("Cannot prove old writers drained while queue changes")
+            observed.add(run)
+            jobs = rows(f"/actions/runs/{run}/jobs?", "jobs")
+            old = not main or row.get("head_sha") != main
+            recognized = False
+            for job in jobs:
+                if job.get("status") == "completed":
+                    continue
+                name = job.get("name")
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or job.get("status") not in OPEN
+                ):
+                    raise Hold("Cannot prove old writers drained")
+                if "publish" not in name.lower():
+                    continue
+                match = re.fullmatch(
+                    r"(?:manual|poll)-registry-publish \(([^ /]+) / .+\)", name
+                )
+                if not match or match[1] not in pending:
+                    raise Hold("Competing publisher has an ambiguous target")
+                recognized = True
+                pending[match[1]] += 1
+            if (
+                old
+                and not recognized
+                and (not jobs or any(job["status"] != "completed" for job in jobs))
+            ):
+                raise Hold("Cannot prove old writers drained before matrix expansion")
+    return pending
+
+
 def inspect(doc, read=get):
     main = tip(gate.REPOSITORY, read)
     verify_identity(read)
@@ -276,15 +344,18 @@ def inspect(doc, read=get):
     environments = page(read, "/environments", "environments")
     results = {}
     legacy_present = not LEGACY_HUB.isdisjoint(repo_secrets)
-    editor_names = set(repo_secrets)
+    editor_names = EDITOR & repo_secrets.keys()
     for name, item in environments.items():
         if not re.fullmatch("[A-Za-z0-9_.-]{1,128}", name) or ".." in name:
             raise Hold("Unexpected environment name. Review placement manually")
         scope = "/environments/" + name
         secrets = page(read, scope + "/secrets", "secrets")
         legacy_present |= not LEGACY_HUB.isdisjoint(secrets)
+        editor = EDITOR & secrets.keys()
+        if editor and (name != gate.CONTROL or editor_names):
+            raise Hold("Unexpected editor identity override")
         if name == gate.CONTROL:
-            editor_names.update(secrets)
+            editor_names.update(editor)
         assigned = ISOLATED & secrets.keys()
         if assigned - PLACEMENT.get(name, set()):
             raise Hold("Unexpected environment credential placement")
@@ -315,10 +386,7 @@ def inspect(doc, read=get):
         raise Hold("Existing publishing environment missing")
     if legacy_present:
         issues.append("legacy-docker-credentials-still-present")
-    if (
-        not {"AIO_FLEET_APP_PRIVATE_KEY", "AIO_FLEET_APP_INSTALLATION_ID"}
-        <= editor_names
-    ):
+    if editor_names != EDITOR:
         issues.append("editor-identity-unconfigured")
     routes = {app: doc["channels"][app]["route"] for app in APPS}
     for app, route in routes.items():
@@ -326,6 +394,17 @@ def inspect(doc, read=get):
             gate.enrolled(app, doc)
     if active and "sealed" not in routes.values():
         raise Hold("Unexpected activation pin without a sealed channel")
+    if not active and "sealed" in routes.values():
+        issues.append("sealed-policy-not-activated")
+    try:
+        queue = legacy_queue(read, main)
+    except Hold:
+        queue = None
+        issues.append("legacy-publisher-drain-unverified")
+    else:
+        for app, count in queue.items():
+            if count:
+                issues.append("legacy-publisher-pending/" + app)
     if tip(gate.REPOSITORY, read) != main:
         raise Hold("Fleet main moved during inspection")
     return {
@@ -337,6 +416,8 @@ def inspect(doc, read=get):
         "policy": transaction(doc),
         "pin_matches": bool(active),
         "routes": routes,
+        "pending_legacy_publishers": queue,
+        "registry_write_access": "untested",
         "configuration_findings": issues,
         "scope": "owner-inspection-only",
     }

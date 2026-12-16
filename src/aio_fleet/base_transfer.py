@@ -80,6 +80,7 @@ def verify_archive(path, checksum, digest):
     if (
         index["schemaVersion"] != 2
         or len(index["manifests"]) != 4
+        or len({x["digest"] for x in index["manifests"]}) != 4
         or platforms != {("linux", "amd64"), ("linux", "arm64")}
         or len(attached) != 2
         or attached
@@ -106,6 +107,15 @@ def baseline(read, raw, tag):
 def transfer(path, raw, tag, *, publish=False, preflight=False):
     if not re.fullmatch(r"s6-[0-9]+(?:\.[0-9]+){3}", tag):
         raise RuntimeError("Unexpected version tag")
+    if publish:
+        version = tuple(map(int, tag[3:].split(".")))
+        previous = tuple(map(int, BASELINE[3:].split(".")))
+        if version <= previous and (
+            tag != BASELINE or "sha256:" + hashlib.sha256(raw).hexdigest() != PREVIOUS
+        ):
+            raise RuntimeError(
+                "Require a newer base version or the exact reviewed baseline"
+            )
     targets = PUBLIC if publish else LOCAL
 
     def read(name, version):
@@ -133,6 +143,14 @@ def transfer(path, raw, tag, *, publish=False, preflight=False):
             if publish:
                 check_main()
                 baseline(read, raw, tag)
+                # The other registry can change while rechecking main or
+                # the baseline, even before the first latest has moved.
+                if any(
+                    read(other, tag)
+                    not in ((raw,) if version == "latest" else (None, raw))
+                    for other in targets
+                ):
+                    raise RuntimeError("Version changed before transfer")
                 if read(name, version) != prior:
                     raise RuntimeError("Destination changed before transfer")
             else:

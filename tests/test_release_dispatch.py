@@ -265,7 +265,7 @@ def test_real_bootstrap_reserve_bind_and_recover(tmp_path, monkeypatch):
     doc["channels"][APP]["activation"] = transaction(inventory)
     verified = c.collect()
     monkeypatch.setattr(
-        rc.chain, "tip", lambda r: FLEET if r == rd.REPOSITORY else MAIN
+        rc.chain, "tip", lambda r: FLEET if r == rc.REPOSITORY else MAIN
     )
     monkeypatch.setattr(rc.origin, "initial", lambda repo: inventory)
     monkeypatch.setattr(rc.origin, "validate", lambda *a: None)
@@ -335,3 +335,66 @@ def test_head_pins_and_review_change(monkeypatch):
     ledger.head = MAIN
     with pytest.raises(Hold):
         rd.check_approval(ledger, req)
+
+
+@pytest.mark.parametrize(
+    "old,job,blocked",
+    [
+        (True, None, True),
+        (True, "control-plane", True),
+        (False, "control-plane", False),
+        (False, "poll-check (gbrain-aio / main)", False),
+        (True, "manual-registry-publish", True),
+        (False, "publish / unknown", True),
+        (True, "poll-registry-publish (gbrain-aio / aio / fixture)", False),
+        (True, "manual-registry-publish (fastcrw-aio / aio / fixture)", True),
+    ],
+)
+def test_matrix_expansion_and_ambiguous_queue(monkeypatch, old, job, blocked):
+    monkeypatch.setenv("GITHUB_SHA", FLEET)
+
+    def read(url):
+        if url.endswith("/runs/105/jobs?per_page=100"):
+            rows = [] if job is None else [{"status": "queued", "name": job}]
+            return {"total_count": len(rows), "jobs": rows}
+        assert "/actions/workflows/control-plane.yml/runs?" in url
+        rows = (
+            [
+                {
+                    "id": 105,
+                    "head_sha": BASE if old else FLEET,
+                    "path": ".github/workflows/control-plane.yml",
+                }
+            ]
+            if "?status=queued&" in url
+            else []
+        )
+        return {"total_count": len(rows), "workflow_runs": rows}
+
+    if blocked:
+        with pytest.raises(Hold):
+            rd.drained(APP, read)
+    else:
+        rd.drained(APP, read)
+
+
+def test_observing_legacy_does_not_clear_or_require_a_drained_queue(
+    monkeypatch, capsys
+):
+    repo, _, _ = sample()
+    for method in ("check_root", "check_context", "main_rules", "environment"):
+        monkeypatch.setattr(rd.guard, method, lambda *args: None)
+    doc = rd.policy()
+    doc["channels"][repo.name] = {"route": "legacy"}
+    monkeypatch.setattr(rd, "policy", lambda: doc)
+    monkeypatch.setattr(
+        rd, "Ledger", lambda repo: SimpleNamespace(repo=repo, data=None, head=None)
+    )
+
+    def busy(app):
+        raise Hold("internal state")
+
+    monkeypatch.setattr(rd, "drained", busy)
+    rd.observe(repo, rd.request(inputs("status")))
+    text = capsys.readouterr().out
+    assert "Hold cutover" in text and "internal state" not in text
