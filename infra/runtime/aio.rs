@@ -39,13 +39,23 @@ fn inspect(live: bool) -> Vec<Check> {
     let mut checks = vec![];
     let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let mounted = |path: &str| mounts.lines().any(|s| s.split_whitespace().nth(4) == Some(path));
+    let fastcrw_ports;
     let ports: &[(&str, u16)] = match APP {
         "fastcrw-aio" => {
             checks.push(Check::new("storage", mounted("/config") && mounted("/data"), true,
                 "Check the /config and /data mappings in Unraid before recreating the container."));
             checks.push(Check::new("search-configured", present("CRW_SEARCH__SEARXNG_URL"), false,
                 "For search, set the optional SearXNG URL in Edit. Scraping can run without it."));
-            &[("api", 3000), ("renderer", 9222)]
+            let configured = env::var("CRW_SERVER__PORT").unwrap_or_default();
+            let api = match configured.as_str() {
+                "" => Some(3000),
+                s => s.parse::<u16>().ok().filter(|p| *p != 0 && *p != 9222 && p.to_string() == s),
+            };
+            checks.push(Check::new("api-port", api.is_some(), true,
+                "Use a valid internal API port and matching mapping. The current template targets 3000."));
+            // Report an invalid port without falling back to an unrelated listener.
+            fastcrw_ports = [("api", api.unwrap_or(0)), ("renderer", 9222)];
+            &fastcrw_ports
         }
         "honcho-aio" => {
             checks.push(Check::new("storage", ["/data/postgres","/data/redis","/var/lib/honcho"]
@@ -87,7 +97,7 @@ fn inspect(live: bool) -> Vec<Check> {
     }
     if live {
         for &(name, port) in ports {
-            checks.push(Check::new(name, listening(port), true,
+            checks.push(Check::new(name, port != 0 && listening(port), true,
                 "Local listener unavailable. Check startup logs and service settings."));
         }
     }

@@ -13,6 +13,12 @@ on:
       - src/aio_fleet/release_ledger.py
       - tests/test_release_ledger.py
       - tests/test_promotion.py
+      - src/aio_fleet/channel_lock.py
+      - src/aio_fleet/evidence_store.py
+      - src/aio_fleet/sealed_transfer.py
+      - tests/test_channel_lock.py
+      - tests/test_evidence_store.py
+      - tests/test_sealed_transfer.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,8 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install '.[dev]'
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends skopeo
+          test -x /usr/bin/skopeo
+          /usr/bin/skopeo --version
           for port in 5111 5112; do
             docker run -d --rm -p "127.0.0.1:$port:5000" \
               registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
@@ -44,4 +50,4 @@ jobs:
       - name: Simulate a lost acknowledgement between stable tag updates
         env:
           AIO_LOOPBACK_REGISTRIES: "1"
-        run: python -m pytest -vv tests/test_promotion.py tests/test_publisher_probe.py
+        run: python -m pytest -vv tests/test_promotion.py tests/test_publisher_probe.py tests/test_sealed_transfer.py
