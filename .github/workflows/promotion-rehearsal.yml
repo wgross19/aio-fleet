@@ -29,6 +29,7 @@ on:
       - src/aio_fleet/production_publish.py
       - src/aio_fleet/release_dispatch.py
       - src/aio_fleet/release_rollback.py
+      - src/aio_fleet/historical_pull.py
       - tests/test_release_rollback.py
       - src/aio_fleet/release_controller.py
       - src/aio_fleet/release_origin.py
@@ -70,3 +71,5 @@ jobs:
           tests/test_sealed_transfer.py tests/test_registry_transport.py
           tests/test_release_owner.py tests/test_release_chain.py tests/test_production_publish.py
           tests/test_release_rollback.py
+      - name: Rehash a real historical public graph on both registries
+        run: python -I -m aio_fleet.historical_pull

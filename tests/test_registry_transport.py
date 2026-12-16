@@ -128,10 +128,13 @@ def test_cdns_never_receive_credentials(tmp_path, monkeypatch):
         "http://pkg-containers.githubusercontent.com/a",
         "https://example.invalid/a",
         "https://pkg-containers.githubusercontent.com@other.invalid/a",
+        "https://session:secret@unknown.invalid/path?sig=secret",
+        "https://unknown.invalid/path?sig=secret",
     ):
         mock(monkeypatch, Response(307, Location=url))
-        with pytest.raises(Hold):
+        with pytest.raises(Hold) as exc:
             e.verify_blob(blob)
+        assert "secret" not in str(exc.value) and "/path" not in str(exc.value)
     for data in (b"", b"evil", b"extra"):
         mock(monkeypatch, Response(200, data))
         with pytest.raises(Hold):

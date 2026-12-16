@@ -13,6 +13,34 @@ from aio_fleet.evidence_store import EvidenceStore
 from aio_fleet.promotion import Hold, immutable_tags
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"data": "e30"},
+        {"data": "e30=\n"},
+        {"size": True},
+        {"size": 1},
+        {"digest": t.digest(b"[]")},
+        {"mediaType": t.MANIFEST},
+        {"urls": []},
+        {"data": "W10=", "digest": t.digest(b"[]")},
+        None,
+    ],
+)
+def test_only_canonical_empty_inline_descriptor(change):
+    d = {
+        "data": "e30=",
+        "digest": t.digest(b"{}"),
+        "size": 2,
+        "mediaType": "application/vnd.oci.empty.v1+json",
+    }
+    if change:
+        with pytest.raises(Hold):
+            r.descriptor({**d, **change})
+    else:
+        assert r.descriptor(d) == (t.digest(b"{}"), 2)
+
+
 def test_rollback_requires_reviewed_origin_and_bound_immutable_pair(
     tmp_path, monkeypatch
 ):
