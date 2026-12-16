@@ -1,0 +1,68 @@
+name: Saved settings and capacity replay
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/settings-replay.yml
+      - infra/runtime/settings_replay.py
+      - infra/runtime/stateful.py
+      - infra/runtime/fixture_provider.py
+      - tests/fixtures/catalog-history.yml
+      - tests/test_settings_replay.py
+      - src/aio_fleet/fastcrw_probe.py
+      - infra/runtime/capacity.py
+      - infra/runtime/migration_replay.py
+      - src/aio_fleet/baselines.py
+      - tests/test_capacity.py
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        app: [fastcrw-aio, gbrain-aio, honcho-aio]
+        exclude:
+          - app: fastcrw-aio
+            runner: ubuntu-24.04-arm
+        include:
+          - app: fastcrw-aio
+            sha: 831cdc482279f42e6bebb883c396e6967a43dc29
+          - app: gbrain-aio
+            sha: 37319e9f87f172fed1b14826dd6de0de178db9e8
+          - app: honcho-aio
+            sha: d9cdc943979421567f317d0c284e985e2763e4d4
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      APP: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/${{ matrix.app }}
+          ref: ${{ matrix.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Build native baseline
+        id: build
+        env:
+          APP_SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = "$APP_SHA"
+          docker build -q -t settings:local baseline
+      - name: Replay historical saved settings
+        if: matrix.app != 'gbrain-aio'
+        timeout-minutes: 15
+        run: python infra/runtime/settings_replay.py
+      - name: Measure capacity independently
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python infra/runtime/capacity.py

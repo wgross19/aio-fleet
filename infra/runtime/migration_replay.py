@@ -6,6 +6,7 @@ import platform
 import re
 import secrets
 import time
+import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -19,46 +20,78 @@ from stateful import (
     copy_restore,
     diagnostics,
     docker,
+    gcli,
     mounts,
     require,
     volumes,
     wait_ready,
 )
 
-# The app runs its unmodified Alembic code. Only the first upgrade container
-# has the marker mount. The advisory lock identifies this exact DDL event.
-INSTRUMENT = """
-CREATE FUNCTION public.fleet_pause_receipt_creation() RETURNS event_trigger
+# One statement per upstream Alembic revision. The target is selected from
+# these constants only. No upstream command output enters the SQL.
+BOUNDARIES = {
+    "b7c1d9e4a2f6": ("ALTER TABLE", "tenants", "drop column%tier"),
+    "b8c2e4f1a9d3": ("CREATE TABLE", "ingest_suggestions", ""),
+    "920fda077c7e": ("CREATE TABLE", "write_receipts", ""),
+    "c4d9e1a7b2f6": ("CREATE TABLE", "ingest_sync_states", ""),
+    "34f66b471abf": (
+        "ALTER TABLE",
+        "ingest_suggestions",
+        "validate constraint%ck_ingest_suggestions_kind_valid",
+    ),
+    "f56e3a1e49e8": ("CREATE TABLE", "ingest_decisions", ""),
+}
+
+
+def statements(revision):
+    tag, table, clause = BOUNDARIES[revision]
+    pattern = f"%{table}%{clause}%"
+    # The PostgreSQL trigger runs at the end of the requested DDL inside
+    # the transaction. Only the interrupted boot has the marker mount.
+    instrument = f"""
+CREATE FUNCTION public.fleet_pause_ddl() RETURNS event_trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF (pg_stat_file('/fleet-interrupt', true)).isdir AND EXISTS (
+  IF (pg_stat_file('/fleet-interrupt', true)).isdir
+     AND lower(current_query()) LIKE '{pattern}' AND EXISTS (
     SELECT 1 FROM pg_event_trigger_ddl_commands() d
     JOIN pg_class c ON c.oid=d.objid
-    WHERE d.classid='pg_class'::regclass AND c.relname='write_receipts'
-      AND c.relnamespace='public'::regnamespace AND d.command_tag='CREATE TABLE'
+    WHERE d.classid='pg_class'::regclass AND c.relname='{table}'
+      AND c.relnamespace='public'::regnamespace AND d.command_tag='{tag}'
   ) THEN
     PERFORM pg_advisory_xact_lock(16492, 920);
     PERFORM pg_sleep(180);
   END IF;
 END $$;
-CREATE EVENT TRIGGER fleet_receipt ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
-EXECUTE FUNCTION public.fleet_pause_receipt_creation();
+CREATE EVENT TRIGGER fleet_interruption ON ddl_command_end WHEN TAG IN ('{tag}')
+EXECUTE FUNCTION public.fleet_pause_ddl();
 """
-WITNESS = """
+    witness = f"""
 SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
 WHERE l.locktype='advisory' AND l.classid=16492 AND l.objid=920 AND l.objsubid=2
  AND l.granted AND a.datname='honcho' AND a.state='active'
  AND a.xact_start IS NOT NULL AND a.wait_event='PgSleep'
- AND lower(a.query) LIKE '%write_receipts%'
+ AND lower(a.query) LIKE '{pattern}'
 """
+    return instrument, witness
+
+
 SCHEMA = """
 SELECT version_num, to_regclass('public.write_receipts') IS NOT NULL,
  to_regclass('public.write_receipt_entries') IS NOT NULL,
  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public'
-    AND table_name='queue' AND column_name='receipt_id') FROM alembic_version
+    AND table_name='queue' AND column_name='receipt_id'),
+ EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='tenants' AND column_name='tier'),
+ to_regclass('public.ingest_suggestions') IS NOT NULL,
+ to_regclass('public.ingest_sync_states') IS NOT NULL,
+ EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.ingest_suggestions')
+    AND conname='ck_ingest_suggestions_kind_valid' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%noisy_session%'),
+ to_regclass('public.ingest_decisions') IS NOT NULL FROM alembic_version
 """
-OLD = "7dbf160eb7c9|f|f|f"
-NEW = "f56e3a1e49e8|t|t|t"
+OLD = "7dbf160eb7c9|f|f|f|t|f|f|f|f"
+NEW = "f56e3a1e49e8|t|t|t|f|t|t|t|t"
 
 
 def query(name, sql, db="honcho"):
@@ -153,12 +186,13 @@ def boot(app, config, paths, env, network="none", extra=(), pause=False):
         docker("rm", "-fv", cid)
 
 
-def interrupt(cid):
+def interrupt(cid, revision):
+    _, witness = statements(revision)
     for _ in range(100):
         if docker("inspect", "-f", "{{.State.Running}}", cid) != "true":
             break
         try:
-            observed = query(cid, WITNESS)
+            observed = query(cid, witness)
         except RuntimeError:
             time.sleep(1)
             continue
@@ -169,7 +203,10 @@ def interrupt(cid):
                 "Expected abrupt exit",
             )
             print(
-                "Interrupted 920fda077c7e inside CREATE TABLE write_receipts",
+                "Interrupted",
+                revision,
+                "inside",
+                *BOUNDARIES[revision][:2],
                 flush=True,
             )
             return
@@ -205,29 +242,51 @@ def honcho(arch, stack):
             docker("exec", cid, "aio", "backup", op, point, timeout=600)
         copy_restore(old, HONCHO, point, staging["/restore"], recovery)
         print("Verified clean pre-upgrade backup at 7dbf160eb7c9", flush=True)
-        query(cid, INSTRUMENT)
-    with run(new, data, True) as cid:
-        interrupt(cid)
-    with run(new, data) as cid:
-        require(query(cid, SCHEMA) == NEW, "Upgrade did not reach the expected schema")
-        query(
-            cid,
-            "DROP EVENT TRIGGER fleet_receipt; DROP FUNCTION public.fleet_pause_receipt_creation()",
-        )
-        case.check(cid)
-        case.edit(cid)
-    with run(new, data) as cid:
-        require(query(cid, SCHEMA) == NEW, "Upgraded schema changed on recreation")
-        case.check(cid, True)
-        print(
-            "Verified 3.8.1 resume at f56e3a1e49e8 and retained new write", flush=True
-        )
+    # One fresh copy per interruption point. Starting each attempt at
+    # the same revision prevents a previous successful retry masking a fault.
+    for revision in BOUNDARIES:
+        with ExitStack() as attempt:
+            branch = volumes(attempt, MOUNTS[HONCHO])
+            require(
+                set(names).isdisjoint(branch.values()),
+                "Reused backup or source storage",
+            )
+            copy_restore(old, HONCHO, point, staging["/restore"], branch)
+            print("Testing revision", revision, flush=True)
+            with run(old, branch) as cid:
+                require(query(cid, SCHEMA) == OLD, "Unexpected branch schema")
+                case.check(cid)
+                case.keys = case.keys[:1]
+                query(cid, statements(revision)[0])
+            with run(new, branch, True) as cid:
+                interrupt(cid, revision)
+            with run(new, branch) as cid:
+                require(
+                    query(cid, SCHEMA) == NEW,
+                    "Upgrade did not reach the expected schema",
+                )
+                query(
+                    cid,
+                    "DROP EVENT TRIGGER fleet_interruption; DROP FUNCTION public.fleet_pause_ddl()",
+                )
+                case.check(cid)
+                case.edit(cid)
+            with run(new, branch) as cid:
+                require(
+                    query(cid, SCHEMA) == NEW, "Upgraded schema changed on recreation"
+                )
+                case.check(cid, True)
+                print(
+                    "Verified 3.8.1 resume at f56e3a1e49e8 and retained new write",
+                    revision,
+                    flush=True,
+                )
     with run(old, recovery) as cid:
         require(
             query(cid, SCHEMA) == OLD
             and query(
                 cid,
-                "SELECT count(*) FROM pg_event_trigger WHERE evtname='fleet_receipt'",
+                "SELECT count(*) FROM pg_event_trigger WHERE evtname='fleet_interruption'",
             )
             == "0",
             "Recovery contains upgrade state",
@@ -293,6 +352,106 @@ def wait_brain(cid, paths):
             time.sleep(2)
     diagnostics(cid)
     raise RuntimeError("No trusted HTTPS response")
+
+
+def seed_brain(config, paths):
+    """Prepare only the new disposable source for Brain.seed."""
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "sh",
+        "-v",
+        paths["/source/brain"] + ":/source/brain",
+        config,
+        "-ec",
+        r"""
+        cd /source/brain
+        mkdir notes
+        printf '%s\n' '---' 'title: Welcome' 'type: note' '---' '# Welcome' 'Flight plan' > notes/welcome.md
+        printf '%s\n' 'station,time' 'alpha,1400' 'bravo,1700' > notes/chart.csv
+        git init -q -b main
+        git add notes
+        git -c user.email=fixture@invalid.local -c user.name=fixture commit -qm fixture
+        chown -R 99:100 /source/brain
+        """,
+    )
+
+
+SAVED = "/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json"
+
+
+def blocked_write(cid, slug):
+    try:
+        gcli(
+            cid,
+            "put",
+            slug,
+            "--source-id",
+            "brain",
+            "--request-id",
+            str(uuid.uuid4()),
+            "--content-origin",
+            "tool_output",
+            stdin="---\ntitle: Blocked\ntype: note\n---\n\n# Blocked\n\nWrite must be refused.\n",
+        )
+    except RuntimeError as exc:
+        if "'recovery_required'" not in str(exc):
+            raise
+    else:
+        raise RuntimeError("Unsafe write with missing reservation")
+    docker("exec", cid, "test", "!", "-e", "/source/brain/" + slug + ".md")
+    rows = docker(
+        "exec",
+        "-i",
+        cid,
+        "gosu",
+        "postgres",
+        "psql",
+        "-AtqX",
+        "-d",
+        "gbrain",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-v",
+        "slug=" + slug,
+        stdin="SELECT count(*) FROM pages WHERE slug=:'slug' AND source_id='brain';\n",
+    )
+    require(rows == "0", "Refused write left a database row")
+
+
+def missing_reservation(config):
+    case = Brain()
+    env = {**case.env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
+    with ExitStack() as stack:
+        paths = volumes(stack, MOUNTS[GBRAIN])
+        seed_brain(config, paths)
+        with boot(GBRAIN, config, paths, env) as cid:
+            case.seed(cid)
+            # Move only the generated fixture's known matching backup out of
+            # the persistent volume. Never touch either primary owner record.
+            docker("exec", cid, "mv", SAVED, "/tmp/fixture-reservation.json")
+        for stage in ("first", "second"):
+            with boot(GBRAIN, config, paths, env) as cid:
+                case.check(cid)
+                blocked_write(cid, "notes/rejected-" + stage)
+                docker(
+                    "exec",
+                    cid,
+                    "sh",
+                    "-ec",
+                    'test ! -e "$1" && test ! -L "$1" && ! ls /source/.gbrain-owner-*.json >/dev/null 2>&1',
+                    "check",
+                    SAVED,
+                )
+                case.check(cid)
+                print(
+                    "Verified missing reservation blocked write without page or file",
+                    stage,
+                    flush=True,
+                )
 
 
 def gbrain(arch):
@@ -388,6 +547,8 @@ def gbrain(arch):
                             "Lost new document",
                         )
             print("Verified saved mounts", *revisions, flush=True)
+
+    missing_reservation(config)
 
 
 def main():

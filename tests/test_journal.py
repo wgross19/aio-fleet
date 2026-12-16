@@ -103,8 +103,69 @@ def test_checkpoint_entry_points(monkeypatch, event):
             j.main()
         monkeypatch.setenv(key, value)
     writes = []
-    monkeypatch.setattr(j, "read", lambda: (None, j.initial()))
+    reads = []
+
+    def read():
+        reads.append(True)
+        return ("a" * 40, writes[0]) if writes else (None, j.initial())
+
+    monkeypatch.setattr(j, "read", read)
     monkeypatch.setattr(j, "collect", lambda _, state, now: state.update(test=True))
-    monkeypatch.setattr(j, "write", lambda parent, state: writes.append(state))
+    monkeypatch.setattr(
+        j, "write", lambda parent, state: writes.append(state) or "a" * 40
+    )
     assert j.main() == 0
     assert writes == [{**j.initial(), "test": True}]
+    assert len(reads) == 2
+    monkeypatch.setattr(
+        j, "read", lambda: ("a" * 40, {**j.initial(), "apps": {"broken": None}})
+    )
+    with pytest.raises(ValueError, match="validation"):
+        j.main()
+    assert len(writes) == 1
+
+
+@pytest.mark.parametrize(
+    "issue", ["checksum", "date", "app", "window", "slot", "empty"]
+)
+def test_stale_corrupt_journal_never_advances(monkeypatch, issue):
+    seen = configure(monkeypatch)
+    entry = j.advance(REPO, None, NOW)
+    plan = entry["plan"]
+    if issue == "date":
+        entry["closed"] = "2026-12-12"
+    elif issue == "app":
+        plan["app"] = "other"
+    elif issue == "window":
+        plan["window_start"] = "2026-12-20"
+    elif issue == "slot":
+        plan["candidate"]["slot"] = "fastcrw-aio/stable/2026-12-12"
+    entry["id"] = j.transaction(plan) if issue != "checksum" else "0" * 64
+    if issue == "empty":
+        entry = {}
+    with pytest.raises(ValueError, match="validation"):
+        j.advance(REPO, entry, NOW + timedelta(days=4))
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_receipt_checks_content_and_event(monkeypatch, event):
+    configure(monkeypatch)
+    entry = j.advance(REPO, None, NOW)
+    state = {**j.initial(), "apps": {REPO.name: entry}}
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_RUN_ID", "321")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    parent = "a" * 40
+    monkeypatch.setattr(j, "read", lambda: (parent, state))
+    receipt = j.verify_record(parent, state)
+    assert receipt == {
+        "event": event,
+        "run": "321",
+        "attempt": "2",
+        "checkpoint": parent,
+        "transactions": {REPO.name: {"closed": "2026-12-14", "id": entry["id"]}},
+    }
+    for head, doc in [(parent, j.initial()), ("b" * 40, state)]:
+        with pytest.raises(RuntimeError, match="readback"):
+            j.verify_record(head, doc)
