@@ -14,6 +14,7 @@ from aio_fleet import release_gate as guard
 from aio_fleet import release_listing as listing
 from aio_fleet import release_origin as origin
 from aio_fleet import release_readback as public
+from aio_fleet import release_rollback as rollback
 from aio_fleet import release_smoke as smoke
 from aio_fleet.evidence_store import EvidenceStore
 from aio_fleet.hosted_receipts import positive
@@ -21,7 +22,7 @@ from aio_fleet.journal import transaction
 from aio_fleet.locked_archive import Vault
 from aio_fleet.manifest import load_manifest
 from aio_fleet.promotion import Hold
-from aio_fleet.public_release import SHA
+from aio_fleet.public_release import DIGEST, SHA
 from aio_fleet.publisher_policy import APPS
 from aio_fleet.release_build import policy
 from aio_fleet.release_chain import github
@@ -29,9 +30,11 @@ from aio_fleet.release_ledger import Ledger
 from aio_fleet.release_owner import REPOSITORY, WORKFLOW
 from aio_fleet.upstream import http_json
 
-OBSERVE = {"status", "inventory", "catalog-check"}
+OBSERVE = {"status", "inventory", "catalog-check", "rollback-check"}
 VERSIONED = (
-    control.EDIT | listing.OPERATIONS | {"bind-source", "promote", "verify-smoke"}
+    control.EDIT
+    | listing.OPERATIONS
+    | {"bind-source", "promote", "verify-smoke", "rollback"}
 )
 PR_IDS = {
     "SOURCE_PR": {"merge-source", "release-pr", "merge-release", "bind-source"},
@@ -53,13 +56,16 @@ class Request:
     archive: int | None
     smoke: int | None = None
     catalog: int | None = None
+    previous: str = ""
 
 
 def request(env):
     app, op = env["APP"], env["OPERATION"]
     key, recover = env["RESERVATION"], env["RECOVERY_HEAD"]
+    previous = env.get("ROLLBACK_TO", "")
     if (
         app not in APPS
+        or (not DIGEST.fullmatch(previous) if op == "rollback" else previous != "")
         or op not in control.PREPARE | OBSERVE | VERSIONED
         or (not re.fullmatch("[0-9a-f]{64}", key) if op in VERSIONED else key != "")
         or (recover and (op in OBSERVE | {"bootstrap"} or not SHA.fullmatch(recover)))
@@ -77,7 +83,7 @@ def request(env):
             raise Hold("Unexpected " + name)
         else:
             ids.append(None)
-    return Request(app, op, key, recover, *ids)
+    return Request(app, op, key, recover, *ids, previous=previous)
 
 
 def drained(app, read=http_json):
@@ -135,6 +141,10 @@ def summary(ledger, doc):
 
 def preflight(ledger, doc, fleet, req):
     fence(ledger, req)
+    if req.op == "rollback":
+        review = rollback.prepare(ledger, doc, req.key, req.previous)
+        print("Restore only the reviewed latest", json.dumps(review, sort_keys=True))
+        return transaction(review)
     if req.op in listing.OPERATIONS:
         prepared = listing.prepare(ledger, doc, req)
         print("Verified", req.op, "for", req.key)
@@ -236,12 +246,17 @@ def observe(repo, req):
         print(
             "Observed public listing", json.dumps(listing.current(repo), sort_keys=True)
         )
-    if req.op == "inventory":
+    if req.op in ("inventory", "rollback-check"):
         if ledger.head:
             raise Hold("Initial inventory applies only before bootstrap")
         history = origin.initial(repo)
         print("Activation inventory", transaction(history))
         print("Floor", history["floor"], "closed through", history["closed"])
+        if req.op == "rollback-check":
+            print(
+                "Verified public rollback graphs",
+                json.dumps(rollback.rehearsal(repo, history), sort_keys=True),
+            )
     if doc["channels"][req.app]["route"] == "sealed":
         for purpose in ("read", "control"):
             guard.gate(req.app, WORKFLOW, purpose)
@@ -260,19 +275,21 @@ def main(stage):
     if req.op in OBSERVE or stage not in (
         {"preflight", "access", "restore", "transfer"}
         if req.op == "promote"
+        else {"preflight", "rollback"}
+        if req.op == "rollback"
         else {"preflight", "control"}
     ):
         raise Hold("Unexpected dispatch stage")
-    purpose = "read" if req.op == "promote" else "control"
+    purpose = "read" if req.op in {"promote", "rollback"} else "control"
     doc, fleet, run = guard.gate(
         req.app, WORKFLOW, purpose, approved=stage != "preflight"
     )
-    if stage in ("preflight", "control", "transfer"):
+    if stage in ("preflight", "control", "transfer", "rollback"):
         drained(req.app)
     if stage == "preflight":
         ledger = Ledger(repo)
         print(json.dumps(summary(ledger, doc), sort_keys=True))
-        if purpose == "read":
+        if req.op == "promote":
             guard.cloud_target(doc, purpose)
         pin = preflight(ledger, doc, fleet, req)
         if ledger._remote() != ledger.head:
@@ -308,6 +325,10 @@ def main(stage):
                 req.recover,
                 expected,
                 store(),
+            )
+        elif stage == "rollback":
+            result = rollback.execute(
+                ledger, doc, fleet, run, req.key, req.previous, req.recover, expected
             )
         elif req.op == "verify-smoke":
             result = bind_public(ledger, doc, fleet, run, req, expected)

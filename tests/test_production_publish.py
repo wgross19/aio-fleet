@@ -3,7 +3,7 @@
 import os
 import shutil
 import subprocess
-from copy import deepcopy
+from copy import copy, deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +18,7 @@ from aio_fleet import production_publish as publish
 from aio_fleet import registry_transport as transport
 from aio_fleet import release_controller as control
 from aio_fleet import release_dispatch as dispatch
+from aio_fleet import release_rollback as rollback
 from aio_fleet.evidence_store import EvidenceStore
 from aio_fleet.journal import git, transaction
 from aio_fleet.promotion import Hold, immutable_tags
@@ -198,13 +199,23 @@ def test_interruption_preserves_single_signed_build(tmp_path, monkeypatch):
             endpoints[host] = transport.Endpoint(
                 local, "factory/approved", None, lambda: True
             )
+            endpoints[host].put_manifest(
+                f.source["floor"], endpoints[host].read("latest"), transport.INDEX
+            )
     else:
         with f.old[0].open(f.old[4], f.old[5]) as stream:
             raw = stream.read()
 
         class Memory:
             def __init__(self):
-                self.objects = {"latest": raw}
+                self.objects = {
+                    "latest": raw,
+                    f.source["floor"]: raw,
+                    **{
+                        "sha256:" + p.name: p.read_bytes()
+                        for p in (f.old[0].root / "objects").iterdir()
+                    },
+                }
 
             def read(self, tag):
                 return self.objects.get(tag)
@@ -215,6 +226,12 @@ def test_interruption_preserves_single_signed_build(tmp_path, monkeypatch):
             def verify_blob(self, path):
                 assert self.objects[path.name] == path.read_bytes()
 
+            def verify_object(self, key, size):
+                assert (
+                    len(self.objects[key]) == size
+                    and transport.digest(self.objects[key]) == key
+                )
+
             def put_manifest(self, tag, body, media):
                 self.objects[tag] = self.objects[transport.digest(body)] = body
 
@@ -223,21 +240,24 @@ def test_interruption_preserves_single_signed_build(tmp_path, monkeypatch):
     def endpoint(host, path, grants, guard):
         assert grants.app == APP
         assert path == ("dub19/" if host == transport.HOSTS[0] else "wgross19/") + APP
-        target = endpoints[host]
+        # Each anonymous and authenticated client owns its guard. They share
+        # only the backing registry (or the in-memory object map).
+        target = copy(endpoints[host])
         target.guard = guard
 
         def put(tag, body, media):
-            assert guard()
+            assert target.guard() and guard()
             target.put_manifest(tag, body, media)
             if media == transport.INDEX:
                 writes.append((host, tag))
-                if len(writes) == 7:
+                if len(writes) in (7, 9):
                     raise TimeoutError
 
         return SimpleNamespace(
             read=target.read,
             put_blob=target.put_blob,
             verify_blob=target.verify_blob,
+            verify_object=target.verify_object,
             put_manifest=put,
         )
 
@@ -274,6 +294,66 @@ def test_interruption_preserves_single_signed_build(tmp_path, monkeypatch):
         final["floor"] == f.source["floor"]
         and "smoke" not in final["active"]["records"]
     )
+
+    # A failed public smoke can restore only the pinned previous image.
+    monkeypatch.setattr(
+        rollback.listing, "prior_releases", lambda _repo: f.source["versions"]
+    )
+    monkeypatch.setattr(rollback.listing, "reader", lambda *a, **k: None)
+    monkeypatch.setattr(control, "http_json", lambda url: remote(id=45, head_sha=FLEET))
+
+    def withdraw(recovery=""):
+        ledger = Ledger(f.repo)
+        req = dispatch.Request(
+            APP, "rollback", f.key, recovery, None, None, None, previous=f.old[4]
+        )
+        approved = dispatch.preflight(ledger, f.config, FLEET, req)
+        return rollback.execute(
+            ledger, f.config, FLEET, f.run, f.key, f.old[4], recovery, approved
+        )
+
+    f.run = 45
+    with pytest.raises(TimeoutError):
+        withdraw()
+    partial = Ledger(f.repo)
+    records = partial.data["active"]["records"]
+    assert records["rollback"]["previous"] == f.old[4] and "restored" not in records
+    assert partial.data["writer"]["run"] == 45
+    assert [transport.digest(c.read("latest")) for c in endpoints.values()] == [
+        f.old[4],
+        f.index,
+    ]
+    with pytest.raises(Hold):
+        publish_now(partial, partial.head)
+    with pytest.raises(Hold):
+        dispatch.public.subject(partial, f.config, f.key)
+    f.run = 46
+    with pytest.raises(Hold):
+        withdraw()
+    assert "quarantined" in withdraw(partial.head)
+    f.run = 47
+    assert "quarantined" in withdraw()
+    settled = Ledger(f.repo)
+    assert settled.data["writer"] is None
+    assert (
+        settled.data["active"]["id"] == f.key
+        and settled.data["floor"] == final["floor"]
+    )
+    assert settled.data["closed"] == final["closed"]
+    assert settled.data["active"]["records"]["restored"] == dict.fromkeys(
+        ("ghcr", "dockerhub"), f.old[4]
+    )
+    assert writes[8:] == [(host, "latest") for host in transport.HOSTS]
+    for target in endpoints.values():
+        assert transport.digest(target.read("latest")) == f.old[4]
+        for tag in immutable_tags(f.state):
+            assert transport.digest(target.read(tag)) == f.index
+    with own(settled, run=48, attempt=1, fleet=FLEET, authorized=lambda: True) as owner:
+        assert not owner.approves(APP, f.key, tuple(f.row["envelope"]))
+        with pytest.raises(Hold):
+            owner.bind(f.key, "smoke", {"passed": True})
+        with pytest.raises(Hold):
+            settled.close(f.key, f.state)
 
 
 def test_ledger_and_pins_cannot_be_swapped(tmp_path, monkeypatch):

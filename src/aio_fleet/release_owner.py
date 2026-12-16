@@ -104,11 +104,21 @@ class Owner:
             "smoke",
             "github_release",
             "listing",
+            "rollback",
+            "restored",
         ):
             raise Hold("Unknown publication phase")
         if not isinstance(value, dict) or not value:
             raise Hold("Empty release binding")
         records = active.get("records", {})
+        if phase in {"rollback", "restored"}:
+            if (
+                not active.get("image")
+                or {"smoke", "github_release", "listing"} & records.keys()
+            ):
+                raise Hold("Rollback window closed")
+        elif {"rollback", "restored"} & records.keys():
+            raise Hold("Withdrawn reservation is quarantined")
         if phase in records:
             if transaction(records[phase]) != transaction(value):
                 raise Hold("Release binding differs")
@@ -120,6 +130,8 @@ class Owner:
             "smoke": "distribution",
             "github_release": "smoke",
             "listing": "github_release",
+            "rollback": "evidence",
+            "restored": "rollback",
         }.get(phase)
         if predecessor and predecessor not in records:
             raise Hold("Missing prior publication phase")
@@ -129,7 +141,10 @@ class Owner:
         active = self.ledger.data.get("active")
         if not active or app != self.ledger.repo.name or active["id"] != key:
             return False
-        record = active.get("records", {}).get("evidence", {})
+        records = active.get("records", {})
+        if {"rollback", "restored"} & records.keys():
+            return False
+        record = records.get("evidence", {})
         digest, size = pin
         return (
             isinstance(digest, str)

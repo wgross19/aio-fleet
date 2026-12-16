@@ -28,6 +28,8 @@ on:
       - .github/workflows/production-publish.yml
       - src/aio_fleet/production_publish.py
       - src/aio_fleet/release_dispatch.py
+      - src/aio_fleet/release_rollback.py
+      - tests/test_release_rollback.py
       - src/aio_fleet/release_controller.py
       - src/aio_fleet/release_origin.py
       - src/aio_fleet/release_api.py
@@ -67,3 +69,4 @@ jobs:
           python -m pytest -vv tests/test_promotion.py tests/test_publisher_probe.py
           tests/test_sealed_transfer.py tests/test_registry_transport.py
           tests/test_release_owner.py tests/test_release_chain.py tests/test_production_publish.py
+          tests/test_release_rollback.py

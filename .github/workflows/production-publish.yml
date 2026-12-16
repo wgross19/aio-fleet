@@ -13,7 +13,7 @@ on:
         required: true
         type: choice
         default: status
-        options: [status, inventory, catalog-check, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, release, catalog-pr, merge-catalog, finish, recover]
+        options: [status, inventory, catalog-check, rollback-check, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, release, catalog-pr, merge-catalog, finish, recover, rollback]
       reservation:
         description: Active release key from source-pr through finish
         type: string
@@ -35,6 +35,9 @@ on:
       recover:
         description: Exact reviewed ledger commit for a stopped writer
         type: string
+      rollback_to:
+        description: Exact previous latest digest for rollback only
+        type: string
 permissions:
   actions: read
   contents: read
@@ -48,6 +51,7 @@ env:
   SMOKE_RUN: ${{ inputs.smoke_run }}
   CATALOG_PR: ${{ inputs.catalog_pr }}
   RECOVERY_HEAD: ${{ inputs.recover }}
+  ROLLBACK_TO: ${{ inputs.rollback_to }}
   PYTHONPATH: src
   FLEET_ACTIVE_POLICY: ${{ vars.FLEET_ACTIVE_POLICY }}
 jobs:
@@ -76,7 +80,7 @@ jobs:
         run: python -P -m aio_fleet.release_dispatch preflight
   control:
     needs: preflight
-    if: inputs.operation != 'promote' && needs.preflight.outputs.pin != ''
+    if: inputs.operation != 'promote' && inputs.operation != 'rollback' && needs.preflight.outputs.pin != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release-control
@@ -164,3 +168,37 @@ jobs:
           unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           python -P -m aio_fleet.release_dispatch transfer
+  rollback:
+    needs: preflight
+    if: inputs.operation == 'rollback' && needs.preflight.outputs.pin != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: registry-publish
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      REVIEWED_HEAD: ${{ needs.preflight.outputs.head }}
+      REVIEWED_PIN: ${{ needs.preflight.outputs.pin }}
+    concurrency:
+      group: aio-fleet-publish-${{ inputs.app }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Verify both historical graphs and restore the previous latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET_LEDGER_PRIVATE_KEY: ${{ secrets.FLEET_LEDGER_PRIVATE_KEY }}
+          FLEET_DOCKERHUB_USERNAME: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
+          FLEET_DOCKERHUB_TOKEN: ${{ secrets.FLEET_DOCKERHUB_TOKEN }}
+        run: python -P -m aio_fleet.release_dispatch rollback
