@@ -12,6 +12,8 @@ from aio_fleet import release_api as api
 from aio_fleet import release_controller as control
 from aio_fleet import release_gate as guard
 from aio_fleet import release_origin as origin
+from aio_fleet import release_readback as public
+from aio_fleet import release_smoke as smoke
 from aio_fleet.evidence_store import EvidenceStore
 from aio_fleet.hosted_receipts import positive
 from aio_fleet.journal import transaction
@@ -27,11 +29,12 @@ from aio_fleet.release_owner import REPOSITORY, WORKFLOW
 from aio_fleet.upstream import http_json
 
 OBSERVE = {"status", "inventory"}
-VERSIONED = control.EDIT | {"bind-source", "promote"}
+VERSIONED = control.EDIT | {"bind-source", "promote", "verify-smoke"}
 PR_IDS = {
     "SOURCE_PR": {"merge-source", "release-pr", "merge-release", "bind-source"},
     "RELEASE_PR": {"merge-release", "bind-source"},
     "ARCHIVE_RUN": {"promote"},
+    "SMOKE_RUN": {"verify-smoke"},
 }
 
 
@@ -44,6 +47,7 @@ class Request:
     first: int | None
     second: int | None
     archive: int | None
+    smoke: int | None = None
 
 
 def request(env):
@@ -51,7 +55,7 @@ def request(env):
     key, recover = env["RESERVATION"], env["RECOVERY_HEAD"]
     if (
         app not in APPS
-        or op not in control.PREPARE | OBSERVE | {"promote"}
+        or op not in control.PREPARE | OBSERVE | VERSIONED
         or (not re.fullmatch("[0-9a-f]{64}", key) if op in VERSIONED else key != "")
         or (recover and (op in OBSERVE | {"bootstrap"} or not SHA.fullmatch(recover)))
         or (op == "recover" and not recover)
@@ -126,6 +130,10 @@ def summary(ledger, doc):
 
 def preflight(ledger, doc, fleet, req):
     fence(ledger, req)
+    if req.op == "verify-smoke":
+        record = public_record(ledger, doc, fleet, req)
+        print("Public pull evidence", record["run"]["id"], sorted(record["receipts"]))
+        return transaction(record)
     if req.op == "promote":
         publish.refresh(ledger, doc, req.key)
         row = publish.receipt(ledger, doc, fleet, req.key, req.archive)
@@ -169,6 +177,25 @@ def preflight(ledger, doc, fleet, req):
     if req.op == "bind-source":
         print("Verified release commit", prepared["state"]["main_sha"])
     return control.review_pin(prepared)
+
+
+def public_record(ledger, doc, fleet, req):
+    item = public.live(ledger, doc, req.key)
+    if "smoke" in ledger.data["active"]["records"]:
+        raise Hold("Public runtime already accepted")
+    return smoke.collect(ledger.repo, item, fleet, req.smoke)
+
+
+def bind_public(ledger, doc, fleet, run, req, expected):
+    item = public.subject(ledger, doc, req.key)
+    live = control.Authority(ledger.repo, "control", doc, fleet, run, item["source"])
+    with control.claim(ledger, live, req.recover) as owner:
+        record = public_record(ledger, doc, fleet, req)
+        if transaction(record) != expected or item != public.live(ledger, doc, req.key):
+            raise Hold("Reviewed public observation changed")
+        live.full()
+        owner.bind(req.key, "smoke", record)
+    return "Verified all public pulls at " + item["index"]
 
 
 def check_approval(ledger, req):
@@ -261,6 +288,8 @@ def main(stage):
                 expected,
                 store(),
             )
+        elif req.op == "verify-smoke":
+            result = bind_public(ledger, doc, fleet, run, req, expected)
         else:
             result = control.control(
                 ledger,
