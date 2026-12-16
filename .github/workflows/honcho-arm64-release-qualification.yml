@@ -147,6 +147,8 @@ jobs:
           python -m pip install --quiet pytest defusedxml
           python -m pip install --quiet -e '.[dev]'
 
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Prove native arm64 hosted runner and daemon
         run: |
           set -euo pipefail

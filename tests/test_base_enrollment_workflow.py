@@ -70,10 +70,11 @@ def test_writer_uses_only_the_verified_archive_and_rechecks_protection():
     rehearsal = yaml.safe_load(
         (ROOT / ".github/workflows/base-recovery.yml").read_text()
     )
-    assert prep[:5] == rehearsal["jobs"]["recover"]["steps"][:5]
+    assert prep[:6] == rehearsal["jobs"]["recover"]["steps"][:6]
+    assert prep[3]["run"] == "bash .github/scripts/public-container-reads.sh"
     assert prep[:3] == apply[:3]
     assert prep[0]["with"]["persist-credentials"] is False
-    assert len(prep) == 7 and len(apply) == 5
+    assert len(prep) == 8 and len(apply) == 5
     for step in prep + apply:
         assert "continue-on-error" not in step
         if "uses" in step:

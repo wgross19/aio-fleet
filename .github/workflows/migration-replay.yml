@@ -39,6 +39,8 @@ jobs:
           ref: ${{ matrix.sha }}
           path: baseline
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Build native baseline
         env:
           APP_SHA: ${{ matrix.sha }}

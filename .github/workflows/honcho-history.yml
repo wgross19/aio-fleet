@@ -24,5 +24,7 @@ jobs:
           ref: d9cdc943979421567f317d0c284e985e2763e4d4
           path: app
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - run: docker build -t honcho-replay:local app
       - run: python3 infra/runtime/honcho-history.py

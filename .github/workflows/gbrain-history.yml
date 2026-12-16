@@ -26,6 +26,8 @@ jobs:
           ref: 25c3b33e42f32854807ad340b2a870deda8e9e6c
           path: app
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - id: build
         run: docker build -t gbrain-replay:local -t restore:local app
       - name: Test first boot, scoped MCP and provider recovery

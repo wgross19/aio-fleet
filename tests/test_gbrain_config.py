@@ -245,6 +245,7 @@ def test_native_gate_uses_one_build_for_every_stage():
     assert re.fullmatch("[a-f0-9]{40}", checkout[1]["with"]["ref"])
     commands = [s["run"] for s in job["steps"] if "run" in s]
     assert commands == [
+        "bash .github/scripts/public-container-reads.sh",
         "docker build -t gbrain-replay:local -t restore:local app",
         "python3 infra/runtime/gbrain_config.py",
         "python3 infra/runtime/stateful.py",

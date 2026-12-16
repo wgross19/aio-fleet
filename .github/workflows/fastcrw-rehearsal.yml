@@ -25,6 +25,8 @@ jobs:
           ref: 831cdc482279f42e6bebb883c396e6967a43dc29
           path: app
           persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Verify source and build once for the entire exercise
         run: |
           set -euo pipefail

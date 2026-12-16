@@ -266,6 +266,13 @@ separate deployment approvals. It cannot make a package public.
 
 ## Isolated application rehearsal
 
+Public-image tests start with an empty Docker and Skopeo configuration in
+a private runner directory. The [shared setup](../.github/scripts/public-container-reads.sh)
+runs from the Fleet checkout. Jobs with only an app or a sparse checkout
+use the same inline commands. Keep publishing tokens out of those jobs.
+If anonymous reads fail, check the affected registry and wait for service
+recovery before a fresh qualification. Preserve the original failed run.
+
 [Native archive rehearsal](../.github/workflows/candidate-rehearsal.yml)
 uses the same pinned app revisions as the historical upgrade exercises.
 Each builder has read-only repository access, no registry login and no

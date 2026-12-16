@@ -45,6 +45,8 @@ jobs:
       - name: Install hash-pinned runtime only
         run: >-
           python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Isolate public container reads from runner credentials
+        run: bash .github/scripts/public-container-reads.sh
       - name: Recover the pinned public OCI graph without a login
         run: |
           set -euo pipefail
