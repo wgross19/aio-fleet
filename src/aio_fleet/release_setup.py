@@ -14,7 +14,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from aio_fleet import release_gate as gate
-from aio_fleet.archive_stack import ROLES
 from aio_fleet.hosted_receipts import positive
 from aio_fleet.journal import transaction
 from aio_fleet.promotion import Hold
@@ -32,11 +31,10 @@ ARCHIVE = "FLEET_ARCHIVE_CONFIG"
 HUB = {"FLEET_DOCKERHUB_USERNAME", "FLEET_DOCKERHUB_TOKEN"}
 PLACEMENT = {
     gate.CONTROL: {LEDGER},
-    ROLES["ingest"]: {ARCHIVE},
-    ROLES["restore"]: {ARCHIVE},
-    ROLES["read"]: {LEDGER, ARCHIVE, *HUB},
+    "registry-publish": {LEDGER, *HUB},
 }
-ISOLATED = set.union(*PLACEMENT.values())
+# Reject obsolete archive credentials even in retired environments.
+ISOLATED = set.union(*PLACEMENT.values()) | {ARCHIVE}
 LEGACY_HUB = {
     "DOCKERHUB_PUBLISH_TOKEN",
     "DOCKERHUB_DELETE_TOKEN",
@@ -65,7 +63,9 @@ def render(app_id, directory):
     rules = gate.rule_plans(app_id)
     entries = {
         **rules,
-        **{name: environment_plan() for name in PLACEMENT if name != ROLES["read"]},
+        **{
+            name: environment_plan() for name in PLACEMENT if name != "registry-publish"
+        },
     }
     directory.mkdir(mode=0o700)
     for name, data in entries.items():
@@ -239,7 +239,7 @@ def inspect(doc, read=get):
     ):
         raise Hold("Local channel policy differs from Fleet main")
     config = doc["controller"]
-    archive = doc["archive"]
+    gate.check_storage(doc)
     issues = []
     if config:
         if not positive(config["installation"]):
@@ -249,29 +249,9 @@ def inspect(doc, read=get):
             gate.rules(app, doc, read)
     else:
         issues.append("ledger-controller-unconfigured")
-    if not archive:
-        issues.append("archive-unconfigured")
-    if not doc["attestor"]:
-        issues.append("attestor-unconfigured")
-    else:
-        gate.check_key(doc["attestor"])
-    local = gate.single_host(doc)
-    if (
-        archive
-        and not local
-        and (
-            set(archive) != {"ingest", "restore", "policy"}
-            or not re.fullmatch("[0-9a-f]{64}", archive["policy"])
-        )
-    ):
-        raise Hold("Invalid archive configuration")
-    identifiers = {ROLES["read"]: gate.REGISTRY}
+    identifiers = {"registry-publish": gate.REGISTRY}
     if config:
         identifiers[gate.CONTROL] = positive(config["environment"])
-    if archive:
-        identifiers.update(
-            {ROLES[k]: positive(archive[k]) for k in ("ingest", "restore")}
-        )
     if len(set(identifiers.values())) != len(identifiers):
         raise Hold("Shared deployment environment")
     repo_secrets = page(read, "/actions/secrets", "secrets")
@@ -310,12 +290,7 @@ def inspect(doc, read=get):
         if identifier != identifiers.get(name, identifier):
             raise Hold("Unexpected environment ID")
         gate.environment(name, identifier, read=read)
-        if local and ARCHIVE in assigned:
-            raise Hold("Remove cloud configuration before adopting local storage")
-        # With no archive selected, report the missing policy. Do not direct
-        # an operator to provision cloud credentials for a future local route.
-        required = PLACEMENT[name] - ({ARCHIVE} if local or archive is None else set())
-        missing = sorted(required - assigned)
+        missing = sorted(PLACEMENT[name] - assigned)
         if missing:
             issues.append("missing-protected-configuration/" + name)
         results[name] = {
@@ -326,7 +301,7 @@ def inspect(doc, read=get):
         }
     for name in sorted(PLACEMENT.keys() - results.keys()):
         issues.append("missing-environment/" + name)
-    if ROLES["read"] not in results:
+    if "registry-publish" not in results:
         raise Hold("Existing publishing environment missing")
     if legacy_present:
         issues.append("legacy-docker-credentials-still-present")

@@ -30,6 +30,9 @@ def inputs(op):
     return {
         "OPERATION": op,
         "APP": APP,
+        "QUALIFICATION": json.dumps({"build_run": "123", "reservation": KEY})
+        if op == "promote"
+        else "",
         "RESERVATION": KEY if op in rd.VERSIONED else "",
         "RECOVERY_HEAD": BASE if op == "recover" else "",
         "ROLLBACK_TO": PREVIOUS if op == "rollback" else "",
@@ -74,17 +77,13 @@ def test_permissions_and_input_contract():
         }
         assert "needs.preflight.outputs.pin != ''" in job["if"]
         for step in job["steps"][:-1]:
-            if name == "promote" and step.get("run", "").endswith(
-                ("release_dispatch access", "release_dispatch restore")
-            ):
-                assert step["env"] == {
-                    "GH_TOKEN": "${{ github.token }}",
-                    "FLEET_ARCHIVE_CONFIG": "${{ secrets.FLEET_ARCHIVE_CONFIG }}",
-                }
-            else:
-                assert "secrets." not in str(step)
-    assert "vars.FLEET_ARCHIVE_CONFIG" not in text
-    assert text.count("secrets.FLEET_ARCHIVE_CONFIG") == 2
+            assert "secrets." not in str(step)
+    assert all(
+        word not in text
+        for word in ("ARCHIVE_CONFIG", "aws", "id-token", "archive_run", "nas-receipt")
+    )
+    assert jobs["promote"]["steps"][-2]["run"].endswith("release_dispatch stage")
+    assert jobs["promote"]["steps"][-2]["env"] == {"GH_TOKEN": "${{ github.token }}"}
     for job in jobs.values():
         assert job["steps"][0]["with"] == {"persist-credentials": False}
         assert "--require-hashes" in job["steps"][2]["run"]
@@ -100,13 +99,9 @@ def test_permissions_and_input_contract():
     assert jobs["promote"]["permissions"] == {
         **doc["permissions"],
         "packages": "write",
-        "id-token": "write",
     }
     step = jobs["promote"]["steps"][-1]
-    assert (
-        "unset AWS_ACCESS_KEY_ID" in step["run"]
-        and "unset ACTIONS_ID_TOKEN" in step["run"]
-    )
+    assert step["run"].endswith("release_dispatch transfer")
     assert set(step["env"]) == {
         "GH_TOKEN",
         "FLEET_LEDGER_PRIVATE_KEY",
@@ -133,6 +128,7 @@ def test_selector_contract(op):
         "APP",
         "OPERATION",
         "RESERVATION",
+        "QUALIFICATION",
         *rd.PR_IDS,
         "RECOVERY_HEAD",
         "ROLLBACK_TO",

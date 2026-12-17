@@ -10,7 +10,12 @@ approval agree. Keep that gate during qualification.
 
 Read the [application checklist](release-readiness.md) and inspect [the current routes](../production.json). Only `sealed` uses this promotion sequence. A `legacy` entry leaves the existing protected path in place. A `hold` prevents publication while validation continues. Status and trial results do not certify a public update.
 
-Choose one archive policy for all sealed channels. The [Unraid route](unraid-archive.md) stages the original native artifacts locally and requires a separate signed recovery plus an exact replay on GitHub. The [locked cloud route](../infra/archive/README.md) requires verified recovery in a second account. A post-publication image copy alone cannot qualify either route. Leave publication inactive if the selected controls are unavailable. Never expose the NAS to a runner.
+Fleet keeps candidates and native observations in GitHub Actions for seven days.
+The owner reviews measurements and artifact identities before promotion. After
+closure the existing hourly [SeaweedFS job](unraid-archive.md) backs up the
+last three published releases per app, including the current release. There
+is no independent pre-publication backup. No hosted runner needs archive
+access, AWS credentials or offline signing keys.
 
 ## Prepare and inspect GitHub controls
 
@@ -19,16 +24,15 @@ the installation to Fleet, with Contents write, mandatory metadata read,
 no webhook, no workflow administration and no access to the application
 or catalog repositories. Verify the installation selection in GitHub. The
 controller requests a single-repository token and checks its permissions.
-Keep the independent attestor private key outside this installation.
 
-From a trusted Fleet checkout, generate five proposed JSON files in a
+From a trusted Fleet checkout, generate three proposed JSON files in a
 new private directory. Use the numeric App ID, not its installation ID.
 
 ```sh
 PYTHONPATH=src python -P -m aio_fleet.release_setup plan "$LEDGER_APP_ID" "$NEW_DIRECTORY"
 ```
 
-The three environment files propose the protected reviewer gates. The
+The environment file proposes the release-control reviewer gate. The
 two [ruleset](https://docs.github.com/en/rest/repos/rules) files restrict
 creation and updates of the three named ledger branches to the dedicated
 App. The history ruleset forbids force pushes and deletion with no bypass.
@@ -65,14 +69,13 @@ the checked-out policy against Fleet main, effective checks and issuers,
 immutable OIDC subject format, environment gates and credential names. It
 requires complete bypass lists, which GitHub hides from read-only workflow
 tokens. It never reads secret values. Missing settings can be listed even
-when the command succeeds. Until an archive is selected, the report records
-`archive-unconfigured` without requesting cloud credentials. With a sealed
+when the command succeeds. With a sealed
 channel the command exits unsuccessfully on unresolved credential placement,
 missing protected environments, or pending or unverifiable legacy writers.
 The runtime also checks the ledger rules and any visible bypasses. Use the
 owner inspection to verify the full lists before activation and after changes.
 An empty list alone cannot authorize a release.
-The selected recovery drill, installer access, catalog validation, package permissions,
+The published-image recovery check, installer access, catalog validation, package permissions,
 independent qualification and owner approvals remain separate checks.
 
 ## Prepare one application
@@ -81,14 +84,10 @@ independent qualification and owner approvals remain separate checks.
    previous releases, the additional manually shipped versions and the
    activation hash. The first selection includes the prior shipment day
    to capture upgrades published later that day. Keep the reviewed hash.
-2. For [Unraid](unraid-archive.md), verify the local storage path, isolated
-   reader and both signing authorities. Keep `FLEET_ARCHIVE_CONFIG` absent.
-   For [locked cloud recovery](../infra/archive/README.md), use separate
-   accounts. Only the cloud route places the same reviewed JSON in
-   `FLEET_ARCHIVE_CONFIG` in the three cloud-access environments. Pin the
-   selected archive policy hash and test it before activation.
-3. Set up protected environments `archive-ingest`, `archive-recovery`,
-   `release-control` and the existing `registry-publish`. Each needs the
+2. Verify the hourly [SeaweedFS archive](unraid-archive.md) is healthy and
+   confirm restoration of a retained image. Keep archive credentials and
+   encryption material on Unraid. Reject obsolete archive secrets in Fleet.
+3. Protect `release-control` and the existing `registry-publish`. Each needs the
    owner as sole required reviewer, self-approval allowed, protected branches
    only and administrator bypass disabled. Reserve a new GitHub App with
    Contents write on Fleet only. Restrict creation and updates of
@@ -114,12 +113,9 @@ independent qualification and owner approvals remain separate checks.
    Older checkouts and independent registry clients are outside this guard.
    Remove their write access before enabling a replacement channel.
 6. Review a second change setting that route to `sealed` with `activation`
-   from the inventory. Set `archive.policy` to the approved fingerprint. Set
-   `archive.ingest` and `archive.restore` to the numeric environment IDs.
-   Unraid also requires `archive.kind` and `archive.recovery_key`. Set `controller` to numeric
-   `app`, `installation`, `environment`, `ledger_rule` and `history_rule`
-   IDs. Set `attestor` to an independently controlled Ed25519 public key
-   without a comment. Keep its private key outside GitHub. Only after
+   from the inventory. Retain the reviewed `storage` settings. Set `controller`
+   to numeric `app`, `installation`, `environment`, `ledger_rule` and `history_rule`
+   IDs. Use the release-control environment ID. Only after
    reviewing the whole policy and qualifying the live infrastructure,
    set `FLEET_ACTIVE_POLICY` to the SHA-256 of the canonical policy.
    Obtain it with the following command from the trusted Fleet checkout.
@@ -176,50 +172,44 @@ skopeo inspect --raw "oci:$PACKET/candidate:sealed" | sha256sum
 Use a fresh isolated test host for each supported architecture. Verify its
 runtime image ID against the configuration digest for that platform. Keep
 the layout, original ZIPs under `evidence/`, form and output together until
-backup recovery passes. Never load the prior build into a user's container.
+the new published backup has been verified. Never load the prior build into a user's container.
 If collection stops, discard the incomplete packet and use a new directory.
 
 Exercise the exact images using disposable data and the historical templates.
 Record real measurements and independent evidence hashes in a copy of
 `form.json`. Never put secrets, database content or private diagnostic details
 in this form. Review the candidate digests, signed source, field results and
-recovery observations before signing.
+recovery observations before requesting owner approval.
 
 Use the literal value `passed` only for checks that actually passed.
 For each receipt use the SHA-256 of the independent evidence, prefixed
 with `sha256:`. Retain private supporting records separately. Enter
-`measured_at` with an explicit time zone after the build finishes. Ingest
+`measured_at` with an explicit time zone after the build finishes. Start promotion
 within 72 hours of that observation and before build artifacts expire.
 Use integer workload counters, at least two concurrent requests, nonzero
 records and peak usage, and zero errors. A passing small synthetic trial
 cannot substitute for representative measurements.
 
-```bash
-python -P -m aio_fleet.field_evidence filled.json --output request
-ssh-keygen -Y sign -f "$OFFLINE_KEY" -n aio-fleet-release-v1 request
-python -P -m aio_fleet.field_evidence request --signature request.sig --output signed.json
-```
+For `promote` supply the app, reservation and **qualification** as the completed
+public form in compact JSON. The form contains the original `build_run`.
+To prepare the input locally, run `jq -c . filled.json`. Inspect every field
+for disclosure. Keep raw measurements and private logs out of workflow inputs.
+Use the original field report on retries. No archive run or signature is needed.
 
-For **Unraid**, follow [collection and signed readback](unraid-archive.md#collect-and-recover)
-and dispatch [Review local archive recovery](../.github/workflows/nas-receipt.yml).
-The hosted jobs verify signatures and replay the exact original Actions
-artifacts. They have no access to local storage.
-
-For **locked cloud storage**, use the [archive workflow](../.github/workflows/archive-release.yml) with the
-app, reservation, build run ID and compact signed JSON. Review the separate
-ingest and recovery approvals. Require success on the complete replica
-restore. Retain the verified custody receipt independently of GitHub. It
-pins both the inventory and the backup version set. Each inventory includes
-the candidate and the exact image previously served on `latest`. An absent
-or untested predecessor stops ingestion. See [independent recovery](../infra/archive/README.md#independent-recovery)
-for offline export.
-
-For `promote`, enter the reservation and that archive run ID. Check
-the inventory, proof and envelope digests in preflight. The registry job
-reconstructs the approved inventory from the original run for Unraid or
-from primary storage for the cloud route. It verifies the graph and signed
-evidence, takes ownership, binds the build and publishes the exact bytes. No
-release is closed by transfer alone.
+1. Read the preflight output. Check the owner-dispatched first attempt of
+   `qualified-build.yml`, Fleet revision, app source, run ID, artifact IDs,
+   digests, target index and predecessor. Check the report hash against
+   `PYTHONPATH=src python -P -c 'import json,sys; from aio_fleet.journal import transaction; print(transaction(json.load(sys.stdin)))' < filled.json`.
+   Compare each result with independent observations. GitHub authenticates
+   the reviewer. It cannot independently establish what happened on a test host.
+2. Review the ledger head and pin before approving `registry-publish`. The job
+   downloads the original ZIPs again, validates them and both previous public
+   images, and requires the same inventory hash. It rehashes staged content
+   and checks live artifact identities before distribution. It never executes
+   app code with publishing credentials.
+3. The writer binds the exact build and evidence to the ledger, then transfers
+   the verified graph. A successful transfer still needs public smoke, listing,
+   closure and a [backup rotation check](unraid-archive.md#close-and-rotate).
 
 ## Verify public service
 
@@ -283,14 +273,14 @@ If the stopped writer is still present, supply its exact ledger head as
 requires proof the old run stopped. Use the standalone `recover` operation
 to clear a stopped owner whose transition already took effect. This keeps
 all bindings intact. Never delete or reset the ledger. After any partial
-promotion, use the original archive ID and the original reservation.
-The first promotion claim records the verified build and its recovery
-receipt in the same ledger commit. If the response was lost, verify that
-binding and resume with the original inputs. Never sign a substitute build
-to clear a stopped writer.
-The Unraid route requires those original native ZIPs to remain available
-for hosted replay. If they expire, preserve the local copy, leave the
-reservation held and review independent recovery before continuing.
+promotion, use the original reservation and identical completed form.
+The first writer claim binds the complete receipt, including build identity,
+artifact IDs, report hash and inventory. A lost acknowledgement cannot
+authorize a different build. Preserve the packet and verify the binding.
+If artifacts expire, disappear or change, promotion stops. Before any claim,
+a new qualified run needs fresh evidence and approval. Once bound, hold the
+reservation for incident review. Never substitute a rebuild, a local ZIP or
+a published backup. If eligible, review withdrawal separately.
 If an immutable tag conflicts, stop for investigation. The two independent
 registries cannot provide an atomic cross-registry update.
 
@@ -302,8 +292,9 @@ historical version or manual source tag. It rehashes every child manifest,
 config and layer from both registries, including attached attestations.
 It reconstructs a local OCI layout from retained bytes and discards that
 temporary copy. Registry reads prove availability at the time of observation
-only. Before promotion, the release archive independently retains and
-verifies this graph against the operator's signed upgrade observations.
+only. Before promotion the controller verifies both public predecessors and
+retains the tested graph on the temporary runner. Withdrawal still depends
+on the original immutable public graph being available.
 
 An interrupted promotion can usually resume. If the release must be
 withdrawn after a partial move or failed public smoke, stop forward work.

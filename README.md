@@ -55,6 +55,6 @@ Example request for a new package
 - **Package a new app** with [onboarding](docs/onboarding.md) and the [worked starter example](skills/unraid-aio-fleet/references/new-app.md).
 - **Change CI or diagnose a run** with [AGENTS.md](AGENTS.md), the [architecture](docs/architecture.md), [operator guide](docs/fleet-operations.md) and [required checks](docs/required-checks.md).
 - **Review an update** with the [release model](docs/release-model.md), [readiness checklist](docs/release-readiness.md) and [distribution evidence](docs/distribution.md).
-- **Investigate recovery** using the [single-host archive](docs/unraid-archive.md), [separate cloud option](infra/archive/README.md) or [shared base recovery](docs/base-enrollment.md) as appropriate. An image archive cannot restore a user's database.
+- **Investigate recovery** using the [Unraid archive](docs/unraid-archive.md) or [shared base procedure](docs/base-enrollment.md). Protected promotion uses seven-day GitHub Actions artifacts. The hourly SeaweedFS job retains the last three published releases per app, including the current version. An image archive cannot restore a user's database.
 
 Report an app-specific problem in the application repository. For a Fleet problem, include the public commit, workflow, failed step and sanitized reproduction. Keep secrets, saved user XML and private installation details out of issues.

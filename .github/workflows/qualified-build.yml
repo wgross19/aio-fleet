@@ -180,5 +180,5 @@ jobs:
         with:
           name: observation-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}-${{ matrix.arch }}
           path: native.json
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error

@@ -163,7 +163,7 @@ def test_release_token_and_revoke(monkeypatch):
     assert len(calls) == 2 and calls[-1] == (token, "DELETE", "/installation/token")
 
 
-def test_signed_build_to_publication_and_next_floor(tmp_path, monkeypatch):
+def test_approved_build_to_publication_and_next_floor(tmp_path, monkeypatch):
     f = distributed(tmp_path, monkeypatch)
     monkeypatch.setattr(rl.public, "observe", lambda *a: None)
     req = lambda op: dispatch.Request(

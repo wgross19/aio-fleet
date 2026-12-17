@@ -5,7 +5,11 @@
     "gbrain-aio": {"route": "legacy"},
     "honcho-aio": {"route": "legacy"}
   },
-  "archive": null,
-  "attestor": null,
+  "storage": {
+    "staging": "github-actions",
+    "retention_days": 7,
+    "backup": "seaweedfs",
+    "releases_per_app": 3
+  },
   "controller": null
 }

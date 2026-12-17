@@ -89,7 +89,7 @@ def fixture(doc):
         root = "/environments/" + name
         data[root] = {**deepcopy(defaults), "id": key, "name": name}
         data[root + "/secrets?per_page=100"] = page(
-            "secrets", [{"name": s} for s in sorted(setup.PLACEMENT[name])]
+            "secrets", [{"name": s} for s in sorted(setup.PLACEMENT.get(name, set()))]
         )
         data[root + "/variables?per_page=100"] = page("variables", [])
     data["/environments?per_page=100"] = page("environments", rows)
@@ -111,8 +111,6 @@ def test_local_plan_is_data_only(tmp_path, monkeypatch):
     files = {p.stem: json.loads(p.read_text()) for p in dest.glob("*.json")}
     assert set(files) == {
         "release-control",
-        "archive-ingest",
-        "archive-recovery",
         "ledger_rule",
         "history_rule",
     }
@@ -215,9 +213,8 @@ def test_full_owner_snapshot(fault):
 def test_unconfigured_report_and_no_unrelated_data():
     doc = {
         "schema": 1,
-        "archive": None,
+        "storage": settings()["storage"],
         "controller": None,
-        "attestor": None,
         "channels": {app: {"route": "legacy"} for app in setup.APPS},
     }
     data = fixture(doc)
@@ -237,9 +234,9 @@ def test_unconfigured_report_and_no_unrelated_data():
         setup.ARCHIVE not in result["environments"]["registry-publish"]["missing_names"]
     )
     assert {
-        "missing-environment/archive-ingest",
+        "missing-environment/release-control",
         "legacy-docker-credentials-still-present",
-        "archive-unconfigured",
+        "ledger-controller-unconfigured",
         "missing-protected-configuration/registry-publish",
     } <= set(result["configuration_findings"])
     assert "sensitive" not in str(result) and "OTHER_PRIVATE_NAME" not in str(result)
@@ -519,7 +516,7 @@ def test_old_completed_checks_cannot_substitute_for_publisher_matrix(job):
     [
         "legacy-docker-credentials-still-present",
         "missing-protected-configuration/registry-publish",
-        "missing-environment/archive-ingest",
+        "missing-environment/release-control",
         "editor-identity-unconfigured",
         "legacy-publisher-drain-unverified",
         "legacy-publisher-pending/honcho-aio",

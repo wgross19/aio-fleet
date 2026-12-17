@@ -1,9 +1,4 @@
-"""Create-only, content-addressed S3 escrow and version-specific full recovery.
-
-Only the protected ingest job may append. Registry workers read from primary.
-The independent restore job reads only the replica. Object keys and destinations
-are derived here. The CLI gets an isolated environment and no registry secrets.
-"""
+"""Inactive S3 example and historical evidence reader. No controller integration."""
 
 import argparse
 import base64
@@ -16,19 +11,24 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from aio_fleet import previous_image
-from aio_fleet.archive_audit import MAX_TAR
 from aio_fleet.archive_stack import PREFIX, REPLICATOR, role_name, validate
 from aio_fleet.evidence_store import EvidenceStore, _canonical
 from aio_fleet.field_evidence import verify_retained
 from aio_fleet.manifest import load_manifest
 from aio_fleet.promotion import Hold
-from aio_fleet.public_release import DIGEST, decide
+from aio_fleet.public_release import DIGEST
 from aio_fleet.publisher_policy import APPS
 from aio_fleet.qualified_transfer import digest
-from aio_fleet.sealed_transfer import _graph, _unique, recover
-
-LIMIT = 512 * 1024
-MAX_BUNDLE = 24 * 1024**3
+from aio_fleet.release_bundle import (
+    LIMIT,
+    _check_inventory,
+    _pin,
+    check_reservation,
+    inventory,
+    verify_bundle,
+)
+from aio_fleet.release_bundle import document as _document
+from aio_fleet.sealed_transfer import _graph, _unique
 
 
 def command(region, service, operation, *args, output=None, creating=False):
@@ -78,26 +78,8 @@ def command(region, service, operation, *args, output=None, creating=False):
     return json.loads(result.stdout, object_pairs_hook=_unique)
 
 
-def _pin(pair, maximum=MAX_TAR):
-    if (
-        not isinstance(pair, (list, tuple))
-        or len(pair) != 2
-        or not isinstance(pair[0], str)
-        or not DIGEST.fullmatch(pair[0])
-        or type(pair[1]) is not int
-        or not 0 < pair[1] <= maximum
-    ):
-        raise Hold("Invalid archive object")
-    return tuple(pair)
-
-
 def _route(app, key):
-    if (
-        app not in APPS
-        or not isinstance(key, str)
-        or not re.fullmatch("[a-f0-9]{64}", key)
-    ):
-        raise Hold("Invalid archive reservation")
+    check_reservation(app, key)
     return f"{PREFIX}{app}/{key}/"
 
 
@@ -276,95 +258,8 @@ class Vault:
             raise Hold("Unexpected archive object path")
 
 
-def _document(store, pin, limit=LIMIT):
-    with store.open(*_pin(pin, limit)) as stream:
-        raw = stream.read()
-    result = json.loads(raw, object_pairs_hook=_unique)
-    if _canonical(result) != raw:
-        raise Hold("Expected canonical archive metadata")
-    return result
-
-
-def _check_inventory(data, repo, key, policy):
-    _route(repo.name, key)
-    if (
-        set(data)
-        != {"format", "repo", "reservation", "policy", "envelope", "proof", "objects"}
-        or data["format"] != "fleet-archive-v2"
-        or data["repo"] != repo.github_repo
-        or data["reservation"] != key
-        or data["policy"] != policy
-        or not isinstance(data["objects"], list)
-        or not 1 <= len(data["objects"]) <= 2200
-    ):
-        raise Hold("Inventory is for another release, policy or schema")
-    pins = [_pin(x) for x in data["objects"]]
-    if (
-        pins != sorted(pins)
-        or len({p[0] for p in pins}) != len(pins)
-        or sum(n for _, n in pins) > MAX_BUNDLE
-        or _pin(data["proof"], LIMIT) not in pins
-        or _pin(data["envelope"], LIMIT) not in pins
-    ):
-        raise Hold("Duplicate, oversized or incomplete inventory")
-    return pins
-
-
-def verify_bundle(store, repo, key, data, policy):
-    """Verify the graph and every retained artifact independently of S3 metadata."""
-    pins = _check_inventory(data, repo, key, policy)
-    for pin in pins:
-        store.verify(*pin)
-    envelope = _document(store, data["envelope"])
-    proof = _document(store, data["proof"])
-    state = envelope["qualification"]
-    if (
-        envelope["reservation"] != key
-        or envelope["scope"] != "production"
-        or envelope["repo"] != repo.github_repo
-        or decide(repo, state).action != "stage_dockerhub"
-        or proof["reservation"] != key
-        or proof["repo"] != repo.github_repo
-        or proof["index"] != envelope["index"]
-        or proof["build_run"] != envelope["build_run"]
-        or not proof["artifacts"]
-    ):
-        raise Hold("Archive proof or qualification mismatch")
-    expected = {_pin(data["envelope"]), _pin(data["proof"])}
-    expected.update(previous_image.from_bundle(store, envelope, proof, pins))
-    expected.update(_pin(pair) for pair in proof["artifacts"].values())
-    with recover(
-        store,
-        repo.name,
-        state["main_sha"],
-        envelope["build_run"],
-        envelope["index"],
-        envelope["size"],
-        state["candidate"],
-    ) as (layout, _, _):
-        expected.update(
-            ("sha256:" + p.name, p.stat().st_size)
-            for p in (layout / "blobs/sha256").iterdir()
-        )
-    if sorted(expected) != pins:
-        raise Hold("Inventory does not match the exact release contents")
-    return envelope, proof
-
-
 def save(vault, store, repo, key, envelope, proof, pins):
-    data = {
-        "format": "fleet-archive-v2",
-        "repo": repo.github_repo,
-        "reservation": key,
-        "policy": vault.policy,
-        "envelope": list(envelope),
-        "proof": list(proof),
-        "objects": [
-            list(pair) for pair in sorted({_pin(p) for p in [envelope, proof, *pins]})
-        ],
-    }
-    verify_bundle(store, repo, key, data, vault.policy)
-    root = _pin(store.receipt(data), LIMIT)
+    data, root = inventory(store, repo, key, envelope, proof, pins, vault.policy)
     for pin in data["objects"]:
         vault.append(store, repo.name, key, pin)
     # A failed upload cannot issue a receipt. Retry the identical inventory.

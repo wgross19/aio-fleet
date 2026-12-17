@@ -52,7 +52,7 @@ def distributed(ledger, doc, key):
         or evidence["reservation"] != key
         or evidence["app"] != repo.name
         or evidence["source"] != transaction(source)
-        or evidence["policy"] != doc["archive"]["policy"]
+        or evidence["policy"] != transaction(doc["storage"])
         or sorted(active["verified"])
         != sorted(r + "/" + tag for r in REGISTRIES for tag in (*tags, "latest"))
         or not DIGEST.fullmatch(image["index"])

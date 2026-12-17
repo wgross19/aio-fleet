@@ -6,8 +6,8 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from aio_fleet import nas_release
 from aio_fleet import production_publish as publish
 from aio_fleet import release_api as api
 from aio_fleet import release_controller as control
@@ -20,7 +20,6 @@ from aio_fleet import release_smoke as smoke
 from aio_fleet.evidence_store import EvidenceStore
 from aio_fleet.hosted_receipts import positive
 from aio_fleet.journal import transaction
-from aio_fleet.locked_archive import Vault
 from aio_fleet.manifest import load_manifest
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, SHA
@@ -29,6 +28,7 @@ from aio_fleet.release_build import policy
 from aio_fleet.release_ledger import Ledger
 from aio_fleet.release_owner import WORKFLOW
 from aio_fleet.release_setup import legacy_queue
+from aio_fleet.sealed_transfer import _unique
 from aio_fleet.upstream import http_json
 
 OBSERVE = {"status", "inventory", "catalog-check", "rollback-check"}
@@ -40,7 +40,6 @@ VERSIONED = (
 PR_IDS = {
     "SOURCE_PR": {"merge-source", "release-pr", "merge-release", "bind-source"},
     "RELEASE_PR": {"merge-release", "bind-source"},
-    "ARCHIVE_RUN": {"promote"},
     "SMOKE_RUN": {"verify-smoke"},
     "CATALOG_PR": {"merge-catalog", "finish"},
 }
@@ -54,7 +53,7 @@ class Request:
     recover: str
     first: int | None
     second: int | None
-    archive: int | None
+    report: dict | None
     smoke: int | None = None
     catalog: int | None = None
     previous: str = ""
@@ -73,18 +72,47 @@ def request(env):
         or (op == "recover" and not recover)
     ):
         raise Hold("Unexpected channel, operation, reservation or recovery commit")
-    ids = []
+    raw = env.get("QUALIFICATION", "")
+    report = None
+    if op == "promote":
+        if not raw or len(raw.encode()) > 48000:
+            raise Hold("Missing or oversized public qualification")
+        try:
+            report = json.loads(raw, object_pairs_hook=_unique)
+        except ValueError:
+            raise Hold("Expected compact qualification JSON") from None
+        if (
+            not isinstance(report, dict)
+            or not isinstance(report.get("build_run"), str)
+            or not re.fullmatch("[1-9][0-9]{0,18}", report["build_run"])
+            or report.get("reservation") != key
+        ):
+            raise Hold("Expected qualification for this reservation and build")
+    elif raw:
+        raise Hold("Unexpected qualification")
+    ids = {}
     for name, required in PR_IDS.items():
         value = env[name]
         if op in required:
             if not re.fullmatch("[1-9][0-9]{0,18}", value):
                 raise Hold("Required positive " + name)
-            ids.append(positive(int(value)))
+            ids[name] = positive(int(value))
         elif value:
             raise Hold("Unexpected " + name)
         else:
-            ids.append(None)
-    return Request(app, op, key, recover, *ids, previous=previous)
+            ids[name] = None
+    return Request(
+        app,
+        op,
+        key,
+        recover,
+        first=ids["SOURCE_PR"],
+        second=ids["RELEASE_PR"],
+        report=report,
+        smoke=ids["SMOKE_RUN"],
+        catalog=ids["CATALOG_PR"],
+        previous=previous,
+    )
 
 
 def drained(app, read=http_json):
@@ -143,23 +171,18 @@ def preflight(ledger, doc, fleet, req):
         return transaction(record)
     if req.op == "promote":
         publish.refresh(ledger, doc, req.key)
-        row = publish.receipt(ledger, doc, fleet, req.key, req.archive)
+        with TemporaryDirectory() as tmp:
+            row = publish.receipt(
+                EvidenceStore(Path(tmp) / "review"),
+                ledger,
+                doc,
+                fleet,
+                req.key,
+                req.report,
+            )
         print(
-            "Restore only",
-            json.dumps(
-                {
-                    k: row[k]
-                    for k in (
-                        "build",
-                        "archive",
-                        "inventory",
-                        "envelope",
-                        "proof",
-                        "objects",
-                    )
-                },
-                sort_keys=True,
-            ),
+            "Review native artifacts and field evidence",
+            json.dumps(row, sort_keys=True),
         )
         return transaction(row)
     prepared = control.inspect(ledger, doc, req.op, req.key, req.first, req.second)
@@ -241,8 +264,6 @@ def observe(repo, req):
     if doc["channels"][req.app]["route"] == "sealed":
         for purpose in ("read", "control"):
             guard.gate(req.app, WORKFLOW, purpose)
-        for purpose in ("ingest", "restore"):
-            guard.environment(guard.ROLES[purpose], doc["archive"][purpose])
         drained(req.app)
     else:
         try:
@@ -258,7 +279,7 @@ def main(stage):
         observe(repo, req)
         return
     if req.op in OBSERVE or stage not in (
-        {"preflight", "access", "restore", "transfer"}
+        {"preflight", "stage", "transfer"}
         if req.op == "promote"
         else {"preflight", "rollback"}
         if req.op == "rollback"
@@ -269,8 +290,7 @@ def main(stage):
     doc, fleet, run = guard.gate(
         req.app, WORKFLOW, purpose, approved=stage != "preflight"
     )
-    if stage in ("preflight", "control", "transfer", "rollback"):
-        drained(req.app)
+    drained(req.app)
     if stage == "preflight":
         ledger = Ledger(repo)
         print(json.dumps(summary(ledger, doc), sort_keys=True))
@@ -282,35 +302,12 @@ def main(stage):
             print("head=" + (ledger.head or "empty"), file=out)
             print("pin=" + pin, file=out)
         return
-    if stage in ("access", "restore"):
+    if stage == "stage":
         ledger = Ledger(repo)
         expected = check_approval(ledger, req)
-        row = publish.receipt(ledger, doc, fleet, req.key, req.archive)
+        row = publish.receipt(store(), ledger, doc, fleet, req.key, req.report)
         publish.match_approval(row, expected)
-        if guard.single_host(doc):
-            if os.environ.get("FLEET_ARCHIVE_CONFIG"):
-                raise Hold("Unexpected cloud credentials for local replay")
-            if stage == "restore":
-                _, source = publish.source_record(ledger, doc, req.key)
-                target = store()
-                nas_release.replay(
-                    target,
-                    repo,
-                    req.key,
-                    source,
-                    doc,
-                    row,
-                    recovering="build" in ledger.data["active"]["records"],
-                )
-                build = publish.verify_local(target, repo, req.key, source, doc, row)
-                print("Verified original NAS-backed candidate", build["index"])
-            return
-        config = guard.cloud_target(doc, "read", export=stage == "access")
-        if stage == "restore":
-            _, source = publish.source_record(ledger, doc, req.key)
-            vault = Vault(config, doc["archive"]["policy"], "read", f"fleet-{run}-1")
-            build = publish.restore(vault, store(), repo, req.key, source, doc, row)
-            print("Recovered candidate", build["index"])
+        print("Verified approved candidate", row["index"])
         return
     with api.ledger_access(doc):
         ledger = Ledger(repo)
@@ -322,7 +319,7 @@ def main(stage):
                 fleet,
                 run,
                 req.key,
-                req.archive,
+                req.report,
                 req.recover,
                 expected,
                 store(),

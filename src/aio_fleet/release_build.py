@@ -52,10 +52,28 @@ REQUIRED = {
 }
 
 
+STORAGE = {
+    "staging": "github-actions",
+    "retention_days": 7,
+    "backup": "seaweedfs",
+    "releases_per_app": 3,
+}
+
+
+def check_storage(doc):
+    if (
+        transaction(doc.get("storage")) != transaction(STORAGE)
+        or {"archive", "attestor"} & doc.keys()
+    ):
+        raise Hold(
+            "Expected Actions staging and three completed releases per app on SeaweedFS"
+        )
+
+
 def policy():
     doc = json.loads(Path("production.json").read_bytes(), object_pairs_hook=_unique)
     if (
-        set(doc) != {"schema", "channels", "archive", "attestor", "controller"}
+        set(doc) != {"schema", "channels", "storage", "controller"}
         or doc["schema"] != 1
         or set(doc["channels"]) != set(APPS)
         or any(
@@ -64,6 +82,7 @@ def policy():
         )
     ):
         raise Hold("Unknown production policy")
+    check_storage(doc)
     return doc
 
 

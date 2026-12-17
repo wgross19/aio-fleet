@@ -23,8 +23,8 @@ on:
       release_pr:
         description: Release PR number for merge-release and bind-source
         type: string
-      archive_run:
-        description: Verified archive and recovery run for promote
+      qualification:
+        description: Completed public form.json for promote only (compact JSON, no secrets)
         type: string
       smoke_run:
         description: Completed public pulls run for verify-smoke
@@ -47,7 +47,7 @@ env:
   RESERVATION: ${{ inputs.reservation }}
   SOURCE_PR: ${{ inputs.source_pr }}
   RELEASE_PR: ${{ inputs.release_pr }}
-  ARCHIVE_RUN: ${{ inputs.archive_run }}
+  QUALIFICATION: ${{ inputs.qualification }}
   SMOKE_RUN: ${{ inputs.smoke_run }}
   CATALOG_PR: ${{ inputs.catalog_pr }}
   RECOVERY_HEAD: ${{ inputs.recover }}
@@ -58,7 +58,7 @@ jobs:
   preflight:
     if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     outputs:
       head: ${{ steps.plan.outputs.head }}
       pin: ${{ steps.plan.outputs.pin }}
@@ -116,7 +116,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
       packages: write
     env:
       REVIEWED_HEAD: ${{ needs.preflight.outputs.head }}
@@ -135,39 +134,17 @@ jobs:
       - name: Install hash-pinned runtime only
         run: >-
           python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
-      - name: Recheck approved inventory and read-only archive role
-        id: access
+      - name: Reconstruct approved native artifacts and verify the previous image
         env:
           GH_TOKEN: ${{ github.token }}
-          FLEET_ARCHIVE_CONFIG: ${{ secrets.FLEET_ARCHIVE_CONFIG }}
-        run: python -P -m aio_fleet.release_dispatch access
-      - name: Obtain temporary scoped AWS session
-        if: steps.access.outputs.role != ''
-        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          aws-region: ${{ steps.access.outputs.region }}
-          role-to-assume: ${{ steps.access.outputs.role }}
-          allowed-account-ids: ${{ steps.access.outputs.account }}
-          role-session-name: fleet-${{ github.run_id }}-${{ github.run_attempt }}
-          role-duration-seconds: 3600
-          mask-aws-account-id: true
-          unset-current-credentials: true
-      - name: Recover and verify the complete retained graph
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FLEET_ARCHIVE_CONFIG: ${{ secrets.FLEET_ARCHIVE_CONFIG }}
-        run: python -P -m aio_fleet.release_dispatch restore
+        run: python -P -m aio_fleet.release_dispatch stage
       - name: Bind one build and transfer the verified bytes
         env:
           GH_TOKEN: ${{ github.token }}
           FLEET_LEDGER_PRIVATE_KEY: ${{ secrets.FLEET_LEDGER_PRIVATE_KEY }}
           FLEET_DOCKERHUB_USERNAME: ${{ secrets.FLEET_DOCKERHUB_USERNAME }}
           FLEET_DOCKERHUB_TOKEN: ${{ secrets.FLEET_DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          python -P -m aio_fleet.release_dispatch transfer
+        run: python -P -m aio_fleet.release_dispatch transfer
   rollback:
     needs: preflight
     if: inputs.operation == 'rollback' && needs.preflight.outputs.pin != ''

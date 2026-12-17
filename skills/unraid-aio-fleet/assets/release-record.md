@@ -39,7 +39,7 @@ Repeat per platform, starting release, data layout and candidate digest. Record 
 
 - Reservation, ledger head, preflight pin, previous graph, current claim and recovery criteria
 - Candidate index, native manifest and configuration digests, original artifact hashes and availability deadline
-- Independent field and recovery result references, approved archive and version-set fingerprints, recovery run and readback
+- Field report digest, original Actions run, artifact IDs and expiry, inventory pin, owner review and published-image readback
 - Docker Hub and GHCR observed tags, anonymous platform pulls and successful operations
 - Release ID, tag, source tree, reviewed notes and link to the upgrade guide
 - Catalog paths, approved hashes, validator blob and issuer, merged SHA and time

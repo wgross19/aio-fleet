@@ -1,81 +1,41 @@
 """Trusted workflow identity, enrollment and live environment gate for Fleet."""
 
-import json
 import os
 import re
 import subprocess
-from pathlib import Path
 
-from aio_fleet import nas_archive as nas
-from aio_fleet.archive_stack import ROLES, role_name, validate
-from aio_fleet.field_evidence import check_key
 from aio_fleet.hosted_receipts import FLEET_ID, OWNER, positive
 from aio_fleet.journal import transaction
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import SHA
 from aio_fleet.publisher_policy import APPS
-from aio_fleet.release_build import policy
+from aio_fleet.release_build import check_storage, policy
 from aio_fleet.release_chain import github, tip
 from aio_fleet.release_owner import REPOSITORY, WORKFLOW
-from aio_fleet.sealed_transfer import _unique
 from aio_fleet.source_evidence import ISSUER
 from aio_fleet.upstream import http_json
 
-ARCHIVE = ".github/workflows/archive-release.yml"
-NAS_ARCHIVE = ".github/workflows/nas-receipt.yml"
 SMOKE = ".github/workflows/release-smoke.yml"
 READINESS = ".github/workflows/registry-readiness.yml"
 BASE_ENROLLMENT = ".github/workflows/base-enrollment.yml"
-DRILL = ".github/workflows/archive-drill.yml"
 REGISTRY = 20148459623
 MAIN_RULE = 29607968
 CONTROL = "release-control"
-
-
-def single_host(doc):
-    """Select only a fully specified local policy. Never infer it from a missing cloud secret."""
-    archive = doc.get("archive")
-    if not archive:
-        return False
-    if (
-        not ({"kind", "recovery_key"} & archive.keys())
-        and archive.get("policy") != nas.FINGERPRINT
-    ):
-        return False
-    if (
-        set(archive) != {"kind", "recovery_key", "ingest", "restore", "policy"}
-        or archive["kind"] != nas.ORIGIN
-        or archive["policy"] != nas.FINGERPRINT
-        or check_key(archive["recovery_key"]) == check_key(doc["attestor"])
-    ):
-        raise Hold("Invalid single-host archive policy")
-    return True
 
 
 def enrolled(app, doc):
     if app not in APPS or doc["channels"][app]["route"] != "sealed":
         raise Hold("This channel is not enabled for production")
     row = doc["channels"][app]
-    archive = doc["archive"]
+    check_storage(doc)
     controller = doc["controller"]
     if (
         set(row) != {"route", "activation"}
         or not re.fullmatch("[0-9a-f]{64}", row["activation"])
-        or not archive
         or not controller
-        or not re.fullmatch("[0-9a-f]{64}", archive["policy"])
-        or (not single_host(doc) and set(archive) != {"policy", "ingest", "restore"})
         or set(controller)
         != {"app", "installation", "environment", "ledger_rule", "history_rule"}
-        or len(
-            {
-                positive(archive["ingest"]),
-                positive(archive["restore"]),
-                positive(controller["environment"]),
-                REGISTRY,
-            }
-        )
-        != 4
+        or positive(controller["environment"]) == REGISTRY
         or len(
             {
                 MAIN_RULE,
@@ -88,7 +48,6 @@ def enrolled(app, doc):
         or not positive(controller["installation"])
     ):
         raise Hold("Incomplete reviewed release enrollment")
-    check_key(doc["attestor"])
 
 
 def environment(name, identifier, run=None, read=http_json):
@@ -248,12 +207,9 @@ def check_context(workflow, env, read=http_json):
     if (
         workflow
         not in (
-            ARCHIVE,
-            NAS_ARCHIVE,
             WORKFLOW,
             SMOKE,
             READINESS,
-            DRILL,
             BASE_ENROLLMENT,
         )
         or not SHA.fullmatch(fleet)
@@ -320,9 +276,7 @@ def check_root():
 def gate(app, workflow, purpose, *, approved=False, read=http_json):
     doc = policy()
     enrolled(app, doc)
-    archive_workflow = NAS_ARCHIVE if single_host(doc) else ARCHIVE
     allowed = {
-        archive_workflow: {"ingest", "restore"},
         WORKFLOW: {"control", "read"},
         SMOKE: {"read"},
     }
@@ -336,35 +290,10 @@ def gate(app, workflow, purpose, *, approved=False, read=http_json):
     fleet, run = check_context(workflow, os.environ, read)
     rules(app, doc, read)
     ledger_details(doc["controller"], read, owner=False)
-    name = CONTROL if purpose == "control" else ROLES[purpose]
+    name = CONTROL if purpose == "control" else "registry-publish"
     identifier = {
         "control": doc["controller"]["environment"],
         "read": REGISTRY,
-        "ingest": doc["archive"]["ingest"],
-        "restore": doc["archive"]["restore"],
     }[purpose]
     environment(name, identifier, run if approved else None, read)
     return doc, fleet, run
-
-
-def cloud_target(doc, purpose, *, export=False):
-    if single_host(doc):
-        raise Hold("Cloud access is disabled for the local archive")
-    config = json.loads(os.environ["FLEET_ARCHIVE_CONFIG"], object_pairs_hook=_unique)
-    if purpose not in ROLES or validate(config) != doc["archive"]["policy"]:
-        raise Hold("Unknown archive target")
-    target = config["backup" if purpose == "restore" else "primary"]
-    if export:
-        print("::add-mask::" + target["account"])
-        print("::add-mask::" + target["bucket"])
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as f:
-            print("account=" + target["account"], file=f)
-            print("region=" + target["region"], file=f)
-            print(
-                "role=arn:aws:iam::"
-                + target["account"]
-                + ":role/"
-                + role_name(purpose),
-                file=f,
-            )
-    return config
