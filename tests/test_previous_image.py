@@ -17,6 +17,79 @@ from aio_fleet.promotion import Hold
 from aio_fleet.qualified_transfer import digest, hash_file
 
 
+@pytest.mark.parametrize(
+    "fault", ["", "omit_child", "omit_layer", "origin", "pin", "tag"]
+)
+def test_single_platform_upgrade_escrows_entire_dual_index(tmp_path, fault):
+    store = EvidenceStore(tmp_path / "store")
+    pins = []
+
+    def add(doc, media):
+        key, size = store.receipt(doc)
+        pins.append((key, size))
+        return {"digest": key, "size": size, "mediaType": media}
+
+    children = []
+    history = {}
+    for arch in ["amd64", "arm64"]:
+        cfg = add({"architecture": arch}, "application/vnd.oci.image.config.v1+json")
+        layer = add({"file": arch}, "application/vnd.oci.image.layer.v1.tar")
+        child = add(
+            {
+                "schemaVersion": 2,
+                "mediaType": old.registry.MANIFEST,
+                "config": cfg,
+                "layers": [layer],
+            },
+            old.registry.MANIFEST,
+        )
+        child["platform"] = {"os": "linux", "architecture": arch}
+        children.append(child)
+        history["linux/" + arch] = child["digest"]
+    previous = add(
+        {"schemaVersion": 2, "mediaType": old.registry.INDEX, "manifests": children},
+        old.registry.INDEX,
+    )["digest"]
+    current, older = "v3.3.0-aio.2", "v3.3.0-aio.1"
+    candidate = digest(b"candidate")
+    baseline = dict.fromkeys(("dockerhub", "ghcr"), previous)
+    source = {
+        "indexes": {"latest": previous, current: previous, older: digest(b"older")},
+        "previous": baseline,
+        "history": {current: history, older: dict.fromkeys(history, digest(b"other"))},
+    }
+    envelope = {
+        "index": candidate,
+        "previous": baseline,
+        "repo": "wgross19/honcho-aio",
+        "qualification": {"candidate": {PLATFORM: candidate}},
+    }
+    upgrades = {t: {"from": v[PLATFORM]} for t, v in source["history"].items()}
+    form = {
+        "origin": digest(_canonical(source)),
+        "platforms": {PLATFORM: {"upgrades": upgrades}},
+    }
+    proof = {"approved_source": source, "attestation": {"document": form}}
+    if fault in ("omit_child", "omit_layer"):
+        missing = child if fault == "omit_child" else layer
+        pins = [p for p in pins if p[0] != missing["digest"]]
+    elif fault == "origin":
+        form["origin"] = candidate
+    elif fault == "pin":
+        history.pop("linux/arm64")
+        form["origin"] = digest(_canonical(source))
+    elif fault == "tag":
+        upgrades[current]["from"] = candidate
+    if fault:
+        with pytest.raises(Hold):
+            old.from_bundle(store, envelope, proof, pins)
+        return
+    layout = tmp_path / "original"
+    assert old.from_bundle(store, envelope, proof, pins, output=layout) == set(pins)
+    for key, _ in pins:
+        assert "sha256:" + hash_file(layout / "blobs/sha256" / key[7:]) == key
+
+
 def previous(store, doc):
     key = doc["previous"]["dockerhub"]
     raw = (store.root / "objects" / key[7:]).read_bytes()

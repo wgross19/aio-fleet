@@ -230,7 +230,7 @@ def requirements(run, apps):
 
 
 def platform_names(repo):
-    return sorted(repo.get("publish_platforms").split(","))
+    return repo.publish_platforms.split(",")
 
 
 def collect(store, repo, release, run, observed, fetch=download):
@@ -290,7 +290,7 @@ def collect(store, repo, release, run, observed, fetch=download):
                             _canonical(report["facts"])
                         )
         raw, reports = assemble(
-            root, layout, app, str(run), "1", revision, source_sha=source
+            root, layout, app, str(run), "1", revision, source_sha=source, repo=repo
         )
         blobs = layout / "blobs" / "sha256"
         for row in reports.values():

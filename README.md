@@ -14,6 +14,8 @@ Start in the **Apps** tab in Unraid or browse the [published catalog](https://gi
 
 Unraid can reuse an older [saved template](docs/saved-templates.md) when you update an image. Check the actual host mappings and keep a tested copy of the matching data and previous image. Two XML files marked `version="2"` can expose different settings.
 
+New application releases target **Linux AMD64** for 64-bit Intel and AMD systems. ARM64 users should pin an existing, tested version or digest before updating. An AMD64-only `latest` has no native ARM64 image. Fleet preserves existing versioned images and their digests. See [release platforms and upgrade guidance](docs/production.md#choose-release-platforms).
+
 ## How a change reaches users
 
 1. **Package the runtime.** The [starter](https://github.com/wgross19/unraid-aio-template) seeds one application repository. Each app owns its Dockerfile, services, tests, XML, icon and user guides.
@@ -21,7 +23,7 @@ Unraid can reuse an older [saved template](docs/saved-templates.md) when you upd
 3. **Verify the release.** Follow the [active channel policy](production.json). Test supported architectures, upgrades from populated installations and recovery. Verify the published image in Docker Hub and GitHub Container Registry (GHCR).
 4. **Distribute the matching template.** Review the XML and icon in [awesome-unraid](https://github.com/wgross19/awesome-unraid). Confirm the [primary Community Applications feed](https://assets.ca.unraid.net/feed/applicationFeed.json) has picked them up. A merged PR alone cannot confirm delivery.
 
-The checked-in channels currently use the legacy publisher. The [daily preview](docs/daily-release-preview.md) and qualification trials are evidence for review. The [protected controller](docs/production.md) requires separate enrollment and approval.
+Check [each channel's route](production.json) before acting. A hold pauses publishing. The [protected controller](docs/production.md) requires separate enrollment and approval. The [daily preview](docs/daily-release-preview.md) and qualification trials provide evidence for review.
 
 ## Work on Fleet
 

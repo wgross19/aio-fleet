@@ -16,7 +16,7 @@ dashboard:
 defaults:
   python_version: "3.13"
   trunk_org_slug: aethereal
-  publish_platforms: linux/amd64,linux/arm64
+  publish_platforms: linux/amd64
   integration_pytest_args: tests/integration -m integration
   non_release_paths:
     - .aio-fleet.yml
@@ -54,6 +54,7 @@ repos:
       - source: template-aio.xml
         target: template-aio.xml
   sure-aio:
+    publish_platforms: linux/amd64,linux/arm64
     path: /workspace/synthetic/sure-aio
     public: true
     workflow_name: CI / Sure-AIO
@@ -548,6 +549,7 @@ repos:
         - URL
         - WORDS_FILE_PATH
   khoj-aio:
+    publish_platforms: linux/amd64,linux/arm64
     path: /workspace/synthetic/khoj-aio
     public: true
     workflow_name: CI / Khoj AIO
@@ -660,6 +662,7 @@ repos:
         - TWILIO_AUTH_TOKEN
         - TWILIO_VERIFICATION_SID
   mem0-aio:
+    publish_platforms: linux/amd64,linux/arm64
     path: /workspace/synthetic/mem0-aio
     public: true
     workflow_name: CI / Mem0 AIO
@@ -776,6 +779,7 @@ repos:
         - WEAVIATE_HOST
         - WEAVIATE_PORT
   infisical-aio:
+    publish_platforms: linux/amd64,linux/arm64
     path: /workspace/synthetic/infisical-aio
     public: true
     workflow_name: CI / Infisical AIO
@@ -839,6 +843,7 @@ repos:
         - Security
         - Tools:Utilities
   penpot-aio:
+    publish_platforms: linux/amd64,linux/arm64
     path: /workspace/synthetic/penpot-aio
     public: true
     catalog_published: true
@@ -968,6 +973,7 @@ repos:
         - Productivity
         - Tools:Utilities
   dify-aio:
+    publish_platforms: linux/amd64,linux/arm64
     path: /workspace/synthetic/dify-aio
     public: true
     catalog_published: true

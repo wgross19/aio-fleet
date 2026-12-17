@@ -40,6 +40,18 @@ def read(ref):
     ).encode()
 
 
+def test_transition_keeps_each_versions_exact_platform_set():
+    new = "v3.8.0-aio.1"
+    current = dict(rows[0], version=new)
+    mixed = [current, *rows[:2]]
+    result = expected(repo, [new, versions[0]], mixed)
+    assert set(result[new]) == {"linux/amd64"}
+    assert set(result[versions[0]]) == {"linux/amd64", "linux/arm64"}
+    for bad in (mixed[:-1], [*mixed, dict(rows[1], version=new)]):
+        with pytest.raises(Hold, match="coverage"):
+            expected(repo, [new, versions[0]], bad)
+
+
 def test_six_reads():
     calls = []
     report = inspect_channel(

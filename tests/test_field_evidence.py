@@ -42,8 +42,8 @@ def keys(tmp_path_factory):
     return generate(tmp_path_factory.mktemp("disposable"))
 
 
-def setup(app):
-    repo, state = complete(app)
+def setup(app, *, dual=False):
+    repo, state = complete(app, dual=dual)
     platforms = state["candidate"]
     for k in (
         "candidate",
@@ -116,11 +116,11 @@ BROKEN = "v3.3.0-aio.1"
 WORKING = "v3.3.0-aio.2"
 
 
-def honcho_history():
+def honcho_history(*, dual=True):
     """Use the native runner's own pins, independently of the form generator."""
     native = runpy.run_path("infra/runtime/honcho-history.py")
     assert native["RECOVERY_SEEDS"]["arm64", BROKEN] == WORKING
-    repo, source, build = setup("honcho-aio")
+    repo, source, build = setup("honcho-aio", dual=dual)
     source["floor"] = WORKING
     source["versions"] = [WORKING, BROKEN]
     source["history"] = {
@@ -131,6 +131,39 @@ def honcho_history():
         for tag in source["versions"]
     }
     return repo, source, build
+
+
+def test_amd_candidate_requires_both_amd_upgrades_and_binds_all_old_platforms():
+    repo, source, build = honcho_history(dual=False)
+    doc = filled(repo, source, build)
+    assert set(doc["platforms"]) == {AMD}
+    row = doc["platforms"][AMD]
+    assert set(row["upgrades"]) == {BROKEN, WORKING} and "recovery" not in row
+    accepted = field.measurements(repo, source, build, doc, NOW, {})
+    assert set(accepted["receipts"]) == {AMD}
+    extra = deepcopy(doc)
+    extra["platforms"][ARM] = row
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, extra, NOW, {})
+    for tag in (BROKEN, WORKING):
+        missing = deepcopy(doc)
+        del missing["platforms"][AMD]["upgrades"][tag]
+        with pytest.raises(Hold):
+            field.measurements(repo, source, build, missing, NOW, {})
+    source["history"][WORKING][ARM] = DIGEST
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, doc, NOW, {})
+    del source["history"][WORKING][ARM]
+    with pytest.raises(Hold):
+        field.challenge(repo, source, build)
+
+
+def test_opt_in_never_waives_missing_arm_predecessors():
+    repo, source, build = setup("honcho-aio", dual=True)
+    for row in source["history"].values():
+        del row[ARM]
+    with pytest.raises(Hold):
+        field.challenge(repo, source, build)
 
 
 def measured_honcho():
@@ -319,7 +352,7 @@ def test_only_complete_observations(app, keys):
 def test_signed_evidence_cannot_hide_a_missing_test_or_be_replayed(
     fault, keys, tmp_path
 ):
-    repo, origin, proof = setup("gbrain-aio")
+    repo, origin, proof = setup("gbrain-aio", dual=True)
     key, sign = keys
     doc = filled(repo, origin, proof)
     original = sign(doc)
@@ -393,6 +426,7 @@ def test_signed_escrow_restores_the_same_qualified_graph(tmp_path, keys):
     with store.open(*proof) as f:
         facts = json.load(f)
     origin["previous"] = doc["previous"]
+    origin["indexes"] = facts["approved_source"]["indexes"]
     platform = "linux/amd64"
     origin["history"]["v1.1.1-aio.1"][platform] = facts["attestation"]["document"][
         "platforms"

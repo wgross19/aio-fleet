@@ -546,9 +546,7 @@ def registry_publish_command(
     cache_scope = component_config.get(
         "docker_cache_scope", repo.get("docker_cache_scope")
     )
-    platforms = component_config.get(
-        "publish_platforms", repo.get("publish_platforms", "linux/amd64,linux/arm64")
-    )
+    platforms = repo.component_platforms(component_config)
     command = [
         "docker",
         "buildx",

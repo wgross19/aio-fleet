@@ -65,6 +65,10 @@ python -m aio_fleet control-check --repo "$APP" --repo-path "../$APP" --event pu
 4. Full validation covers repository policy, caller contract, dependency floors, Trunk, app tests, image build and Docker integration. The strict runner rejects zero executed tests, skips and missing reports. Keep validation separate from privileged jobs. Never manufacture success to unblock a PR.
 5. When a hosted validation is authorized, use the current Fleet main workflow, `mode=control-check`, exact app and SHA, `event=pull_request` and `publish=false` for an app PR. Inspect `dry_run` separately. Live checks write status. A general poll can also select main publication work. Follow [CI diagnosis](skills/unraid-aio-fleet/references/ci-and-debugging.md) for missing jobs.
 
+## Choose the release CPU
+
+Use [the release platform policy](docs/production.md#choose-release-platforms). New application builds default to `linux/amd64`. The optional `supported_platforms` preserves schema-v1 app capabilities and never selects a runner. For any change compare the generated contract, trial rows, production plan, exact artifacts and both registry histories. Keep complete old indexes in rollback evidence. Test changes with `tests/test_platform_policy.py`, `tests/test_field_evidence.py`, `tests/test_channel_audit.py` and `tests/test_previous_image.py` before the full suite.
+
 ## Preserve the publication boundary
 
 - **Legacy** uses the control plane and protected `registry-publish`. Main can request promotion after relevant changes. Check both the app and Fleet heads again after waits. Keep required integration and the trusted control report. Monitor dry-runs, [previews](docs/daily-release-preview.md), trial builds and diagnostics never authorize distribution.

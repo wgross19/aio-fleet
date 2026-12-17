@@ -13,8 +13,8 @@ from aio_fleet import production_publish as publish
 from aio_fleet import release_controller as control
 from aio_fleet import release_listing as listing
 from aio_fleet import release_origin as origin
+from aio_fleet.channel_audit import history_platforms
 from aio_fleet.evidence_store import EvidenceStore
-from aio_fleet.hosted_receipts import platform_names
 from aio_fleet.journal import transaction
 from aio_fleet.previous_image import endpoints, graph, old_manifest
 from aio_fleet.promotion import Hold, immutable_tags, verify
@@ -56,7 +56,7 @@ def plan(ledger, doc, key, previous):
     complete = required | {r + "/latest" for r in REGISTRIES}
     marks = set(active["verified"])
     if (
-        sorted(history) != platform_names(ledger.repo)
+        sorted(history) != history_platforms(ledger.repo, tags[0])
         or not all(DIGEST.fullmatch(v) for v in history.values())
         or decide(ledger.repo, state).action != "stage_dockerhub"
         or {k: v for k, v in state.items() if k not in ("candidate", "receipts")}

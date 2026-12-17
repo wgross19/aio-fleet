@@ -20,7 +20,7 @@ def app_manifest_from_repo(repo: RepoConfig) -> dict[str, Any]:
             "name": repo.image_name,
             "cache_scope": repo.raw["docker_cache_scope"],
             "pytest_tag": repo.raw["pytest_image_tag"],
-            "publish_platforms": repo.get("publish_platforms"),
+            "publish_platforms": repo.supported_platforms,
         },
         "release": {
             "name": repo.get("release_name", repo.app_slug),

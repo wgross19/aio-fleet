@@ -79,7 +79,7 @@ def test_trial_is_never_a_release(monkeypatch):
     monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
     monkeypatch.setattr(rb, "Ledger", lambda *_: pytest.fail("opened ledger"))
     rows = rb.plan("trial", "")["include"]
-    assert len(rows) == 5 and all(r["key"] == r["version"] == "trial" for r in rows)
+    assert len(rows) == 3 and all(r["key"] == r["version"] == "trial" for r in rows)
     assert all(r["sha"] == rb.TRIAL[r["app"]] for r in rows)
     for name in ("trial", "bad", *rb.APPS):
         with pytest.raises(rb.Hold):
@@ -118,9 +118,7 @@ def test_one_app_trial_uses_only_original_native_rows(monkeypatch, app):
     selector = "trial-" + app
     selected = rb.plan(selector, "")["include"]
     assert selected == [r for r in rb.plan("trial", "")["include"] if r["app"] == app]
-    assert [r["arch"] for r in selected] == (
-        ["amd64"] if app == APP else ["amd64", "arm64"]
-    )
+    assert [r["arch"] for r in selected] == ["amd64"]
     assert all(
         r["sha"] == rb.TRIAL[app] and r["key"] == r["version"] == "trial"
         for r in selected
@@ -220,7 +218,7 @@ def test_only_the_checked_unconsumed_commit(monkeypatch, app, fault):
         for k, v in DISPATCH.items():
             monkeypatch.setenv(k, v)
         rows = rb.plan(app, key)["include"]
-        assert len(rows) == (1 if app == APP else 2)
+        assert [r["arch"] for r in rows] == ["amd64"]
         assert all(r["sha"] == state["main_sha"] and r["key"] == key for r in rows)
         monkeypatch.setenv("GITHUB_SHA", "b" * 40)
         with pytest.raises(rb.Hold, match="Production build not enabled"):

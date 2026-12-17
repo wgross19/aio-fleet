@@ -155,9 +155,7 @@ def plan(app, key):
         for r in native.matrix()["include"]
         if r["app"] == app
     ]
-    if not rows or {"linux/" + r["arch"] for r in rows} != set(
-        repo.get("publish_platforms").split(",")
-    ):
+    if ["linux/" + r["arch"] for r in rows] != repo.publish_platforms.split(","):
         raise Hold("Unsupported platform matrix")
     return {"include": rows}
 

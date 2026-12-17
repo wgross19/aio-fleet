@@ -7,6 +7,10 @@ from typing import Any
 import yaml
 
 
+AMD64 = "linux/amd64"
+DUAL = "linux/amd64,linux/arm64"
+
+
 class ManifestError(ValueError):
     """Raised when fleet.yml is invalid."""
 
@@ -58,6 +62,34 @@ class RepoConfig:
     def get(self, key: str, default: Any = None) -> Any:
         return self.raw.get(key, self.defaults.get(key, default))
 
+    @property
+    def publish_platforms(self) -> str:
+        """Active targets for new images. Only exact, canonical lists are valid."""
+        if self.defaults.get("publish_platforms", AMD64) != AMD64:
+            raise ManifestError("Fleet default must be linux/amd64")
+        value = self.raw.get("publish_platforms", AMD64)
+        eligible = (
+            self.name != "fastcrw-aio"
+            and self.raw.get("supported_platforms", value) == DUAL
+        )
+        if value not in (AMD64, DUAL) or (value == DUAL and not eligible):
+            raise ManifestError(f"{self.name}: unsupported publish_platforms")
+        return value
+
+    @property
+    def supported_platforms(self) -> str:
+        """Schema-v1 app capability. It cannot enable an extra publishing target."""
+        value = self.raw.get("supported_platforms", self.publish_platforms)
+        if value not in (AMD64, DUAL):
+            raise ManifestError(f"{self.name}: invalid supported_platforms")
+        return value
+
+    def component_platforms(self, config: dict[str, Any]) -> str:
+        value = config.get("publish_platforms", self.publish_platforms)
+        if value not in (AMD64, self.publish_platforms):
+            raise ManifestError(f"{self.name}: unsupported component platforms")
+        return value
+
     def list_value(self, key: str) -> list[str]:
         value = self.raw.get(key, self.defaults.get(key, []))
         if value is None:
@@ -78,7 +110,7 @@ class FleetManifest:
 
     @property
     def defaults(self) -> dict[str, Any]:
-        return dict(self.raw.get("defaults", {}))
+        return {"publish_platforms": AMD64, **self.raw.get("defaults", {})}
 
     @property
     def reusable_workflow(self) -> dict[str, Any]:
@@ -122,6 +154,8 @@ def validate_manifest(manifest: FleetManifest, *, allow_empty: bool = False) -> 
     for key in required_top:
         if key not in manifest.raw:
             raise ManifestError(f"fleet.yml missing required key: {key}")
+    if manifest.defaults["publish_platforms"] != AMD64:
+        raise ManifestError("Fleet default must be linux/amd64")
     if not manifest.repos and not allow_empty:
         raise ManifestError("fleet.yml must define at least one repo")
 
@@ -154,6 +188,7 @@ def validate_manifest(manifest: FleetManifest, *, allow_empty: bool = False) -> 
             raise ManifestError(
                 f"{name} {repo.publish_profile} profile requires components"
             )
+        _ = repo.supported_platforms
         _validate_components(name, repo)
 
 
@@ -168,6 +203,7 @@ def _validate_components(name: str, repo: RepoConfig) -> None:
         if not isinstance(config, dict):
             raise ManifestError(f"{name} component {component_name} must be a mapping")
 
+        repo.component_platforms(config)
         release_policy = str(config.get("release_policy", "standard"))
         if release_policy not in {"standard", "registry_only"}:
             raise ManifestError(

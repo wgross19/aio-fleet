@@ -14,8 +14,9 @@ from test_sealed_transfer import APP, PLATFORM, build
 
 from aio_fleet import archive_stack as stack
 from aio_fleet import locked_archive as cloud
-from aio_fleet.evidence_store import EvidenceStore
+from aio_fleet.evidence_store import EvidenceStore, _canonical
 from aio_fleet.promotion import Hold
+from aio_fleet.qualified_transfer import digest
 
 CONFIG = json.loads(
     (Path(__file__).resolve().parents[1] / "infra/archive/example.json").read_text()
@@ -183,6 +184,18 @@ def bundle(tmp_path):
             "previous": dict.fromkeys(("dockerhub", "ghcr"), prior),
         }
     )
+    source = {
+        "indexes": {
+            "latest": prior,
+            "v1.1.1-aio.1": prior,
+            "v1.1.0-aio.1": "sha256:" + "8" * 64,
+        },
+        "previous": dict.fromkeys(("dockerhub", "ghcr"), prior),
+        "history": {
+            "v1.1.1-aio.1": history,
+            "v1.1.0-aio.1": {PLATFORM: "sha256:" + "7" * 64},
+        },
+    }
     proof = store.receipt(
         {
             "repo": repo.github_repo,
@@ -190,8 +203,10 @@ def bundle(tmp_path):
             "build_run": run,
             "index": index,
             "artifacts": {"test": list(store.receipt({"pinned": "archive"}))},
+            "approved_source": source,
             "attestation": {
                 "document": {
+                    "origin": digest(_canonical(source)),
                     "platforms": {
                         PLATFORM: {
                             "upgrades": {
@@ -199,7 +214,7 @@ def bundle(tmp_path):
                                 "v1.1.0-aio.1": {"from": "sha256:" + "7" * 64},
                             }
                         }
-                    }
+                    },
                 }
             },
         }

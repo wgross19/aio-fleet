@@ -54,6 +54,8 @@ Follow the exact sequence below for a qualified **existing** application. Use a 
 
 ### Construct the evidence before promotion
 
+Use [the release platform policy](https://github.com/wgross19/aio-fleet/blob/main/docs/production.md#choose-release-platforms) from the producing Fleet revision. Expect one build ZIP and one observation ZIP per selected CPU. Verify the AMD64-only default, every applicable prior upgrade and the complete original rollback index, including historic ARM64 objects. Never overwrite old versions or mix different app releases in one index. Warn ARM64 operators before advancing `latest`. Require a reviewed opt-in and compatible predecessors for any new ARM64 release.
+
 1. Run `qualified-build.yml` for the actual app and reservation. Review the job list, run ID, trusted workflow revision, native architectures and each artifact identity. Preserve the original ZIPs. A new build from the same Git commit is a different candidate.
 2. Follow [packet collection](https://github.com/wgross19/aio-fleet/blob/main/docs/production.md#qualify-and-transfer) from a trusted Fleet checkout with read-only Actions access. `BUILD` is the successful workflow run ID. `PACKET` is a new private absolute path without links or parent traversal. Review inputs before using this Linux example.
 

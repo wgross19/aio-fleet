@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from aio_fleet import registry_transport as registry
 from aio_fleet.archive_audit import MAX_TAR
 from aio_fleet.evidence_store import _canonical
+from aio_fleet.field_evidence import upgrade_plan
 from aio_fleet.image_statements import LIMIT
 from aio_fleet.promotion import Hold, verify
 from aio_fleet.public_release import DIGEST, VERSION
@@ -223,16 +224,30 @@ def from_bundle(store, envelope, proof, pins, *, output=None):
     expected = envelope["qualification"]["candidate"]
     if not evidence or set(evidence) != set(expected):
         raise Hold("Inconsistent recovery platforms")
-    tags = set(next(iter(evidence.values()))["upgrades"])
-    if not 2 <= len(tags) <= 3 or any(
-        set(v["upgrades"]) != tags for v in evidence.values()
+    # The approved source binds the full original index. A narrower candidate
+    # must still escrow every old platform and statement, including ARM64.
+    source = proof["approved_source"]
+    if proof["attestation"]["document"].get("origin") != digest(_canonical(source)):
+        raise Hold("Previous image differs from the qualified origin")
+    item = target(source)
+    if (
+        previous != item["previous"]
+        or not 2 <= len(source["history"]) <= 3
+        or not all(set(expected) <= set(row) for row in source["history"].values())
     ):
-        raise Hold("Inconsistent tested histories")
-    histories = [
-        {p: row["upgrades"][t]["from"] for p, row in evidence.items()}
-        for t in sorted(tags)
-    ]
-    return replay(store, previous, dict(pins), histories, output=output)
+        raise Hold("Inconsistent previous release history")
+    app = envelope["repo"].split("/")[-1]
+    for platform, report in evidence.items():
+        plan = upgrade_plan(app, source, platform)
+        actual = {tag: row["from"] for tag, row in report["upgrades"].items()}
+        required = {tag: row["from"] for tag, row in plan["upgrades"].items()}
+        if (
+            item["tag"] not in required
+            or actual != required
+            or ("recovery" in report) != ("recovery" in plan)
+        ):
+            raise Hold("Inconsistent tested histories")
+    return replay(store, previous, dict(pins), [item["history"]], output=output)
 
 
 def endpoints(app, access, guard):

@@ -59,8 +59,8 @@ def test_runtime_has_no_write_role_or_secrets():
     )
 
 
-def sample(app="fastcrw-aio"):
-    repo, state = complete(app)
+def sample(app="fastcrw-aio", *, dual=False):
+    repo, state = complete(app, dual=dual)
     return repo, {
         "app": app,
         "version": state["version"],
@@ -306,8 +306,9 @@ def test_no_authenticated_or_emulated_pull(monkeypatch, fault):
 @pytest.mark.parametrize(
     "fault", ["", "registry", "id", "subject", "skip", "issuer", "config", "zip"]
 )
-def test_public_artifact_set(tmp_path, monkeypatch, app, fault):
-    repo, item = sample(app)
+@pytest.mark.parametrize("dual", [False, True])
+def test_public_artifact_set(tmp_path, monkeypatch, app, fault, dual):
+    repo, item = sample(app, dual=dual and app != "fastcrw-aio")
     monkeypatch.setattr(public, "configuration", lambda *a: CONFIG)
     pins = {}
     paths = {}
@@ -345,8 +346,11 @@ def test_public_artifact_set(tmp_path, monkeypatch, app, fault):
             pins
         )
         assert jobs["Public ghcr amd64"] == ("ubuntu-24.04", smoke.STEPS)
-        if app != "fastcrw-aio":
+        assert jobs["Public dockerhub amd64"] == ("ubuntu-24.04", smoke.STEPS)
+        if dual and app != "fastcrw-aio":
             assert jobs["Public dockerhub arm64"] == ("ubuntu-24.04-arm", smoke.STEPS)
+        else:
+            assert not any("arm64" in job for job in jobs)
         calls.append(run)
         return {
             "id": run,

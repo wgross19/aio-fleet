@@ -47,14 +47,19 @@ def bounded(directory, layout):
             raise Hold("Invalid artifact member")
 
 
-def assemble(root, layout, app, run, attempt, revision, *, source_sha=None):
+def assemble(root, layout, app, run, attempt, revision, *, source_sha=None, repo=None):
     if (
         app not in FIXTURES
         or not SHA.fullmatch(revision)
         or not all(re.fullmatch("[1-9][0-9]*", x) for x in (run, attempt))
     ):
         raise Hold("Invalid rehearsal identity")
-    arches = [row["arch"] for row in matrix()["include"] if row["app"] == app]
+    if repo is None:
+        arches = [row["arch"] for row in matrix()["include"] if row["app"] == app]
+    else:
+        if repo.name != app:
+            raise Hold("Platform policy belongs to another application")
+        arches = [p.removeprefix("linux/") for p in repo.publish_platforms.split(",")]
     prefix = f"{run}-{attempt}-{app}-"
     expected = {
         kind + "-" + prefix + a for a in arches for kind in ("candidate", "observation")

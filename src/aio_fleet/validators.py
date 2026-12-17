@@ -1499,11 +1499,7 @@ def _parse_catalog_xml(
 
 
 def _platforms(repo: RepoConfig) -> set[str]:
-    return {
-        item.strip()
-        for item in str(repo.get("publish_platforms", "")).split(",")
-        if item.strip()
-    }
+    return set(repo.supported_platforms.split(","))
 
 
 def _dockerfile_mentions_arm64(text: str) -> bool:

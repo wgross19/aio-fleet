@@ -15,6 +15,10 @@ The [Fleet repository](https://github.com/wgross19/aio-fleet) coordinates indepe
 
 Within Fleet, bare Python module names below refer to `src/aio_fleet/`. The console entry point `aio-fleet` and `python -m aio_fleet` use `cli.py`. Some protected operations are deliberately separate modules called by workflows. `infra/runtime/` holds shared tooling and test probes. `infra/aio-base/` supplies the overlay. The hourly published-image backup runs separately on Unraid. `infra/github/` models GitHub settings. `infra/archive/` holds an inactive design example. Use `tests/` and `tests/fixtures/` for reviewed evidence formats and failures.
 
+## Publication targets
+
+New apps default to Linux AMD64. Fleet's per-app `publish_platforms` can opt an eligible app into AMD64 and ARM64. `supported_platforms` retains the older schema-v1 app contract and Dockerfile checks without enabling publication. The shared overlay has a separate platform policy. Verify both the active target and historical pins using [the release runbook](https://github.com/wgross19/aio-fleet/blob/main/docs/production.md#choose-release-platforms).
+
 ## Choose an example by problem
 
 | App | Useful implementation | Trap to check |

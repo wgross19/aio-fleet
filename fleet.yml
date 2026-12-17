@@ -12,7 +12,8 @@ dashboard:
       next_action: Validate source app state before catalog synchronization.
 defaults:
   python_version: "3.13"
-  publish_platforms: linux/amd64,linux/arm64
+  # New app images target Unraid. ARM64 requires a reviewed per-app opt-in.
+  publish_platforms: linux/amd64
   unit_pytest_args: tests --ignore=tests/integration --ignore=tests/release -m "not integration"
   integration_pytest_args: tests/integration -m integration --timeout=90
   non_release_paths:
@@ -30,6 +31,8 @@ defaults:
     publish_policy: central-control
 repos:
   gbrain-aio:
+    # Existing schema-v1 app contract. Does not enable ARM64 publication.
+    supported_platforms: linux/amd64,linux/arm64
     saved_template:
       paths:
         - /data/aio:rw
@@ -161,6 +164,8 @@ repos:
         strategy: notify
         release_notes_url: https://github.com/caddyserver/caddy/releases
   honcho-aio:
+    # Existing schema-v1 app contract. Does not enable ARM64 publication.
+    supported_platforms: linux/amd64,linux/arm64
     saved_template:
       paths:
         - /data/postgres:rw
