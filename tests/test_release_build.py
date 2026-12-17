@@ -13,6 +13,13 @@ from aio_fleet import release_build as rb
 
 APP = "fastcrw-aio"
 CONFIG = "sha256:" + "1" * 64
+DISPATCH = {
+    "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_REPOSITORY": rb.REPOSITORY,
+    "GITHUB_REF": "refs/heads/main",
+    "GITHUB_WORKFLOW_REF": f"{rb.REPOSITORY}/{rb.WORKFLOW}@refs/heads/main",
+    "GITHUB_SHA": "a" * 40,
+}
 
 
 def test_exclusive_unprivileged_build_path():
@@ -69,6 +76,7 @@ def test_exclusive_unprivileged_build_path():
 
 
 def test_trial_is_never_a_release(monkeypatch):
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
     monkeypatch.setattr(rb, "Ledger", lambda *_: pytest.fail("opened ledger"))
     rows = rb.plan("trial", "")["include"]
     assert len(rows) == 5 and all(r["key"] == r["version"] == "trial" for r in rows)
@@ -76,6 +84,28 @@ def test_trial_is_never_a_release(monkeypatch):
     for name in ("trial", "bad", *rb.APPS):
         with pytest.raises(rb.Hold):
             rb.plan(name, "0" * 64)
+
+
+@pytest.mark.parametrize("field", DISPATCH)
+@pytest.mark.parametrize("value", [None, "", "unexpected"])
+@pytest.mark.parametrize("app", rb.APPS)
+def test_incomplete_dispatch_holds_before_any_remote_read(
+    monkeypatch, field, value, app
+):
+    def unexpected(*args):
+        pytest.fail("unverified workflow attempted to read remote state")
+
+    for key, expected in DISPATCH.items():
+        monkeypatch.setenv(key, expected)
+    if value is None:
+        monkeypatch.delenv(field)
+    else:
+        monkeypatch.setenv(field, value)
+    monkeypatch.setattr(rb, "tip", unexpected)
+    monkeypatch.setattr(rb, "Ledger", unexpected)
+    monkeypatch.setattr(rb, "policy", lambda: {"channels": {app: {"route": "sealed"}}})
+    with pytest.raises(rb.Hold, match="Production build not enabled"):
+        rb.plan(app, "0" * 64)
 
 
 @pytest.mark.parametrize("app", rb.APPS)
@@ -187,17 +217,15 @@ def test_only_the_checked_unconsumed_commit(monkeypatch, app, fault):
         monkeypatch.setattr(
             rb, "policy", lambda: {"channels": {app: {"route": "sealed"}}}
         )
-        for k, v in {
-            "EVENT_NAME": "workflow_dispatch",
-            "REPOSITORY": rb.REPOSITORY,
-            "REF": "refs/heads/main",
-            "WORKFLOW_REF": f"{rb.REPOSITORY}/{rb.WORKFLOW}@refs/heads/main",
-            "SHA": "a" * 40,
-        }.items():
-            monkeypatch.setenv("GITHUB_" + k, v)
+        for k, v in DISPATCH.items():
+            monkeypatch.setenv(k, v)
         rows = rb.plan(app, key)["include"]
         assert len(rows) == (1 if app == APP else 2)
         assert all(r["sha"] == state["main_sha"] and r["key"] == key for r in rows)
+        monkeypatch.setenv("GITHUB_SHA", "b" * 40)
+        with pytest.raises(rb.Hold, match="Production build not enabled"):
+            rb.plan(app, key)
+        monkeypatch.setenv("GITHUB_SHA", DISPATCH["GITHUB_SHA"])
         monkeypatch.setenv("GITHUB_REF", "refs/heads/test")
         with pytest.raises(rb.Hold):
             rb.plan(app, key)

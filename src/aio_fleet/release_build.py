@@ -133,17 +133,19 @@ def plan(app, key):
         if {r["app"] for r in rows} != set(TRIAL_APPS[app]):
             raise Hold("Missing trial channel")
         return {"include": rows}
+    fleet_sha = os.environ.get("GITHUB_SHA", "")
     if (
         app not in APPS
         or not isinstance(key, str)
         or not re.fullmatch("[0-9a-f]{64}", key)
         or policy()["channels"][app]["route"] != "sealed"
-        or os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch"
-        or os.environ["GITHUB_REPOSITORY"] != REPOSITORY
-        or os.environ["GITHUB_REF"] != "refs/heads/main"
-        or os.environ["GITHUB_WORKFLOW_REF"]
+        or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+        or os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_WORKFLOW_REF")
         != f"{REPOSITORY}/{WORKFLOW}@refs/heads/main"
-        or os.environ["GITHUB_SHA"] != tip(REPOSITORY)
+        or not SHA.fullmatch(fleet_sha)
+        or fleet_sha != tip(REPOSITORY)
     ):
         raise Hold("Production build not enabled for this channel")
     repo = load_manifest(Path("fleet.yml")).repo(app)
