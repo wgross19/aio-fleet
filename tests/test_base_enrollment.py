@@ -77,6 +77,7 @@ def case(tmp_path, monkeypatch):
         missing=(404, {"message": "Not Found"}),
         registry_missing=(404, {"errors": [{"code": "NAME_UNKNOWN"}]}),
         registry_headers={},
+        session="uploads/session",
         stored={},
         writes=[],
         grants=[],
@@ -159,14 +160,14 @@ def case(tmp_path, monkeypatch):
             yield Response(404)
         elif method == "POST":
             assert kind == "blobs" and ref == "uploads/"
-            yield Response(202, Location=path + "session")
+            yield Response(202, Location=b.Overlay.prefix + "blobs/" + state.session)
             if state.fault == "revoke":
                 live["/actions/runs/42/approvals"].clear()
         else:
             assert method == "PUT"
             if kind == "blobs":
                 raw = body.read()
-                assert ref == "uploads/session?digest=" + b.digest(raw)
+                assert ref == state.session + "?digest=" + b.digest(raw)
             else:
                 assert kind == "manifests"
                 state.linked = state.fault != "invisible-after-first-manifest"
@@ -220,6 +221,25 @@ def test_two_separate_reviews_and_default_read_only(case, message):
     case.select("inspect")
     case.execute()
     assert len(case.writes) == 15 and case.grants[-1].endswith(":pull")
+
+
+def test_ghcr_session_uses_returned_path_and_rechecks_authority(case, capsys):
+    case.session = "upload/7894b684-6e1f-4a8a-abb1-9d28178bceaf"
+    case.select("version", "apply")
+    case.fault = "revoke"
+    with pytest.raises(Hold, match="approval"):
+        case.execute()
+    assert not case.writes
+    assert case.session not in capsys.readouterr().out
+
+
+def test_ghcr_version_recovery_with_singular_session(case, capsys):
+    case.session = "upload/7894b684-6e1f-4a8a-abb1-9d28178bceaf"
+    case.select("version", "apply")
+    case.execute()
+    assert len(case.writes) == 14 and case.tags == {b.TAG: case.index}
+    assert case.readback == set(case.keys)
+    assert case.session not in capsys.readouterr().out
 
 
 def test_unlisted_package_is_only_a_hold(case):
