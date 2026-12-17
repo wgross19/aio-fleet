@@ -6,11 +6,13 @@ Review these separately before dispatch. Never infer absence from a 404.
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
 import subprocess
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -27,9 +29,12 @@ PIN = recovery.BASE_INDEX
 TAG = recovery.TAG
 NAME = "wgross19/aio-base"
 DETAIL = "/users/wgross19/packages/container/aio-base"
+# SHA-256 of package ID, original untagged version ID and AMD64 digest
+# observed after run 49971483009. Recreating the package is never authorized.
+ANCHOR = "ebe1b795917e8dbe3acbfa6f4d69532f7ebf90f789041fb2b4f909a572275b64"
 REVIEW = {
     "inspect": "none",
-    "version": "absent-exclusive",
+    "version": "private-partial-fleet-only",
     "latest": "private-version-fleet-only",
 }
 
@@ -80,6 +85,12 @@ def authorize(env, token):
     gate.check_root()
     _, run = gate.check_context(gate.BASE_ENROLLMENT, env, read)
     gate.main_rules(read)
+    publisher = read(prefix + "actions/workflows/aio-base.yml")
+    require(
+        publisher["path"] == ".github/workflows/aio-base.yml"
+        and publisher["state"] == "disabled_manually",
+        "Regular base publisher is not paused",
+    )
     if op != "inspect":
         gate.environment(
             "registry-publish", gate.REGISTRY, run if stage == "apply" else None, read
@@ -95,54 +106,101 @@ def source():
         )
 
 
-def package(token):
+def metadata(token, *, versions=False):
     with exchange(
-        "package metadata",
+        "package versions" if versions else "package metadata",
         public.API,
         "GET",
-        DETAIL,
+        DETAIL + ("/versions?per_page=100" if versions else ""),
         {
             "Authorization": "Bearer " + token,
             "User-Agent": "aio-fleet",
             "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
         },
     ) as response:
-        data = json.loads(registry._bytes(response), object_pairs_hook=_unique)
-        if response.status == 404:
-            # Neither GitHub's generic 404 nor the user Packages endpoint's
-            # specific response proves that the owner's package is absent.
-            require(
-                isinstance(data, dict)
-                and data.keys() <= {"message", "status", "documentation_url"}
-                and (
-                    data.get("message") == "Not Found"
-                    and data.get("status", "404") == "404"
-                    or data.get("message") == "Package not found."
-                    and data.get("status") == "404"
-                ),
-                "Unrecognized package lookup response",
-            )
-            return None  # Invisible to this workflow. Never an absence proof.
         require(
-            response.status == 200
-            and data["name"] == "aio-base"
-            and data["package_type"] == "container"
-            and data["visibility"] == "private"
-            and data["owner"]["login"] == "wgross19"
-            and data["owner"]["id"] == gate.OWNER
-            and data["repository"]["id"] == gate.FLEET_ID
-            and data["repository"]["full_name"] == gate.REPOSITORY,
-            "Require a private, owner-controlled package linked to Fleet",
+            response.status == 200 and response.getheader("Link") is None,
+            "Incomplete package inventory",
         )
-        return gate.positive(data["id"])
+        return json.loads(registry._bytes(response), object_pairs_hook=_unique)
+
+
+def package(token):
+    data = metadata(token)
+    require(
+        isinstance(data, dict)
+        and data["name"] == "aio-base"
+        and data["package_type"] == "container"
+        and data["visibility"] == "private"
+        and data["owner"]["login"] == "wgross19"
+        and gate.positive(data["owner"]["id"]) == gate.OWNER
+        and gate.positive(data["repository"]["id"]) == gate.FLEET_ID
+        and data["repository"]["full_name"] == gate.REPOSITORY,
+        "Require a private, owner-controlled package linked to Fleet",
+    )
+    return gate.positive(data["id"])
+
+
+@dataclass(frozen=True)
+class Inventory:
+    # Ordered by the pinned index, not by GitHub's API response order.
+    versions: tuple[int, ...]
+    tags: frozenset[str]
+
+    def fingerprint(self):
+        raw = json.dumps([self.versions, sorted(self.tags)]).encode()
+        return hashlib.sha256(raw).hexdigest()
+
+
+def version_ids(token, children, tags):
+    identifier = package(token)
+    rows = metadata(token, versions=True)
+    require(isinstance(rows, list) and 1 <= len(rows) <= 5, "Unexpected version count")
+    ids = {}
+    for row in rows:
+        pin = row["name"]
+        info = row["metadata"]
+        names = info["container"]["tags"]
+        number = gate.positive(row["id"])
+        require(
+            pin not in ids
+            and number not in ids.values()
+            and info["package_type"] == "container"
+            and isinstance(names, list)
+            and sorted(names) == (sorted(tags) if pin == PIN else []),
+            "Unexpected package version",
+        )
+        ids[pin] = number
+    # Only the original untagged AMD64 version, followed in order by
+    # successfully staged children, and finally a tagged index are valid.
+    order = tuple(children) + (PIN,) if tags else tuple(children)[: len(rows)]
+    require(set(ids) == set(order), "Unexpected package graph")
+    first = order[0]
+    anchor = hashlib.sha256(f"{identifier}:{ids[first]}:{first}".encode()).hexdigest()
+    require(anchor == ANCHOR, "Original package identity changed")
+    return tuple(ids[pin] for pin in order)
+
+
+def grant_path(scope):
+    return "/token?" + urlencode(
+        {"service": "ghcr.io", "scope": f"repository:{NAME}:{scope}"}
+    )
+
+
+def check_private():
+    with exchange(
+        "anonymous pull",
+        "ghcr.io",
+        "GET",
+        grant_path("pull"),
+        {"Cache-Control": "no-cache"},
+    ) as response:
+        require(response.status in (401, 403), "Anonymous pull not denied")
 
 
 class Overlay(registry.Endpoint):
-    """Reuse digest checks and safe upload sessions at one fixed endpoint.
-
-    This is deliberately separate from ordinary application Grants and
-    destinations. The workflow can never request a Docker Hub write grant.
-    """
+    """Read this package and allow only the next missing manifest PUT."""
 
     host = "ghcr.io"
     prefix = "/v2/" + NAME + "/"
@@ -156,17 +214,18 @@ class Overlay(registry.Endpoint):
             d["digest"]: d["mediaType"] for d in json.loads(blobs[PIN[7:]])["manifests"]
         }
         scope = "pull" if op == "inspect" else "pull,push"
-        query = urlencode({"service": self.host, "scope": f"repository:{NAME}:{scope}"})
         auth = base64.b64encode(("wgross19:" + token).encode()).decode()
         with exchange(
             "registry grant",
             self.host,
             "GET",
-            "/token?" + query,
+            grant_path(scope),
             {"Authorization": "Basic " + auth},
         ) as response:
             require(response.status == 200, "GHCR grant unavailable")
-            value = json.loads(registry._bytes(response, 65536))["token"]
+            value = json.loads(
+                registry._bytes(response, 65536), object_pairs_hook=_unique
+            )["token"]
             require(
                 isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_./+=:-]+", value),
                 "Invalid GHCR grant",
@@ -174,108 +233,102 @@ class Overlay(registry.Endpoint):
         self._grant = value
 
     def request(self, method, suffix, body=None, **headers):
-        if method not in ("GET", "HEAD"):
-            approved = False
-            if method == "POST" and suffix == "blobs/uploads/" and body == b"":
-                approved = self.op == "version"
-            elif method == "PUT" and registry.upload_session_path(
-                self.origin, suffix.partition("?")[0]
-            ):
-                key = Path(body.name).name
-                approved = (
-                    self.op == "version"
-                    and key in self.blobs
-                    and "sha256:" + key not in self.children
-                    and key != PIN[7:]
-                    and suffix.endswith("digest=sha256:" + key)
-                    and body.read() == self.blobs[key]
-                )
-                body.seek(0)
-            elif method == "PUT" and isinstance(body, bytes):
-                pin = digest(body)
-                if pin == PIN:
-                    approved = self.op in (
-                        "latest",
-                        "version",
-                    ) and suffix == "manifests/" + (
-                        TAG if self.op == "version" else "latest"
-                    )
-                else:
-                    approved = (
-                        self.op == "version"
-                        and pin in self.children
-                        and suffix == "manifests/" + pin
-                    )
-            require(approved, "Unapproved overlay write")
+        if method != "GET":
+            require(
+                method == "PUT"
+                and self.op in ("version", "latest")
+                and suffix.startswith("manifests/")
+                and isinstance(body, bytes),
+                "Unapproved overlay write",
+            )
             print("Base recovery: recheck authority before write", flush=True)
-            self.check()
-            if suffix in ("manifests/" + TAG, "manifests/latest"):
-                source()
-                prior = set() if self.op == "version" else {TAG}
-                require(
-                    self.tags(unlisted=False) == prior
-                    and self.read(suffix.split("/")[1]) is None
-                    and (not prior or self.read(TAG) == self.blobs[PIN[7:]]),
-                    "Registry changed immediately before tagging",
-                )
+            ref, raw, media = self.check()
+            require(
+                suffix == "manifests/" + ref
+                and body == raw
+                and headers == {"Content-Type": media},
+                "Unapproved overlay write",
+            )
         headers["Authorization"] = "Bearer " + self._grant
+        headers["Cache-Control"] = "no-cache"
         label = {
             ("GET", "tags"): "tag inventory",
             ("GET", "manifests"): "manifest read",
             ("GET", "blobs"): "blob read",
-            ("HEAD", "blobs"): "blob lookup",
-            ("POST", "blobs"): "start upload",
-            ("PUT", "blobs"): "complete upload",
             ("PUT", "manifests"): "write manifest",
         }.get((method, suffix.partition("/")[0]), "registry exchange")
         return exchange(label, self.host, method, self.prefix + suffix, headers, body)
 
-    def tags(self, *, unlisted):
+    def tags(self):
         with self.request("GET", "tags/list") as response:
-            # A visible empty repository can be a partially staged package.
-            # Only accept it after checking private Fleet-linked metadata.
             require(
-                response.status == (404 if unlisted else 200)
-                and not response.getheader("Link"),
+                response.status == 200 and response.getheader("Link") is None,
                 "Cannot inspect GHCR tags",
             )
             doc = json.loads(
                 registry._bytes(response, 65536), object_pairs_hook=_unique
             )
-            if unlisted:
-                require(
-                    isinstance(doc, dict)
-                    and doc.keys() == {"errors"}
-                    and isinstance(doc["errors"], list)
-                    and len(doc["errors"]) == 1
-                    and isinstance(doc["errors"][0], dict)
-                    and doc["errors"][0].keys() <= {"code", "message", "detail"}
-                    and doc["errors"][0].get("code") == "NAME_UNKNOWN",
-                    "Cannot distinguish hidden package from missing target",
-                )
-                return set()
+            # GHCR returns an explicit null for an untagged repository.
             require(
-                doc["name"] == NAME
-                and isinstance(doc["tags"], list)
-                and len(doc["tags"]) == len(set(doc["tags"]))
-                and set(doc["tags"]) <= {TAG, "latest"},
+                isinstance(doc, dict) and doc.get("name") == NAME and "tags" in doc,
+                "Invalid tag inventory",
+            )
+            values = [] if doc["tags"] is None else doc["tags"]
+            require(
+                isinstance(values, list)
+                and sorted(values) in ([], [TAG], sorted([TAG, "latest"])),
                 "Unexpected or incomplete package tags",
             )
-            return set(doc["tags"])
+            return frozenset(values)
+
+    def inventory(self, token):
+        """Reconcile all versions, named refs and bytes before proceeding."""
+        for key, raw in self.blobs.items():
+            pin = "sha256:" + key
+            if pin not in self.children and pin != PIN:
+                self.verify_object(pin, len(raw))
+        tags = self.tags()
+        ids = version_ids(token, self.children, tags)
+        present = tuple(self.children)[: len(ids)]
+        for pin in self.children:
+            expected = self.blobs[pin[7:]] if pin in present else None
+            require(self.read(pin) == expected, "Registry child inventory differs")
+        index = self.blobs[PIN[7:]]
+        require(
+            self.read(PIN) == (index if tags else None), "Unexpected registry index"
+        )
+        for tag in (TAG, "latest"):
+            require(
+                self.read(tag) == (index if tag in tags else None),
+                "Registry tag changed",
+            )
+        check_private()
+        return Inventory(ids, tags)
 
 
-def verify(target, blobs, tags):
-    """Read the exact index by digest, its four children, and every blob."""
-    index = blobs[PIN[7:]]
-    manifests = {d["digest"] for d in json.loads(index)["manifests"]}
-    for key, raw in blobs.items():
-        pin = "sha256:" + key
-        if pin in manifests or pin == PIN:
-            require(target.read(pin) == raw, "Registry manifest differs")
-        else:
-            target.verify_object(pin, len(raw))
-    for tag in tags:
-        require(target.read(tag) == index, "Registry tag changed")
+def next_manifest(target, op, state):
+    if op == "version" and not state.tags:
+        if len(state.versions) < len(target.children):
+            pin = tuple(target.children)[len(state.versions)]
+            return pin, target.blobs[pin[7:]], target.children[pin]
+        return TAG, target.blobs[PIN[7:]], registry.INDEX
+    if op == "latest" and state.tags == {TAG}:
+        return "latest", target.blobs[PIN[7:]], registry.INDEX
+    raise Hold("Reviewed predecessor missing or tag already present")
+
+
+def advance(before, after, ref):
+    if ref == "latest":
+        require(
+            after == Inventory(before.versions, frozenset({TAG, "latest"})),
+            "Unexpected private tag transition",
+        )
+    else:
+        require(
+            after.versions[:-1] == before.versions
+            and after.tags == ({TAG} if ref == TAG else set()),
+            "Unexpected private version transition",
+        )
 
 
 def enroll(archive, env, token):
@@ -283,7 +336,7 @@ def enroll(archive, env, token):
     op, stage = authorize(env, token)
     print("Base recovery: verify archive", flush=True)
     blobs = recovery.unpack(archive)
-    with recovery.checked(blobs) as (_, report, layout, raw):
+    with recovery.checked(blobs) as (_, report, _, raw):
         require(
             report["original_result"] == "failed"
             and report["index"] == PIN
@@ -294,79 +347,46 @@ def enroll(archive, env, token):
         )
         print("Base recovery: verify Docker Hub predecessors", flush=True)
         source()
-        identifier = package(token)
-        if stage == "preflight" and identifier is None:
-            require(op != "latest", "No private predecessor")
-            if op == "version":
-                # Reject ambiguous inventory before asking for a deployment.
-                # The protected job must independently repeat the full check.
-                reader = Overlay(token, "inspect", None, blobs)
-                reader.tags(unlisted=True)
-                require(
-                    reader.read(TAG) is None and reader.read("latest") is None,
-                    "Unexpected base manifest",
-                )
-            require(authorize(env, token) == (op, stage), "Approval changed")
-            return "Unlisted to Fleet. Hold for complete owner inventory."
-        require(
-            (identifier is None) == (op == "version"),
-            "Package presence changed. Review the owner inventory again",
-        )
-
-        def check():
-            require(authorize(env, token) == (op, stage), "Owner approval changed")
-
-        manifest_staged = False
+        package(token)
+        check_private()
 
         def check_write():
-            nonlocal identifier
-            check()
-            current = package(token)
-            if manifest_staged and identifier is None:
-                require(current, "Review partial package before retry")
-            else:
-                require(current == identifier, "GHCR package changed during transfer")
-            identifier = current
+            require(authorize(env, token) == (op, stage), "Owner approval changed")
+            source()
+            require(target.inventory(token) == state, "Inventory changed before write")
+            return next_manifest(target, op, state)
 
         target = Overlay(
             token, op if stage == "apply" else "inspect", check_write, blobs
         )
-        tags = target.tags(unlisted=identifier is None)
-        if stage == "preflight":
-            require(
-                TAG in tags and (op == "inspect" or tags == {TAG}),
-                "Incomplete or changed private package. Review manually",
-            )
-            verify(target, blobs, tags)
-        elif op == "version":
-            require(not tags, "Unexpected existing tag")
-            children = target.children
-            for key in sorted(blobs):
-                if "sha256:" + key not in children and key != PIN[7:]:
-                    target.put_blob(layout / "blobs/sha256" / key)
-            for pin, media in children.items():
-                target.put_manifest(pin, blobs[pin[7:]], media)
-                manifest_staged = True
-            # GHCR can create the package on the first child manifest.
-            # Never tag a graph in a public, unlinked or unverified package.
-            check_write()
-            require(identifier, "Review partial package before retry")
-            target.put_manifest(TAG, raw, registry.INDEX)
-            tags = {TAG}
-        else:
-            require(tags == {TAG}, "Expected only the private version")
-            verify(target, blobs, tags)
-            target.put_manifest("latest", raw, registry.INDEX)
-            tags = {TAG, "latest"}
+        state = target.inventory(token)
         if stage == "apply":
-            verify(target, blobs, tags)
-        check()
+            require(
+                env.get("EXPECTED_INVENTORY") == state.fingerprint(),
+                "Inventory changed after preflight",
+            )
+            while True:
+                ref, body, media = next_manifest(target, op, state)
+                target.put_manifest(ref, body, media)
+                after = target.inventory(token)
+                advance(state, after, ref)
+                state = after
+                if ref in (TAG, "latest"):
+                    break
+        require(authorize(env, token) == (op, stage), "Owner approval changed")
         source()
         require(
-            package(token) == identifier and target.tags(unlisted=False) == tags,
-            "Private package or tag set changed",
+            target.inventory(token) == state, "Inventory changed during verification"
         )
-        return "Verified private GHCR overlay " + PIN + " " + ",".join(sorted(tags))
+        if stage == "preflight" and op != "inspect":
+            next_manifest(target, op, state)
+            with Path(env["GITHUB_OUTPUT"]).open("a", encoding="ascii") as outputs:
+                print("inventory=" + state.fingerprint(), file=outputs)
+        if not state.tags:
+            return f"Verified private partial overlay: {len(state.versions)} of 4 children, 9 blobs, no tags"
+        return (
+            "Verified private GHCR overlay " + PIN + " " + ",".join(sorted(state.tags))
+        )
 
 
 def main():
@@ -387,16 +407,25 @@ def main():
         # Never emit response text, grants, package metadata or signed URLs.
         if type(exc) is Hold:
             reason = {
-                "Missing upload session": "missing upload location",
-                "Unexpected upload location": "rejected upload location",
-                "Upload origin or repository changed": "rejected upload destination",
-                "Unexpected upload session path": "rejected upload path",
-                "Upload session supplied a digest": "rejected preset digest",
+                "Incomplete package inventory": "incomplete package inventory",
+                "Require a private, owner-controlled package linked to Fleet": "private package or link mismatch",
+                "Anonymous pull not denied": "anonymous grant check failed",
+                "Unexpected version count": "version count mismatch",
+                "Unexpected package version": "version metadata mismatch",
+                "Unexpected package graph": "version graph mismatch",
+                "Original package identity changed": "package identity mismatch",
+                "Regular base publisher is not paused": "regular publisher active",
+                "Registry child inventory differs": "child readback mismatch",
+                "Registry manifest unavailable": "manifest unavailable",
+                "Missing destination object": "missing blob",
+                "Destination blob mismatch": "blob mismatch",
+                "Unexpected registry index": "index mismatch",
+                "Inventory changed after preflight": "stale inventory",
+                "Reviewed predecessor missing or tag already present": "wrong predecessor",
                 "Expected independent environment approval": "approval mismatch",
                 "Publisher is not running on current main": "stale workflow",
                 "GitHub read unavailable": "GitHub read failed",
                 "Unapproved overlay write": "write outside approved graph",
-                "Review partial package before retry": "partial package",
                 "Registry exchange interrupted. Reconcile before retry": "interrupted exchange",
             }.get(str(exc))
             if reason:

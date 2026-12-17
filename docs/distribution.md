@@ -260,9 +260,11 @@ Keep the report alongside the archive. A rebuild from the same source
 does not establish byte identity. This trial neither enrolls a new package
 nor changes visibility, tags or production permissions.
 
-Use the [private enrollment procedure](base-enrollment.md) only for the
-missing original GHCR package. It requires a new owner inspection and two
-separate deployment approvals. It cannot make a package public.
+Use the [private recovery procedure](base-enrollment.md) only for the
+verified partial GHCR package. It requires an owner inventory, the original
+untagged AMD64 manifest, all nine existing blobs and separate deployment
+approvals for the version and stable tags. It cannot create a package or
+change visibility.
 
 ## Isolated application rehearsal
 

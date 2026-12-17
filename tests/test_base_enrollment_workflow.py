@@ -23,6 +23,7 @@ def test_recovery_requires_owner_inventory_and_separate_dispatches():
     assert inputs["operation"]["default"] == "inspect"
     assert inputs["operation"]["options"] == list(enroll.REVIEW)
     assert inputs["owner_review"]["options"] == list(enroll.REVIEW.values())
+    assert enroll.REVIEW["version"] == "private-partial-fleet-only"
     assert inputs["owner_review"]["default"] == "none"
     assert "default" not in inputs["expected_index"]
     assert doc["run-name"] == (
@@ -58,6 +59,7 @@ def test_recovery_requires_owner_inventory_and_separate_dispatches():
     assert stage["needs"] == "verify"
     assert stage["if"] == (
         "needs.verify.result == 'success' && needs.verify.outputs.artifact != '' "
+        "&& needs.verify.outputs.inventory != '' "
         "&& (inputs.operation == 'version' || inputs.operation == 'latest')"
     )
     ordinary = yaml.safe_load((ROOT / ".github/workflows/aio-base.yml").read_text())
@@ -88,8 +90,10 @@ def test_writer_uses_only_the_verified_archive_and_rechecks_protection():
     assert prep[-1]["id"] == "recovery"
     assert prep[-1]["with"]["path"] == "${{ runner.temp }}/base/base.tar"
     assert prep[-1]["with"]["if-no-files-found"] == "error"
+    assert prep[-2]["id"] == "preflight"
     assert jobs["verify"]["outputs"] == {
-        "artifact": "${{ steps.recovery.outputs.artifact-id }}"
+        "artifact": "${{ steps.recovery.outputs.artifact-id }}",
+        "inventory": "${{ steps.preflight.outputs.inventory }}",
     }
     assert apply[-2]["uses"].startswith("actions/download-artifact@")
     assert apply[-2]["with"] == {
@@ -102,5 +106,8 @@ def test_writer_uses_only_the_verified_archive_and_rechecks_protection():
             step["run"]
             == 'python -P -m aio_fleet.base_enrollment "$RUNNER_TEMP/base/base.tar"'
         )
-        assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "STAGE": mode}
+        expected = {"GH_TOKEN": "${{ github.token }}", "STAGE": mode}
+        if mode == "apply":
+            expected["EXPECTED_INVENTORY"] = "${{ needs.verify.outputs.inventory }}"
+        assert step["env"] == expected
     assert str(jobs).count("github.token") == 2
