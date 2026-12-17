@@ -33,7 +33,7 @@ the need to verify freshness again at promotion.
 
 ## Daily checkpoints
 
-At minute 37 of each hour the default-branch schedule reconciles the previous Eastern calendar day. Only the dedicated schedule writes the isolated `factory-shadow-state` branch. Each commit contains a single journal file. The workflow never checks out the state branch or executes upstream code. A normal fast-forward push rejects an update from a stale parent. After a collision or ambiguous network error, read the remote head again before retrying.
+At minute 37 of each hour the default-branch schedule reconciles the previous Eastern calendar day. The dedicated [checkpoint workflow](../.github/workflows/stable-checkpoint.yml) can write the isolated `factory-shadow-state` branch on schedule or by manual dispatch from main. Each commit contains a single journal file. The workflow never checks out the state branch or executes upstream code. A normal fast-forward push rejects an update from a stale parent. After a collision or ambiguous network error, read the remote head again before retrying.
 
 Each entry identifies the input window, previous public versions, chosen tag, skipped versions, exact upstream commit and, for FastCRW, the release archive checksum. A missed day extends the next window for the affected app. A second observation of a closed window returns the frozen plan. Failure to resolve an app leaves its previous window unchanged. Git history preserves prior observations. The first run begins with yesterday.
 

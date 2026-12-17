@@ -6,14 +6,27 @@ repos. App repos remain the source of truth for Dockerfiles, runtime code,
 source XML, docs, and app-specific tests. `awesome-unraid` is downstream only:
 catalog sync follows verified public image delivery. Read the [active policy](../production.json), [release checklist](release-readiness.md) and [required checks](required-checks.md) first. Use the [protected runbook](production.md) for sealed channels. The legacy CLI examples below cannot override a hold or completed cutover.
 
+## Start with inspection
+
+Run from a [trusted Fleet checkout](../README.md#work-on-fleet). Check the target app, source and route. Keep logs private until scrubbed. A local read, an authenticated read, a live probe and an operation that changes state have different effects.
+
+| Operation | Effect |
+| --- | --- |
+| `infra doctor --skip-tofu` and plain `doctor --repo honcho-aio` | Local configuration and checkout checks |
+| `validate` | Can execute a configured generator. Review the checkout first. |
+| `doctor --app-checks` | Can post a neutral permission probe on GitHub even without `--live-auth` |
+| `registry preflight` | Uses live authentication by default. `--offline` checks local credential presence. A delete-scope probe sends a deletion request for a random nonexistent tag. |
+| `upstream monitor --write --create-pr --post-check` | Can change app files, branches, PRs and checks. Confirm authorization and route for every selected app. |
+| `fleet-dashboard update --write` | Writes the public issue, including its encoded state. Apply the [privacy invariant](../AGENTS.md#public-dashboard-privacy-invariant). |
+
+For a missing check follow the [CI trace](../skills/unraid-aio-fleet/references/ci-and-debugging.md). For a publication or retry follow [release and recovery](../skills/unraid-aio-fleet/references/release-and-recovery.md).
+
 ## Upstream Updates
 
-Scheduled upstream monitoring runs from the `AIO Fleet Control Plane` workflow.
-Manual checks use the same path:
+Scheduled upstream monitoring runs in [Control Plane](../.github/workflows/control-plane.yml). Preview planned changes from a local checkout. The monitor can read remote providers.
 
 ```bash
 python -m aio_fleet upstream monitor --all --dry-run --format json
-python -m aio_fleet upstream monitor --all --write --create-pr --post-check
 ```
 
 `validate --all` is the fast local conformance gate for active fleet repos. It
@@ -29,10 +42,7 @@ python -m aio_fleet standards reconcile --github --release --format json
 
 `standards reconcile` is the operator drift queue. It reports generated
 `.aio-fleet.yml` drift, retired shared files, GitHub policy drift, and optional
-release/registry debt in one ordered JSON payload. `--write` is intentionally
-limited to safe local repairs: app manifest export and removal of retired shared
-paths. GitHub policy, releases, catalog sync, and registry operations stay
-explicit follow-up actions.
+release/registry debt in one ordered JSON payload. **Write mode can overwrite app manifests and delete retired paths.** Inspect the plan and preserve local edits first. GitHub policy, releases, catalog sync and registry operations require separate actions.
 
 `strategy: pr` opens or updates one source repo PR for the generated upstream
 branch. The commit must be verified before the PR is considered actionable
@@ -44,10 +54,10 @@ the explicit rule that catalog sync follows source validation. They also include
 an initial safety summary. The dashboard recomputes that safety state once the
 PR, changed files, signed commits, and check results are visible.
 
-Use the safety assessor before merging an upstream PR:
+Use the safety assessor before merging an upstream PR. Set `APP` and `PR` to the target app key and PR number.
 
 ```bash
-python -m aio_fleet upstream assess --repo <repo> --pr <number> --format json
+python -m aio_fleet upstream assess --repo "$APP" --pr "$PR" --format json
 ```
 
 Notify-only updates can be assessed without a PR:
@@ -71,10 +81,7 @@ Safety levels are deliberately pragmatic:
 - `manual`: notify-only updates where the packaged app path must be assessed
   before creating a source PR.
 
-`runtime_smoke: deferred-to-main` is intentional for normal PR checks. Heavy
-integration tests are configured centrally but run on `main`, release, or manual
-dispatch instead of every upstream PR. A real failed runtime check still marks
-the assessment `blocked`.
+Full PR checks for the enrolled public apps include a local image build and strict Docker integration. Narrow cleanup changes may use a shorter path. The [assessor](../src/aio_fleet/safety.py) can report `configured-not-seen` when it cannot identify a runtime check in the rollup. Inspect the actual control report, job steps and test counts. A missing signal cannot prove a pass or an intentional deferral.
 
 ## Fleet Command Center
 
@@ -83,7 +90,6 @@ The durable operator view is one issue in `wgross19/aio-fleet`:
 ```bash
 python -m aio_fleet fleet-dashboard update --dry-run
 python -m aio_fleet fleet-dashboard update --dry-run --registry --include-activity
-python -m aio_fleet fleet-dashboard update --write
 ```
 
 The issue is labeled `fleet-dashboard` and includes a hidden JSON state block so
@@ -117,31 +123,25 @@ scheduled jobs can compare transitions later. It tracks:
 - catalog readiness, standards drift, and the new AIO candidate planning lane;
 - an overall posture of `green`, `watch`, `action required`, or `blocked`;
 
-The `Controls` section has durable checkbox commands:
+Check how [Control Plane](../.github/workflows/control-plane.yml) handles the dashboard controls before relying on a checkbox.
 
 - `Rescan dashboard` refreshes the dashboard issue in place.
 - `Run upstream monitor` runs the central upstream monitor, opens or updates
   signed source PRs when needed, then refreshes the same dashboard issue.
-- `Run standards reconcile` queues the existing standards drift reconcilers.
-- `Queue publish checks` refreshes release/registry truth and surfaces
-  protected publish queue entries without bypassing approvals.
+- The dashboard parser recognizes `Run standards reconcile` and `Queue publish checks`, but the workflow does not act on either checkbox alone. For a local report use `python -m aio_fleet standards reconcile --format json` or `python -m aio_fleet fleet-queue generate --registry --format json`. The latter reads registry state. Neither report requests publication.
 
-Both controls reset automatically after the workflow rewrites the issue body.
-They should not create dashboard comments.
+The workflow resets controls when it rewrites the issue. Review the proposed action and its scope before selecting a checkbox. A monitor request can change a source repository.
 
-- source-to-catalog sync queue for destination repos;
-- next action for each component.
-
-The same underlying state is available without mutating the dashboard issue:
+Use the following report commands without updating the issue. Supply the relevant report file, run ID or action ID for commands that need them. Read the result before requesting a dispatch.
 
 ```bash
 python -m aio_fleet fleet-report generate --registry --include-activity --format json
 python -m aio_fleet fleet-report closeout --format json
 python -m aio_fleet fleet-report schema
 python -m aio_fleet fleet-report validate --input fleet-report.json
-python -m aio_fleet fleet-report explain-run --run-id <run-id> --format json
+python -m aio_fleet fleet-report explain-run --run-id "$RUN_ID" --format json
 python -m aio_fleet fleet-queue generate --registry --format json
-python -m aio_fleet fleet-queue dispatch --id <action-id> --dry-run
+python -m aio_fleet fleet-queue dispatch --id "$ACTION_ID" --dry-run
 python -m aio_fleet fleetbot render-command --command status --format json
 ```
 
@@ -168,9 +168,10 @@ time on app checkout, Docker/QEMU setup, or registry publishing:
 
 ```bash
 python -m aio_fleet doctor --publish --cleanup --alerts --format json
-python -m aio_fleet doctor --repo gbrain-aio --app-checks --format json
-python -m aio_fleet doctor --cleanup --check-delete-scope --live-auth --format json
+python -m aio_fleet doctor --repo gbrain-aio --format json
 ```
+
+The examples above omit permission probes. Use `--app-checks` only for an approved GitHub write. The combination `--cleanup --check-delete-scope --live-auth` needs separate approval for a live Docker Hub delete-scope test.
 
 The doctor classifies local checkout drift, detached branches, stale branches,
 GitHub App check-run permission gaps, missing publish credentials, missing
@@ -186,7 +187,7 @@ failures when a command is run with an explicit required-alerts mode.
 
 The release planner answers whether app repos are current, need a formal
 wrapper release, are missing registry tags, or need catalog sync after source
-validation:
+validation. Set `RELEASE_SHA` to the verified FastCRW app commit for this example. Use a real report file for reconciliation.
 
 ```bash
 python -m aio_fleet release plan --all --format json
@@ -204,18 +205,13 @@ is blocked unless the repo or component is explicitly allowlisted with
 operator review only. Write mode also requires a required-check success
 attestation, so an allowlist alone is not enough to merge or publish.
 
-Before a real publish, run the same repo-local credential preflight used by the
-control-plane workflow:
+For a legacy credential presence check use offline mode. It can fail on a development machine that correctly has no publish credentials. Never copy the hosted publishing token to make this local command pass.
 
 ```bash
-python -m aio_fleet registry preflight --mode publish --format json
+python -m aio_fleet registry preflight --mode publish --offline --format json
 ```
 
-The central control-check runs this preflight before install/test/build work
-when publish is requested. Registry publishing is idempotent by default: if all
-expected Docker Hub and GHCR tags already verify, `registry publish` reports
-`registry=already-present` and exits without pushing. Use `--force` only when a
-deliberate rebuild is needed.
+The hosted manual and poll publishers have their own live preflight inside the protected job after validation. A legacy `registry=already-present` result checks each image's tags against its own SHA digest. Verify agreement across registries separately. A missing or mismatched tag can start a new build and push even without `--force`. Follow [the release model](release-model.md#registry-checks-and-recovery) before any retry.
 
 For Docker Hub tag cleanup, use a delete-scoped token and verify it before
 attempting cleanup. Set `REVIEWED_CLEANUP_IMAGE` explicitly and supply the cleanup credential through a trusted secret provider. The probe requires separate authorization and must not be run with a publication token.
@@ -268,8 +264,7 @@ before changing Actions:
 python -m aio_fleet security audit-workflows --format json
 ```
 
-The audit checks pinned actions, explicit permissions, checkout credential
-persistence, strict shell mode, predictable heredocs, and broad token exports.
+The audit checks pins, permissions, checkout credential persistence, shell conventions, risky expressions and token exports. Its `shell-strictness` heuristic checks for literal shell text even in single-command steps. Run it on a clean tracked snapshot, compare with the base and inspect each change. It can return findings even when actionlint and required CI pass. It also scans untracked workflow YAML.
 Dashboard cleanup drift uses the same retired-file policy as
 `cleanup-repo --all --verify`.
 
@@ -294,9 +289,7 @@ the heartbeat without sending a separate webhook digest.
 
 ## Troubleshooting
 
-- Unsigned upstream PR: regenerate the branch through the verified writer or
-  use local `AIO_FLEET_UPSTREAM_COMMIT_MODE=git-signed` only when a trusted
-  signing key is available, then verify with the commit API.
+- For an unsigned generated PR, inspect the editor App identity, approved scope and writer. Regenerate only through the authorized verified path and check the commit API. A personal signature cannot stand in for a required bot identity.
 - Required check spoof/drift: run `python -m aio_fleet validate-github`; verify `aio-fleet / required` against the [enforced issuer and proposed checks](required-checks.md).
 - Signed-commit merge failure: do not use GitHub rebase-merge. Use squash,
   merge commit, or a local signed merge from an authorized maintainer.
@@ -309,5 +302,4 @@ the heartbeat without sending a separate webhook digest.
   expected changed paths.
 - Missing alert delivery: run `alert doctor`, add the missing secret, then run
   `alert test`.
-- Catalog drift: fix the source app repo first, validate it, then run
-  `sync-catalog` to open/update an `awesome-unraid` PR.
+- For catalog drift compare the approved source, released image, merged files and primary feed first. Use `sync-catalog --dry-run` with a reviewed app and catalog path. Plain sync writes locally. Follow the [catalog procedure](../skills/unraid-aio-fleet/references/catalog-and-support.md) for a reviewed proposal.

@@ -1,125 +1,57 @@
-# Repository Onboarding
+# Bring an application into Fleet
 
-Use `unraid-aio-template` to create the new app repo first. Then add it to `fleet.yml`.
+Start with a working package, then connect it to shared validation. Plan publishing separately. A new entry in [fleet.yml](../fleet.yml) can change what scheduled jobs select. An application with no public history needs a reviewed first-release path.
 
-Check the [active manifest](../fleet.yml) and [registration checklist](release-readiness.md) before adapting examples. Replace the starter README, AGENTS, support and maintainer docs with the new app's tested requirements. Link `docs/upgrading.md` from the README. Cover the actual host mounts, credential handling, version constraints, backup, recovery and the limits of each test.
+Use the [Unraid AIO Fleet field guide](../skills/unraid-aio-fleet/SKILL.md) for the complete procedure. The guides below can be read directly without an agent.
 
-Manifest fields include the following.
+## Choose a starting point
 
-- `path`: local checkout path used by operator commands.
-- `app_slug`: stable fleet slug.
-- `workflow_name`: user-facing GitHub Actions workflow name.
-- `image_name`: image path without registry, for example `wgross19/example-aio`.
-- `docker_cache_scope`: GitHub Actions cache scope for the main image.
-- `pytest_image_tag`: local image tag used by integration tests.
-- `publish_profile`: one of `template`, `upstream-aio-track`, `changelog-version`, `dify`, `multi-component`, or `signoz-suite`.
-- `release_name`: user-facing release workflow name.
-- `upstream_name` and `image_description`: OCI metadata labels.
-- `xml_paths`: XML/template paths watched by CI.
-- `catalog_assets`: source-to-target copy rules for `awesome-unraid` sync.
+| Situation | Start here |
+| --- | --- |
+| Evaluating upstream | [Assess the runtime](../skills/unraid-aio-fleet/references/runtime-assessment.md) and record a [brief](../skills/unraid-aio-fleet/assets/runtime-brief.md) |
+| New package | [Create an independent copy](../skills/unraid-aio-fleet/references/new-app.md) with a standalone example manifest |
+| Existing package | Inventory current writers, CI, published images and [saved settings](saved-templates.md) before proposing a migration |
+| Shared tooling | [Bundle diagnostics, the overlay and applicable backup support](../skills/unraid-aio-fleet/references/runtime-and-tools.md) |
+| New application channel | [Review protected enrollment](../skills/unraid-aio-fleet/references/production-integration.md) before combining code, policy and live settings |
 
-Optional fields:
-
-- `generated_template`: marks repos whose XML is generated from source data.
-- `generator_check_command`: command run before XML validation.
-- `checkout_submodules`: enable when the build needs submodule contents.
-- `extra_publish_paths`: paths that should trigger image publishing.
-- `extended_integration`: manual extended integration test input and pytest args.
-- `components`: component-aware publish lanes, used when a repo publishes more
-  than one AIO-managed image.
-- `upstream_components`: matrix values for component-aware upstream checks.
-- `upstream_commit_paths`: files committed by an upstream monitor PR.
-- `upstream_monitor`: version/digest sources used by central upstream PR automation.
-- `upstream_monitor[].submodule_path`: tracked gitlink to update with the
-  upstream PR, used by repos that vendor upstream sources as a submodule.
-- `upstream_monitor[].submodule_ref_template`: ref or branch template used for
-  the submodule checkout, for example `codex/openmemory-{version}-aio`.
-- `previous_tag_command`: release-script command used as the changelog base tag.
-
-## Playbook
-
-Generate the starting checklist from the control plane:
+Use the [local environment](../README.md#work-on-fleet). Run the following from Fleet. The fictional Orchard example prints planning suggestions. It does not create a repository, register an app or confer publishing rights.
 
 ```bash
-python -m aio_fleet onboard-repo --repo <repo> --mode existing
-python -m aio_fleet onboard-repo --repo <repo> --mode new-from-template
-python -m aio_fleet onboard-repo --repo <repo> --mode rehab
-python -m aio_fleet onboard-repo --repo <repo> --shape single-image
-python -m aio_fleet onboard-repo --repo <repo> --shape multi-component
-python -m aio_fleet onboard-repo --repo <repo> --shape submodule-backed
-python -m aio_fleet onboard-repo --repo <repo> --shape destination-only
-python -m aio_fleet onboard-repo --repo <repo> --shape rehab-only
-python -m aio_fleet promote-rehab --repo <repo> --dry-run --format json
+python -m aio_fleet onboard-repo --repo orchard-aio --mode new-from-template --shape single-image --profile changelog-version --local-path-base .. --image-name dub19/orchard-aio
 ```
 
-Use `existing` for a current app repo that is already structurally close to the
-fleet model, `new-from-template` for a brand new repo created from
-`unraid-aio-template`, and `rehab` only for neglected repos that should appear
-on the dashboard without blocking active fleet validation. Use `--shape` to model the actual repository. Multi-component, bundled dependency and submodule examples describe capabilities. Inspect `fleet.yml` for active registrations.
+Review the suggested commands before using them. They can assume a **public** repository and GitHub template mode. Confirm ownership, visibility and the starter's `is_template` flag. The [starter copy procedure](https://github.com/wgross19/unraid-aio-template/blob/main/docs/customization-guide.md#create-a-clean-copy) also works when the flag is off.
 
-1. Create the repo from `unraid-aio-template`.
-2. Keep only app-specific source/runtime/template/docs/tests in the app repo.
-3. Add the repo to `fleet.yml`, including Docker Hub image name, XML assets,
-   release profile, and upstream monitor config.
-4. Export `.aio-fleet.yml` into the app repo.
-5. Validate the app repo through central policy and cleanup checks.
-6. Run a central control-check dry-run against the app commit.
-7. Run upstream-monitor and registry dry-runs.
-8. Confirm effective v2 paths, preserved saved fields, installation and upgrade evidence, protected release approval and both public registries. Open a matching `awesome-unraid` PR only after image verification.
-9. Review the support draft, user guides and metadata. Confirm the catalog merge and primary feed separately.
-10. Prove `aio-fleet / required`, `Superagent Security Scan`, and `Contributor trust`
-    appear on a real app PR before branch protection depends on them.
+## Define the app contract
 
-Acceptance commands:
+Keep app-specific files in the new repository. Replace the services, upstream pins, sample diagnostics profile, image name, helper defaults, tests, XML, icon and documentation. Remove the copied starter workflow from the derived app. Verify the behavior of each remaining service. The starter's example database service sleeps.
 
-```bash
-python -m aio_fleet export-app-manifest --repo <repo> --write
-python -m aio_fleet validate-repo --repo <repo> --repo-path ../<repo>
-python -m aio_fleet cleanup-repo --repo <repo> --verify
-python -m aio_fleet cleanup-repo --repo <repo> --fix --verify
-python -m aio_fleet control-check --repo <repo> --sha <commit-sha> --event pull_request --dry-run
-python -m aio_fleet release preflight --repo <repo> --sha <commit-sha> --mode transaction --format json
-python -m aio_fleet upstream monitor --repo <repo> --dry-run
-python -m aio_fleet registry verify --repo <repo> --sha <commit-sha> --dry-run --verbose
-python -m aio_fleet sync-catalog --repo <repo> --catalog-path ../awesome-unraid --dry-run
-python -m aio_fleet support-thread render --repo <repo>
-python -m aio_fleet doctor
-```
+Model the contract **locally** first. Inspect [manifest validation](../src/aio_fleet/manifest.py) and [export](../src/aio_fleet/app_manifest.py). Use the [standalone example](../skills/unraid-aio-fleet/references/new-app.md#3-model-the-contract-locally) and adapt the following fields.
 
-## Rehab Mode
+| Concern | Review |
+| --- | --- |
+| Identity | Manifest key, `github_repo`, `path` relative to the command's working directory, `app_slug`, `public` and `catalog_published`. Use explicit Boolean values. |
+| Image and tests | `image_name` such as `dub19/your-app-aio`, `docker_cache_scope`, `pytest_image_tag`, `publish_platforms`, native dependencies, actual probe markers, test commands and timeouts |
+| Release | `publish_profile`, `release_name`, `upstream_name`, `upstream_version_key`, `image_description`, release suffix and additional paths. Check what the chosen path actually supports. |
+| Updates | `upstream_monitor` entries including provider, source repo, version key, separate immutable pin, stability and `pr` or `notify` strategy. Review files in `upstream_commit_paths`. |
+| Distribution | `xml_paths`, `catalog_assets` with XML and PNG source and target, historical `saved_template` contract, and any `generated_template` and `generator_check_command` |
 
-`rehab` mode is intentionally planning-first and non-blocking. A rehab repo may
-appear in the Fleet Command Center while staying out of active app commands
-such as `validate --all`, registry verification, release publish, and upstream
-monitor `--all`.
+A new app has no historical template. Use a clearly labeled proposed interface for local tests. Omitting `saved_template` skips some validation. For an existing package derive the baseline from real shipped XML and retain regression fixtures. Compare host defaults, mode, masks and WebUI manually. Test prior saved fields on populated copies.
 
-Promote a rehab repo only after:
+## Generate, test and review
 
-- the local checkout is synced to `main`;
-- Dockerfile, runtime wrapper, XML, README, and support docs have been audited;
-- publish profile and upstream monitor strategy are explicit;
-- `.aio-fleet.yml` has been exported from `fleet.yml`;
-- legacy workflows/config/scripts that `aio-fleet` replaces are removed;
-- central validation and cleanup verification pass;
-- `aio-fleet / required`, `Superagent Security Scan`, and `Contributor trust` appear on a
-  real PR.
+1. Preview `export-app-manifest` with the local `--manifest` path before the subcommand. Review the destination. The `--write` variant replaces `.aio-fleet.yml` in the derived app. Check the resulting diff. Keep the source of truth in Fleet.
+2. Run the [worked validation sequence](../skills/unraid-aio-fleet/references/new-app.md#4-generate-and-test-the-contract) for a new app or [existing-app checks](../AGENTS.md#local-development) for an enrolled one. Review configured generators as executable code. Inspect `cleanup-repo --verify` results before removing old files. `--fix` and `--remove` can delete local work.
+3. Run real unit and integration tests in a disposable environment. Exercise the correct prebuilt tag, every advertised platform, persistent writes, authentication, failure, restart, upgrade and restore. Inspect executed and skipped counts. A `control-check --dry-run` only describes the plan.
+4. Replace starter guides with product docs. Include `README.md`, `AGENTS.md`, `CHANGELOG.md` and a linked `docs/upgrading.md`. Document storage, credentials, provider precedence, safe backups, rollback, affected versions and support. Render a support draft and replace generic fields.
+5. Plan the [GitHub App](github-app.md), [effective checks](required-checks.md), [GitHub policy](../infra/github/github-policy.yml), validation-only routing and protections before merging active registration. Prove `aio-fleet / required` from the expected issuer on a real app PR. Proposed extra contexts require separate verification. Existing writers and pending approvals need reconciliation.
+6. Verify [the release path](release-model.md) and [readiness](release-readiness.md) before any distribution. `public: false` is a reporting boundary. `catalog_published: false` blocks ordinary XML sync. Neither turns off polling. The protected controller expects an explicit app identity, historical versions and a recoverable predecessor. Never fabricate them.
+7. Distribute verified images first. Review the matching [catalog change and primary listing](../skills/unraid-aio-fleet/references/catalog-and-support.md). Verify a real install separately from updating a saved configuration.
 
-`promote-rehab` does not mutate `fleet.yml`; it produces the acceptance pack
-for moving a rehab repo into the active `repos` map. It blocks on missing local
-checkout, dirty worktree, and retired shared files, and it prints the exact
-manifest entry and first central validation commands needed for the promotion
-PR.
+## Other onboarding modes
 
-## Multi-Component Repos
-
-For separately published images, declare `components` and give each image its own context, Dockerfile, cache scope, upstream version key, suffix and release policy. Keep registry-only helpers separate from catalog and formal release claims.
-
-For a single wrapper with multiple upstream dependencies, use separate monitor entries. GBrain illustrates a primary source pin with additional dependency notifications.
-
-## Submodule-Backed Repos
-
-For an app that builds from a Git submodule, set `checkout_submodules: true`, include the gitlink in
-`upstream_commit_paths`, and declare the submodule path/ref in the matching
-monitor entry. If the AIO wrapper carries fork-only patches, keep those patches
-on a version-specific branch in the configured fork, then let `aio-fleet`
-advance the app repo gitlink in a verified upstream PR.
+- **Existing or rehab.** Use `--mode existing` for an established wrapper. `--mode rehab` and `--shape rehab-only` plan nonblocking work outside active `repos`. For an existing rehab entry, `promote-rehab --repo "$APP" --dry-run --format json` prepares a proposal. It does not edit the manifest. Check the branch, local changes, retired files, tests and proposed controls before moving an app into active automation.
+- **Multiple upstreams.** A single image can track several dependencies. Use separate monitors, including notifications for dependencies that need a human decision. A daily candidate requires exactly one stable primary `pr` source matching the upstream version key.
+- **Multiple images.** Use `--shape multi-component` for genuinely separate images. Define each component's context, Dockerfile, cache scope, tests, version argument, suffix, registry and XML. Capability in a manifest does not extend the publisher's destination list.
+- **Submodules.** For `--shape submodule-backed` review `checkout_submodules`, `submodule_path` and `submodule_ref_template`. Include the gitlink in `upstream_commit_paths`. Verify both the selected revision and any fork-only patches.
+- **Destination only.** A downstream catalog can be a dashboard destination without becoming an app or receiving release jobs.
