@@ -11,5 +11,11 @@
     "backup": "seaweedfs",
     "releases_per_app": 3
   },
-  "controller": null
+  "controller": {
+    "app": 6255840,
+    "installation": 193811761,
+    "environment": 31012477875,
+    "history_rule": 29733404,
+    "ledger_rule": 29733406
+  }
 }
