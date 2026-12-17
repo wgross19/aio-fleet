@@ -37,7 +37,10 @@ Keep that exclusion in effect throughout both stages. A registry tag update
 cannot atomically exclude an independent writer.
 
 For initial staging, the registry must also return a single `NAME_UNKNOWN`
-error with HTTP 404. A visible registry repository with no tags can be a
+error with HTTP 404. Before requesting the version review, the read-only
+job checks this response and requires both expected manifest names to be
+missing. The protected job repeats the registry inventory with its own
+identity. A visible registry repository with no tags can be a
 partial upload. Stop if it disagrees with the package inventory. Once the
 first child manifest is accepted, the controller requires current private,
 Fleet-linked package metadata before any further write. If this check
@@ -73,6 +76,12 @@ fails, inspect the partial package with the owner before any new action.
    that check in place.
 
 ## Interruptions
+
+Read the last `Base recovery` lines in the failed step. An operation with
+no HTTP status has no confirmed response. A status reports the exchange
+only. For example, HTTP 202 starts an upload session and the client must
+still validate its location. A rejected location stops the transfer.
+Keep signed URLs, grants and raw service responses out of logs and issues.
 
 A timeout may occur after GHCR accepts a write. Stop and repeat the owner
 inventory and **inspect**. Never approve a blind retry. If a reviewed tag

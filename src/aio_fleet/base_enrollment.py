@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -36,6 +37,17 @@ REVIEW = {
 def require(condition, reason):
     if not condition:
         raise Hold(reason)
+
+
+@contextmanager
+def exchange(label, *args):
+    """Log fixed operation names and numeric status only, never request data."""
+    print(f"Base recovery: {label}", flush=True)
+    with registry._response(*args) as response:
+        status = response.status
+        require(type(status) is int and 100 <= status <= 599, "Invalid HTTP status")
+        print(f"Base recovery: {label} HTTP {status}", flush=True)
+        yield response
 
 
 def authorize(env, token):
@@ -84,7 +96,8 @@ def source():
 
 
 def package(token):
-    with registry._response(
+    with exchange(
+        "package metadata",
         public.API,
         "GET",
         DETAIL,
@@ -145,8 +158,12 @@ class Overlay(registry.Endpoint):
         scope = "pull" if op == "inspect" else "pull,push"
         query = urlencode({"service": self.host, "scope": f"repository:{NAME}:{scope}"})
         auth = base64.b64encode(("wgross19:" + token).encode()).decode()
-        with registry._response(
-            self.host, "GET", "/token?" + query, {"Authorization": "Basic " + auth}
+        with exchange(
+            "registry grant",
+            self.host,
+            "GET",
+            "/token?" + query,
+            {"Authorization": "Basic " + auth},
         ) as response:
             require(response.status == 200, "GHCR grant unavailable")
             value = json.loads(registry._bytes(response, 65536))["token"]
@@ -188,6 +205,7 @@ class Overlay(registry.Endpoint):
                         and suffix == "manifests/" + pin
                     )
             require(approved, "Unapproved overlay write")
+            print("Base recovery: recheck authority before write", flush=True)
             self.check()
             if suffix in ("manifests/" + TAG, "manifests/latest"):
                 source()
@@ -199,9 +217,16 @@ class Overlay(registry.Endpoint):
                     "Registry changed immediately before tagging",
                 )
         headers["Authorization"] = "Bearer " + self._grant
-        return registry._response(
-            self.host, method, self.prefix + suffix, headers, body
-        )
+        label = {
+            ("GET", "tags"): "tag inventory",
+            ("GET", "manifests"): "manifest read",
+            ("GET", "blobs"): "blob read",
+            ("HEAD", "blobs"): "blob lookup",
+            ("POST", "blobs"): "start upload",
+            ("PUT", "blobs"): "complete upload",
+            ("PUT", "manifests"): "write manifest",
+        }.get((method, suffix.partition("/")[0]), "registry exchange")
+        return exchange(label, self.host, method, self.prefix + suffix, headers, body)
 
     def tags(self, *, unlisted):
         with self.request("GET", "tags/list") as response:
@@ -252,7 +277,9 @@ def verify(target, blobs, tags):
 
 
 def enroll(archive, env, token):
+    print("Base recovery: verify workflow and review", flush=True)
     op, stage = authorize(env, token)
+    print("Base recovery: verify archive", flush=True)
     blobs = recovery.unpack(archive)
     with recovery.checked(blobs) as (_, report, layout, raw):
         require(
@@ -263,10 +290,20 @@ def enroll(archive, env, token):
             and digest(raw) == PIN,
             "Historical archive changed",
         )
+        print("Base recovery: verify Docker Hub predecessors", flush=True)
         source()
         identifier = package(token)
         if stage == "preflight" and identifier is None:
             require(op != "latest", "No private predecessor")
+            if op == "version":
+                # Reject ambiguous inventory before asking for a deployment.
+                # The protected job must independently repeat the full check.
+                reader = Overlay(token, "inspect", None, blobs)
+                reader.tags(unlisted=True)
+                require(
+                    reader.read(TAG) is None and reader.read("latest") is None,
+                    "Unexpected base manifest",
+                )
             require(authorize(env, token) == (op, stage), "Approval changed")
             return "Unlisted to Fleet. Hold for complete owner inventory."
         require(
@@ -344,8 +381,21 @@ def main():
         ValueError,
         OSError,
         subprocess.SubprocessError,
-    ):
+    ) as exc:
         # Never emit response text, grants, package metadata or signed URLs.
+        if type(exc) is Hold:
+            reason = {
+                "Missing upload session": "missing upload location",
+                "Unexpected upload location": "rejected upload location",
+                "Expected independent environment approval": "approval mismatch",
+                "Publisher is not running on current main": "stale workflow",
+                "GitHub read unavailable": "GitHub read failed",
+                "Unapproved overlay write": "write outside approved graph",
+                "Review partial package before retry": "partial package",
+                "Registry exchange interrupted. Reconcile before retry": "interrupted exchange",
+            }.get(str(exc))
+            if reason:
+                print("Base recovery: " + reason, flush=True)
         raise SystemExit(
             "Enrollment held. Inspect both registries and owner inventory before another attempt."
         ) from None

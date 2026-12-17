@@ -205,7 +205,7 @@ def test_two_separate_reviews_and_default_read_only(case, message):
     case.select("version")
     case.live["/actions/runs/42/approvals"][0]["state"] = "pending"
     assert "Unlisted" in case.execute()
-    assert not case.writes and not case.grants
+    assert not case.writes and case.grants == ["repository:wgross19/aio-base:pull"]
     case.live["/actions/runs/42/approvals"][0]["state"] = "approved"
     case.select("version", "apply")
     case.execute()
@@ -238,6 +238,52 @@ def test_unlisted_package_is_only_a_hold(case):
     with pytest.raises(Hold):
         case.execute()
     assert not case.writes and not case.grants
+
+
+@pytest.mark.parametrize("tag", [b.TAG, "latest"])
+def test_version_preflight_stops_on_visible_tag_without_push(case, tag):
+    case.select("version")
+    case.tags[tag] = case.index
+    with pytest.raises(Hold, match="Unexpected base manifest"):
+        case.execute()
+    assert case.grants == ["repository:wgross19/aio-base:pull"]
+    assert not case.writes
+
+
+def test_version_preflight_refuses_ambiguous_empty_registry(case):
+    case.select("version")
+    case.registry_missing = (200, {"name": b.NAME, "tags": []})
+    with pytest.raises(Hold, match="Cannot inspect GHCR tags"):
+        case.execute()
+    assert not case.writes and case.grants == ["repository:wgross19/aio-base:pull"]
+
+
+def test_recovery_progress_never_logs_session_or_body(case, capsys):
+    case.select("version", "apply")
+    case.lost = b.TAG
+    with pytest.raises(Hold):
+        case.execute()
+    output = capsys.readouterr().out
+    assert "start upload HTTP 202" in output
+    assert "complete upload HTTP 201" in output
+    assert "write manifest" in output
+    for private in ("session", "digest=", "Bearer", "Basic", "sha256:", "uploads/"):
+        assert private not in output
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_cli_reports_only_known_hold_categories(monkeypatch, capsys, allowed):
+    def fail(*args):
+        raise Hold("Unexpected upload location" if allowed else "secret URL")
+
+    monkeypatch.setattr(b, "enroll", fail)
+    monkeypatch.setenv("GH_TOKEN", "secret token")
+    monkeypatch.setattr("sys.argv", ["base_enrollment", "bundle"])
+    with pytest.raises(SystemExit, match="Enrollment held"):
+        b.main()
+    output = capsys.readouterr()
+    assert ("rejected upload location" in output.out) is allowed
+    assert "secret" not in output.out + output.err
 
 
 @pytest.mark.parametrize(
