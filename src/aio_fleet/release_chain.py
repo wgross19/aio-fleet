@@ -65,6 +65,11 @@ def tip(repository, read=http_json):
 
 
 def tree(repository, ref, read):
+    """Read a directory. For identity checks pass the tree object ID.
+
+    GitHub can return the requested commit ID when a commit is used to
+    list its root directory. Only a tree lookup identifies the tree itself.
+    """
     result = read(github(repository) + "/git/trees/" + oid(ref))
     files = {
         row["path"]: (row["mode"], row["type"], oid(row["sha"]))
@@ -268,7 +273,8 @@ def proposal(repo, entry, base, phase, number, read=http_json, *, merged=False):
     commit = read(root + "/commits/" + head)
     signature = commit["commit"]["verification"]
     _, expected = tree(repo.github_repo, base, read)
-    sha, actual = tree(repo.github_repo, head, read)
+    tree_id = commit["commit"]["tree"]["sha"]
+    sha, actual = tree(repo.github_repo, tree_id, read)
     for name, data in edits.items():
         if expected[name][2] == blob_id(data):
             raise ValueError("Expected release edit missing")
@@ -281,7 +287,7 @@ def proposal(repo, entry, base, phase, number, read=http_json, *, merged=False):
         or signature["verified"] is not True
         or signature["reason"] != "valid"
         or [p["sha"] for p in commit["parents"]] != [base]
-        or sha != commit["commit"]["tree"]["sha"]
+        or sha != tree_id
         or actual != expected
     ):
         raise ValueError("Unexpected signed commit, parent or file content")

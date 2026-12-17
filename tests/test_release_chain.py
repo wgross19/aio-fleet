@@ -9,6 +9,7 @@ from aio_fleet import release_chain as rc
 from aio_fleet import source_evidence as se
 
 BASE, FIRST, INTERMEDIATE, SECOND, MAIN, OTHER = [c * 40 for c in "123456"]
+PR_TREES = {FIRST: "9" * 40, SECOND: "a" * 40}
 BOT = {"login": "aio-fleet[bot]", "id": se.BOT, "type": "Bot"}
 
 
@@ -61,10 +62,10 @@ def setup():
             }
         return ("100644", "blob", key)
 
-    def add_tree(ref, files, catalog=False, alias=None):
+    def add_tree(ref, files, catalog=False):
         path = rc.github(rc.CATALOG) if catalog else root
         objects[path + "/git/trees/" + ref] = {
-            "sha": alias or ref,
+            "sha": ref,
             "truncated": False,
             "tree": [
                 {"path": k, "mode": v[0], "type": v[1], "sha": v[2]}
@@ -101,8 +102,11 @@ def setup():
     ]:
         edits = rc.generate(repo, entry, base, phase, read)
         files.update({k: add_blob(v) for k, v in edits.items()})
+        # A lookup by commit can echo that commit ID even though the entries
+        # are from its tree. The PR and squash share only the tree ID.
         add_tree(pr, files)
-        add_tree(merge, files, alias=pr)
+        add_tree(merge, files)
+        add_tree(PR_TREES[pr], files)
         name = {"full_name": repo.github_repo}
         objects[f"{root}/pulls/{number}"] = {
             "state": "closed",
@@ -123,7 +127,7 @@ def setup():
                 "committer": {"id": 19864447, "login": "web-flow"},
                 "commit": {
                     "verification": {"verified": True, "reason": "valid"},
-                    "tree": {"sha": pr},
+                    "tree": {"sha": PR_TREES[pr]},
                 },
                 "parents": [{"sha": base}],
             }
@@ -155,6 +159,8 @@ def test_two_signed_changes_and_cumulative_preview():
     actual = c.collect()
     assert actual["source_pr"]["merged_sha"] == INTERMEDIATE
     assert actual["release_pr"]["merged_sha"] == MAIN
+    assert actual["source_pr"]["merged_tree"] == PR_TREES[FIRST]
+    assert actual["release_pr"]["merged_tree"] == PR_TREES[SECOND]
     assert rc.decide(c.repo, actual).action == "build_candidate"
     edits = rc.generate(c.repo, c.entry, INTERMEDIATE, "release", c.read)
     assert b"Prior release." in edits["CHANGELOG.md"]
@@ -182,6 +188,7 @@ def test_two_signed_changes_and_cumulative_preview():
         "parent",
         "merge-parent",
         "merge-tree",
+        "wrong-tree-id",
         "merge-signature",
         "merge-issuer",
         "pr-issuer",
@@ -206,7 +213,7 @@ def test_fail_closed(which, fault):
     pr = c.objects[c.root + "/pulls/" + str(which)]
     original = c.objects[c.root + "/commits/" + head]
     result = c.objects[c.root + "/commits/" + merged]
-    tree = c.objects[c.root + "/git/trees/" + head]
+    tree = c.objects[c.root + "/git/trees/" + PR_TREES[head]]
 
     def check(ref):
         return c.objects[
@@ -227,6 +234,8 @@ def test_fail_closed(which, fault):
         result["parents"][0]["sha"] = OTHER
     elif fault == "merge-tree":
         result["commit"]["tree"]["sha"] = OTHER
+    elif fault == "wrong-tree-id":
+        tree["sha"] = head
     elif fault == "merge-signature":
         result["commit"]["verification"]["reason"] = "invalid"
     elif fault == "merge-issuer":

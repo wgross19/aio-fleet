@@ -101,7 +101,8 @@ def signed(base, head, changes, read=http_json):
     ):
         raise Hold("Untrusted signed catalog head")
     _, before = tree(CATALOG, base, read)
-    identity, after = tree(CATALOG, head, read)
+    tree_id = commit["commit"]["tree"]["sha"]
+    identity, after = tree(CATALOG, tree_id, read)
     icons = directory(before, "icons", read)
     for path, data in changes.items():
         target = before
@@ -118,7 +119,7 @@ def signed(base, head, changes, read=http_json):
     if directory(after, "icons", read) != icons:
         raise Hold("Unexpected icon directory changes")
     before["icons"] = after["icons"]
-    if before != after or identity != commit["commit"]["tree"]["sha"]:
+    if before != after or identity != tree_id:
         raise Hold("Unexpected catalog tree or file modes")
     return identity
 
