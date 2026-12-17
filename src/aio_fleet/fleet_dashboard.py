@@ -18,7 +18,9 @@ from aio_fleet.failure_classifier import classify_workflow_state
 from aio_fleet.fleet_queue import enrich_command_center_state
 from aio_fleet.github_cli import github_cli_env
 from aio_fleet.manifest import FleetManifest, RepoConfig
+from aio_fleet.protected_audit import audit as audit_channel
 from aio_fleet.public_text import assert_public_text
+from aio_fleet.publisher_policy import protected
 from aio_fleet.registry import (
     compute_registry_tags,
     registry_failures_are_sha_only,
@@ -149,6 +151,7 @@ def dashboard_report(
         catalog_sync=_catalog_sync_map(manifest),
         redact_private=True,
         registry_verify_attempts=1,
+        channel_audits={r["repo"]: r for r in registry_rows if protected(r["repo"])},
     )
     _apply_release_states(active_rows, release_rows, registry_rows)
     workflow = control_plane_health(repo=issue_repo)
@@ -1326,6 +1329,8 @@ def _dashboard_row(
         check=check,
         safety=safety,
     )
+    if result.updates_available and result.strategy == "pr" and protected(repo.name):
+        next_action = "review the protected channel in Fleet"
     return {
         "repo": repo.name,
         "component": result.component,
@@ -1469,6 +1474,11 @@ def rehab_checklist(repo: str) -> list[str]:
 
 
 def _repo_registry_states(repo: RepoConfig) -> dict[str, dict[str, Any]]:
+    if protected(repo.name):
+        row = audit_channel(repo)
+        row["state"] = _registry_row_state(row["failures"])
+        row["verified_at"] = datetime.now(UTC).replace(microsecond=0).isoformat()
+        return {"aio": row}
     states: dict[str, dict[str, Any]] = {}
     sha = _git_head(repo.path)
     components = _publish_components(repo)
@@ -1649,6 +1659,8 @@ def _apply_release_states(
             else:
                 row["release_detail"] = release
         registry = registry_by_key.get((repo, component))
+        if protected(repo) and row.get("strategy") == "pr":
+            registry = registry_by_key.get((repo, "aio"))
         if registry:
             row["registry"] = _registry_label(registry)
             if registry.get("state") == "private-skipped":
@@ -2539,6 +2551,20 @@ def _render_next_commands(
     lines.extend(["## Next Commands", ""])
     commands: list[str] = []
     for row in rows:
+        if protected(row.get("repo")):
+            if row.get("update") and row.get("strategy") == "notify":
+                commands.append(
+                    fleet_command(
+                        "upstream", "assess", "--repo", row["repo"], "--format", "json"
+                    )
+                )
+            if row.get("registry_detail", {}).get("failures"):
+                commands.append(
+                    fleet_command(
+                        "registry", "verify", "--repo", row["repo"], "--verbose"
+                    )
+                )
+            continue
         release_publish_handled = False
         release_detail = row.get("release_detail")
         if isinstance(release_detail, dict):

@@ -345,6 +345,7 @@ jobs:
           python -m pip install --force-reinstall .
 
       - name: Validate upstream monitor handoff
+        id: validate-monitor
         if: ${{ github.event.schedule == '43 10 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'upstream-monitor') || steps.dashboard-controls.outputs.upstream_monitor == 'true' }}
         env:
           PYTHONNOUSERSITE: "1"
@@ -358,6 +359,7 @@ jobs:
             --output "${handoff}/validated-report.json"
 
       - name: Apply upstream monitor actions
+        id: apply-monitor
         if: ${{ github.event.schedule == '43 10 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'upstream-monitor' && !inputs.dry_run) || steps.dashboard-controls.outputs.upstream_monitor == 'true' }}
         env:
           AIO_FLEET_WORKFLOW_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -512,8 +514,10 @@ jobs:
         if: ${{ always() && (github.event.schedule == '43 10 * * *' || inputs.mode == 'upstream-monitor') }}
         run: |
           set -euo pipefail
-          if [[ ! -f upstream-report.json && -f "${RUNNER_TEMP}/upstream-monitor/report.json" ]]; then
-            cp "${RUNNER_TEMP}/upstream-monitor/report.json" upstream-report.json
+          if [[ "${{ steps.validate-monitor.outcome }}" != success || "${{ steps.apply-monitor.outcome }}" == failure ]]; then
+            printf '%s\n' '{"status":1,"repos":[{"repo":"monitor","error":"Upstream discovery or handoff failed"}]}' > upstream-report.json
+          elif [[ "${{ steps.apply-monitor.outcome }}" == skipped ]]; then
+            cp "${RUNNER_TEMP}/upstream-monitor/validated-report.json" upstream-report.json
           fi
           python -m aio_fleet workflow upstream-summary \
             --input upstream-report.json \

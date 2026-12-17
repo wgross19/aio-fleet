@@ -143,6 +143,8 @@ def summarize_report(
                     "",
                 }:
                     actions.append({"repo": item.get("repo", ""), **action})
+        if report.get("status", 0) != 0:
+            return "failure", "Upstream discovery or validation failed", [], {}
         if errors:
             summary = f"Upstream monitor failed for {len(errors)} repo(s)"
             annotations = [

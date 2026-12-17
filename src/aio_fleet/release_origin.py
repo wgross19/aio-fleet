@@ -15,7 +15,7 @@ from aio_fleet.manifest import load_manifest
 from aio_fleet.nightly import prior_releases
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, VERSION
-from aio_fleet.publisher_policy import APPS, destinations
+from aio_fleet.publisher_policy import APPS, destinations, reviewed_text
 from aio_fleet.registry_transport import HOSTS, Endpoint, _bytes, _response
 from aio_fleet.release_chain import CATALOG, file_at, github, tip, tree
 from aio_fleet.sealed_transfer import _unique
@@ -64,7 +64,7 @@ class Anonymous:
         return Endpoint(host, path, self, lambda: False).read(tag)
 
 
-def initial(repo):
+def observe_history(repo):
     """Verify both formal releases plus separately pinned manual publication."""
     main = tip(CATALOG)
     _, files = tree(CATALOG, main, http_json)
@@ -73,10 +73,16 @@ def initial(repo):
         object_pairs_hook=_unique,
     )
     legacy = json.loads(
-        Path("docs/legacy-channels.json").read_bytes(), object_pairs_hook=_unique
+        reviewed_text("docs/legacy-channels.json"), object_pairs_hook=_unique
     ).get(repo.name)
     versions = prior_releases(repo)
     report = inspect_channel(repo, versions, rows, Anonymous(repo.name).read, legacy)
+    return main, legacy, versions, report
+
+
+def initial(repo):
+    """Anchor bootstrap in the public inventory and its provenance."""
+    main, legacy, versions, report = observe_history(repo)
     statements = audit(repo, report, legacy)
     history = dict(report["platforms"])
     if legacy:
