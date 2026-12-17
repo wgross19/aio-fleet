@@ -12,7 +12,7 @@ on:
       owner_review:
         description: Confirm the owner package inventory and exclusive write access
         type: choice
-        options: [none, absent-exclusive, private-version-fleet-only]
+        options: [none, private-partial-fleet-only, private-version-fleet-only]
         default: none
         required: true
       expected_index:
@@ -35,6 +35,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       artifact: ${{ steps.recovery.outputs.artifact-id }}
+      inventory: ${{ steps.preflight.outputs.inventory }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -69,6 +70,7 @@ jobs:
           done
           python -P -m aio_fleet.base_recovery rehearse "$RUNNER_TEMP/base/base.tar"
       - name: Verify source and destination before approval
+        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
           STAGE: preflight
@@ -83,7 +85,7 @@ jobs:
           retention-days: 1
   stage:
     needs: verify
-    if: needs.verify.result == 'success' && needs.verify.outputs.artifact != '' && (inputs.operation == 'version' || inputs.operation == 'latest')
+    if: needs.verify.result == 'success' && needs.verify.outputs.artifact != '' && needs.verify.outputs.inventory != '' && (inputs.operation == 'version' || inputs.operation == 'latest')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: registry-publish
@@ -114,4 +116,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           STAGE: apply
+          EXPECTED_INVENTORY: ${{ needs.verify.outputs.inventory }}
         run: python -P -m aio_fleet.base_enrollment "$RUNNER_TEMP/base/base.tar"
