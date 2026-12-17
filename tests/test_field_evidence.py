@@ -1,4 +1,5 @@
 import json
+import runpy
 import subprocess
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -107,6 +108,169 @@ def filled(repo, source, build):
             p["stateful"] = dict.fromkeys(p["stateful"], "passed")
             p["stateful"]["receipt"] = DIGEST
     return doc
+
+
+ARM = "linux/arm64"
+AMD = "linux/amd64"
+BROKEN = "v3.3.0-aio.1"
+WORKING = "v3.3.0-aio.2"
+
+
+def honcho_history():
+    """Use the native runner's own pins, independently of the form generator."""
+    native = runpy.run_path("infra/runtime/honcho-history.py")
+    assert native["RECOVERY_SEEDS"]["arm64", BROKEN] == WORKING
+    repo, source, build = setup("honcho-aio")
+    source["floor"] = WORKING
+    source["versions"] = [WORKING, BROKEN]
+    source["history"] = {
+        tag: {
+            "linux/" + arch: "sha256:" + pins[tag]
+            for arch, pins in native["IMAGES"].items()
+        }
+        for tag in source["versions"]
+    }
+    return repo, source, build
+
+
+def measured_honcho():
+    repo, source, build = honcho_history()
+    doc = filled(repo, source, build)
+    recovery = doc["platforms"][ARM]["recovery"]
+    recovery["failure"].update(
+        exit_code=126, reason="exec format error", receipt="sha256:" + "a" * 64
+    )
+    for role, mark in (("candidate", "b"), ("restore", "c")):
+        recovery[role].update(
+            read_previous="passed",
+            write_new="passed",
+            read_after_recreation="passed",
+            receipt="sha256:" + mark * 64,
+        )
+    recovery["restore"]["independent_backup"] = "passed"
+    return repo, source, build, doc
+
+
+def test_known_arm_failure_cannot_be_reported_as_an_upgrade():
+    repo, source, build = honcho_history()
+    form = field.challenge(repo, source, build)
+    amd, arm = (form["platforms"][p] for p in (AMD, ARM))
+    assert "recovery" not in amd and set(amd["upgrades"]) == {WORKING, BROKEN}
+    assert set(arm["upgrades"]) == {WORKING}
+    record = arm["recovery"]
+    assert record["failed_tag"] == BROKEN
+    assert record["failed_image"] == source["history"][BROKEN][ARM]
+    assert record["seed_tag"] == WORKING
+    assert record["seed_image"] == source["history"][WORKING][ARM]
+    for section in ("failure", "candidate", "restore"):
+        assert all(item is None for item in record[section].values())
+    legacy = filled(repo, source, build)
+    row = legacy["platforms"][ARM]
+    del row["recovery"]
+    row["upgrades"][BROKEN] = {
+        "from": source["history"][BROKEN][ARM],
+        "upgrade": "passed",
+        "rollback": "passed",
+        "receipt": DIGEST,
+    }
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, legacy, NOW, {})
+
+
+def test_approved_recovery_is_visible_in_the_qualification(monkeypatch):
+    from aio_fleet import production_publish as publish
+
+    repo, source, build, doc = measured_honcho()
+    monkeypatch.setattr(publish, "current_time", lambda: NOW)
+    result = publish.reviewed_state(repo, source, build, doc, recovering=False)
+    assert publish.reviewed_state(repo, source, build, doc, recovering=True) == result
+    assert field.decide(repo, result).action == "stage_dockerhub"
+    assert result["receipts"][ARM]["recovery"] == doc["platforms"][ARM]["recovery"]
+    assert "recovery" not in result["receipts"][AMD]
+    assert len(json.dumps(doc).encode()) < 48000
+
+
+@pytest.mark.parametrize(
+    "fault", ["failed", "seed", "moved", "retag", "floor", "order"]
+)
+def test_no_recovery_for_changed_honcho_history(fault):
+    repo, source, build = honcho_history()
+    history = source["history"]
+    if fault == "failed":
+        history[BROKEN][ARM] = DIGEST
+    elif fault == "seed":
+        history[WORKING][ARM] = DIGEST
+    elif fault == "moved":
+        history[BROKEN][AMD] = history[BROKEN][ARM]
+    elif fault == "retag":
+        history["v3.3.0-aio.3"] = history.pop(BROKEN)
+    elif fault == "floor":
+        source["floor"] = BROKEN
+    else:
+        source["versions"].reverse()
+    with pytest.raises(Hold):
+        field.challenge(repo, source, build)
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        ("recovery.failed_tag", WORKING),
+        ("recovery.seed_tag", BROKEN),
+        ("recovery.failed_image", DIGEST),
+        ("recovery.seed_image", DIGEST),
+        ("recovery.failure.exit_code", 0),
+        ("recovery.failure.exit_code", 256),
+        ("recovery.failure.exit_code", -1),
+        ("recovery.failure.exit_code", True),
+        ("recovery.failure.exit_code", "126"),
+        ("recovery.failure.reason", "timeout"),
+        ("recovery.failure.reason", "passed"),
+        ("recovery.failure.receipt", None),
+        ("recovery.failure.receipt", DIGEST),
+        ("recovery.candidate.read_previous", "skipped"),
+        ("recovery.candidate.write_new", None),
+        ("recovery.candidate.read_after_recreation", "failed"),
+        ("recovery.candidate.receipt", "sha256:" + "a" * 64),
+        ("recovery.restore.receipt", "sha256:" + "b" * 64),
+        ("recovery.restore.receipt", "abc"),
+        ("recovery.restore.independent_backup", "failed"),
+        ("recovery.restore.read_previous", None),
+        ("recovery.restore.write_new", "failed"),
+        ("recovery.restore.read_after_recreation", "skipped"),
+        ("stateful.interrupted_migration", "skipped"),
+        ("workload.errors", 1),
+    ],
+)
+def test_recovery_does_not_waive_any_measurement(path, value):
+    repo, source, build, doc = measured_honcho()
+    row = doc["platforms"][ARM]
+    *parts, last = path.split(".")
+    for part in parts:
+        row = row[part]
+    row[last] = value
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, doc, NOW, {})
+
+
+@pytest.mark.parametrize("cpu,tag", [(AMD, BROKEN), (AMD, WORKING), (ARM, WORKING)])
+@pytest.mark.parametrize("operation", ["rollback", "upgrade"])
+def test_every_bootable_predecessor_still_requires_both_operations(cpu, tag, operation):
+    repo, source, build, doc = measured_honcho()
+    doc["platforms"][cpu]["upgrades"][tag][operation] = "skipped"
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, doc, NOW, {})
+
+
+@pytest.mark.parametrize("app", field.IMAGE_CASES)
+def test_operator_cannot_choose_recovery_for_another_history(app):
+    repo, source, build = setup(app)
+    doc = filled(repo, source, build)
+    row = next(iter(doc["platforms"].values()))
+    del row["upgrades"][next(iter(source["history"]))]
+    row["recovery"] = measured_honcho()[-1]["platforms"][ARM]["recovery"]
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, doc, NOW, {})
 
 
 @pytest.mark.parametrize("app", field.IMAGE_CASES)
