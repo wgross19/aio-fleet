@@ -28,7 +28,9 @@ def test_app_boundary_matches_workflows():
 
 
 @pytest.mark.parametrize("name", policy.APPS)
-def test_real_destinations(monkeypatch, name):
+@pytest.mark.parametrize("route", ["legacy", "hold", "sealed"])
+def test_real_destinations(monkeypatch, name, route, publisher_routes):
+    publisher_routes(route)
     repo = load_manifest(ROOT / "fleet.yml").repo(name)
     monkeypatch.setenv("FLEET_EXPECTED_APP", name)
     monkeypatch.setattr(
@@ -40,6 +42,10 @@ def test_real_destinations(monkeypatch, name):
             "",
         ),
     )
+    if route != "legacy":
+        with pytest.raises(ValueError, match="Legacy publication disabled"):
+            registry_publish_command(repo, sha="a" * 40)
+        return
     command = registry_publish_command(repo, sha="a" * 40)
     assert command.count("--tag") == 2
 
@@ -62,7 +68,8 @@ def test_real_destinations(monkeypatch, name):
         "github",
     ],
 )
-def test_reject_invalid_destination(monkeypatch, fault):
+def test_reject_invalid_destination(monkeypatch, fault, publisher_routes):
+    publisher_routes("legacy")
     name = "honcho-aio"
     repo = SimpleNamespace(
         name=name,

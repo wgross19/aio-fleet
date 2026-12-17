@@ -231,8 +231,9 @@ def test_apply_dependency_floors_uses_live_resolvers(
 
 
 def test_create_blocks_when_floor_unresolvable(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, publisher_routes
 ) -> None:
+    publisher_routes("legacy")
     repo = _write_repo(tmp_path)
     monkeypatch.setattr(
         "aio_fleet.floors.load_floor_json",

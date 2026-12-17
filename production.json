@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "channels": {
-    "fastcrw-aio": {"route": "legacy"},
-    "gbrain-aio": {"route": "legacy"},
-    "honcho-aio": {"route": "legacy"}
+    "fastcrw-aio": {"route": "hold"},
+    "gbrain-aio": {"route": "hold"},
+    "honcho-aio": {"route": "hold"}
   },
   "storage": {
     "staging": "github-actions",
