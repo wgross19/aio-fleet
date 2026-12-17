@@ -223,8 +223,9 @@ def test_two_separate_reviews_and_default_read_only(case, message):
     assert len(case.writes) == 15 and case.grants[-1].endswith(":pull")
 
 
-def test_ghcr_session_uses_returned_path_and_rechecks_authority(case, capsys):
-    case.session = "upload/7894b684-6e1f-4a8a-abb1-9d28178bceaf"
+@pytest.mark.parametrize("prefix", ["", "13."])
+def test_ghcr_session_uses_returned_path_and_rechecks_authority(case, capsys, prefix):
+    case.session = "upload/" + prefix + "7894b684-6e1f-4a8a-abb1-9d28178bceaf"
     case.select("version", "apply")
     case.fault = "revoke"
     with pytest.raises(Hold, match="approval"):
@@ -233,8 +234,9 @@ def test_ghcr_session_uses_returned_path_and_rechecks_authority(case, capsys):
     assert case.session not in capsys.readouterr().out
 
 
-def test_ghcr_version_recovery_with_singular_session(case, capsys):
-    case.session = "upload/7894b684-6e1f-4a8a-abb1-9d28178bceaf"
+@pytest.mark.parametrize("prefix", ["", "1.", "13."])
+def test_ghcr_version_recovery_with_singular_session(case, capsys, prefix):
+    case.session = "upload/" + prefix + "7894b684-6e1f-4a8a-abb1-9d28178bceaf"
     case.select("version", "apply")
     case.execute()
     assert len(case.writes) == 14 and case.tags == {b.TAG: case.index}
