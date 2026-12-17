@@ -41,6 +41,70 @@ def test_only_canonical_empty_inline_descriptor(change):
         assert r.previous_image.descriptor(d) == (t.digest(b"{}"), 2)
 
 
+@pytest.mark.parametrize("truncated", [False, True])
+def test_amd_only_rollback_preserves_dual_honcho_predecessor(monkeypatch, truncated):
+    from test_field_evidence import (
+        ARM,
+        BROKEN,
+        NOW,
+        WORKING,
+        field,
+        filled,
+        honcho_history,
+    )
+
+    repo, source, proof = honcho_history(dual=False)
+    previous = source["previous"]["ghcr"]
+    source["indexes"] = {
+        WORKING: previous,
+        "latest": previous,
+        BROKEN: t.digest(b"old"),
+    }
+    source["base"] = "1" * 40
+    form = filled(repo, source, proof)
+    state = field.measurements(repo, source, proof, form, NOW, {})
+    if truncated:
+        del source["history"][WORKING][ARM]
+    prior = {k: v for k, v in source.items() if k not in ("base", "state")}
+    doc = {"storage": {"fixture": True}}
+    key = proof["reservation"]
+    row = {
+        "app": repo.name,
+        "reservation": key,
+        "source": r.transaction(source),
+        "policy": r.transaction(doc["storage"]),
+    }
+    tags = list(immutable_tags(state))
+    image = {
+        "index": t.digest(b"new"),
+        "platforms": state["candidate"],
+        "source": state["main_sha"],
+        "previous": source["previous"],
+        "tags": tags,
+    }
+    active = {
+        "origin": {**prior, "base": source["base"]},
+        "records": {
+            "source": source,
+            "build": {"index": image["index"], "state": state, "custody": row},
+            "evidence": row,
+        },
+        "image": image,
+        "verified": [name + "/" + tag for name in r.REGISTRIES for tag in tags],
+    }
+    data = {"active": active, "initial": prior, "floor": WORKING}
+    ledger = SimpleNamespace(repo=repo, data=data)
+    monkeypatch.setattr(r.publish, "source_record", lambda *args: (None, source))
+    if truncated:
+        with pytest.raises(Hold, match="delivery evidence"):
+            r.plan(ledger, doc, key, previous)
+        return
+    target = r.plan(ledger, doc, key, previous)
+    assert target["tag"] == WORKING and target["previous"] == previous
+    assert target["history"] == source["history"][WORKING]
+    assert ARM in target["history"] and ARM not in target["candidate"]
+
+
 def test_rollback_requires_reviewed_origin_and_bound_immutable_pair(
     tmp_path, monkeypatch
 ):

@@ -8,10 +8,28 @@ import subprocess
 from pathlib import Path
 
 from aio_fleet.image_statements import audit
-from aio_fleet.manifest import load_manifest
+from aio_fleet.manifest import DUAL, load_manifest
 from aio_fleet.nightly import prior_releases
 from aio_fleet.promotion import Hold, Skopeo, verify
 from aio_fleet.public_release import APP_TESTS, DIGEST, VERSION
+
+
+# Preserve complete old indexes during and after the move to AMD64. A new
+# single-platform version must never silently replace either of these histories.
+DUAL_HISTORY = {
+    "gbrain-aio": {
+        "v0.60.764.0-aio.1",
+        "v0.60.607.0-aio.1",
+        "sha-17b447a07dae69a60b79d58376404eccccb03086",
+    },
+    "honcho-aio": {"v3.3.0-aio.2", "v3.3.0-aio.1"},
+}
+
+
+def history_platforms(repo, tag):
+    if tag in DUAL_HISTORY.get(repo.name, ()):
+        return DUAL.split(",")
+    return repo.publish_platforms.split(",")
 
 
 def expected(repo, versions, rows):
@@ -27,7 +45,6 @@ def expected(repo, versions, rows):
         or not all(VERSION.fullmatch(v) for v in versions)
     ):
         raise Hold("expected two published versions")
-    platforms = set(repo.get("publish_platforms").split(","))
     pins = {v: {} for v in versions}
     for row in rows:
         if row["app"] != repo.name:
@@ -44,7 +61,7 @@ def expected(repo, versions, rows):
         ):
             raise Hold("invalid historical observation")
         pins[version][platform] = digest
-    if any(set(values) != platforms for values in pins.values()):
+    if any(sorted(row) != history_platforms(repo, tag) for tag, row in pins.items()):
         raise Hold("incomplete historical platform coverage")
     return pins
 

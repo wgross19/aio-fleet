@@ -149,6 +149,16 @@ The first eligible selection is at 00:37 Eastern for the window ending at
 midnight. A late retry uses the same reservation. A manual approval can
 delay the availability target. Never waive checks to catch up.
 
+## Choose release platforms
+
+Fleet targets `linux/amd64` by default for new application releases. Read [fleet.yml](../fleet.yml) at the exact Fleet revision that owns the run. GBrain and Honcho retain their dual-platform schema-v1 app manifests. Their `supported_platforms` field keeps those contracts reproducible without editing signed app sources. Only Fleet's effective `publish_platforms` selects builds, transfer artifacts, native qualification and smoke jobs. FastCRW remains AMD64-only. The shared base overlay has a separate pinned two-platform recovery contract.
+
+- **For ARM64 operators**, pin a tested immutable version or index digest before `latest` changes. Keep its matching data backup. An AMD64-only index has no ARM64 child. An unchanged running container does not guarantee that an update or recreation will work. Honcho's ARM64 `v3.3.0-aio.2` is the recovery seed. Avoid the broken ARM64 `v3.3.0-aio.1`. For GBrain a manual release followed its last formal tag. Inspect the [pinned manual index](legacy-channels.json) and verify the running digest before changing a tag.
+- **For maintainers**, compare both registries with the protected origin. Preserve all previously published version and commit tags, indexes, children and statements. Only a separately approved promotion may advance a floating tag. Avoid tag pruning and never splice an old ARM64 child into a newer AMD64 release. Three local release backups are a rolling window. They cannot replace permanent public version pins.
+- **For a new build**, require one first-attempt native build and qualification pair per selected CPU. Each pair supplies a candidate ZIP and an observation ZIP. For AMD64, require both prior AMD64 upgrades and rollbacks and any pinned manual predecessor. The form binds the entire original history, including earlier ARM64 digests. Recovery must replay every object in the previous index. Missing layers or extra candidate platforms block promotion.
+- **For a source-only reservation**, confirm the exact ledger key, source, four checks, catalog, policy and original channel still match. Require an idle writer, no image, no records beyond source, and no verified writes. Use a fresh build and fresh evidence under the new Fleet revision. Never replace a bound image or reuse an earlier packet. Use the original reviewed Fleet revision when replaying historical trial reports.
+- **For an ARM64 opt-in**, review the app's dependencies and add `publish_platforms: linux/amd64,linux/arm64` only to the selected app. Keep the global default on AMD64. Export and compare the app contract, run both native suites and verify both artifact pairs, real upgrades, recovery, workloads and both registries per CPU. If a predecessor lacks a compatible ARM64 image, stop for a reviewed enrollment and migration plan. Never count empty upgrade results. When retiring a platform, record the full original platform set for each affected predecessor in [channel audit](../src/aio_fleet/channel_audit.py) and test the mixed history.
+
 ## Qualify and transfer
 
 Dispatch [native qualification](../.github/workflows/qualified-build.yml) with
@@ -191,7 +201,11 @@ Use integer workload counters, at least two concurrent requests, nonzero
 records and peak usage, and zero errors. A passing small synthetic trial
 cannot substitute for representative measurements.
 
+The [historical baseline workflow](../.github/workflows/baselines.yml) samples active CPUs for diagnostics. Its warning-only observations cannot replace complete historical pins or native qualification. Keep the original catalog inventory for prior ARM64 images.
+
 ### Honcho ARM64 recovery evidence
+
+Follow this procedure only for an ARM64 target when the generated form requests it. An AMD64-only release still requires both AMD64 predecessor tests.
 
 The [native history test](../infra/runtime/honcho-history.py) checks the
 ARM64 manifest of `v3.3.0-aio.1` for an executable format failure. Its s6

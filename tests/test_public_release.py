@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,8 +11,12 @@ MANIFEST = load_manifest(Path(__file__).parents[1] / "fleet.yml")
 SHA = "a" * 40
 
 
-def complete(name="honcho-aio"):
+def complete(name="honcho-aio", *, dual=False):
     repo = MANIFEST.repo(name)
+    if dual:
+        repo = replace(
+            repo, raw={**repo.raw, "publish_platforms": "linux/amd64,linux/arm64"}
+        )
     c = {
         p: "sha256:" + str(i) * 64
         for i, p in enumerate(repo.get("publish_platforms").split(","))
@@ -173,20 +178,20 @@ def test_terminal_issue_once(field, value):
     ],
 )
 def test_bound_evidence(field, value):
-    repo, s = complete()
+    repo, s = complete(dual=True)
     s["receipts"]["linux/arm64"][field] = value
     assert decide(repo, s).notification == "issue"
 
 
 @pytest.mark.parametrize("result", ["skipped", "failed", None])
 def test_data_survives_upgrade(result):
-    repo, s = complete()
+    repo, s = complete(dual=True)
     s["receipts"]["linux/arm64"]["tests"]["read_after_restart"] = result
     assert decide(repo, s).notification == "issue"
 
 
 def test_waits_silently_and_retires_superseded():
-    repo, s = complete()
+    repo, s = complete(dual=True)
     for k, v in [
         ("ca_feed", "pending"),
         ("retry_at", "later"),

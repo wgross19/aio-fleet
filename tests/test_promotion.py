@@ -30,8 +30,8 @@ class Store:
         self.data[dst] = self.data[src]
 
 
-def example():
-    repo, state = complete()
+def example(*, dual=False):
+    repo, state = complete(dual=dual)
     raw = json.dumps(
         {
             "schemaVersion": 2,
@@ -74,8 +74,9 @@ def example():
         "merge",
     ],
 )
-def test_holds_before_writes(fault):
-    args = example()
+@pytest.mark.parametrize("dual", [False, True])
+def test_holds_before_writes(fault, dual):
+    args = example(dual=dual)
     state = args["state"]
     store = args["registry"]
     if fault == "unqualified":
@@ -89,7 +90,10 @@ def test_holds_before_writes(fault):
     if fault == "source":
         store.data[store.source] += b"x"
     if fault == "architecture":
-        del state["candidate"]["linux/arm64"]
+        if dual:
+            del state["candidate"]["linux/arm64"]
+        else:
+            state["candidate"]["linux/arm64"] = digest(b"unexpected")
     if fault == "issuer":
         state["source_pr"]["merged_issuer"] = 1
     if fault == "merge":

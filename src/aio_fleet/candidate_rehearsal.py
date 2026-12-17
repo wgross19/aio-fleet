@@ -11,6 +11,7 @@ from pathlib import Path
 
 from aio_fleet.baselines import docker
 from aio_fleet.image_statements import LIMIT, statement_set
+from aio_fleet.manifest import load_manifest
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, SHA
 
@@ -25,14 +26,14 @@ LOCAL = "127.0.0.1:5111/factory/candidate"
 
 
 def matrix():
-    return {
-        "include": [
-            {"app": app, "sha": sha, "arch": arch, "runner": runner}
-            for app, (sha, _) in FIXTURES.items()
-            for arch, runner in RUNNERS.items()
-            if not (app == "fastcrw-aio" and arch == "arm64")
-        ]
-    }
+    """Plan build, qualification and transfer from the same trusted Fleet checkout."""
+    manifest = load_manifest()
+    rows = []
+    for app, (sha, _) in FIXTURES.items():
+        for name in manifest.repo(app).publish_platforms.split(","):
+            arch = name.removeprefix("linux/")
+            rows.append({"app": app, "sha": sha, "arch": arch, "runner": RUNNERS[arch]})
+    return {"include": rows}
 
 
 def read(kind, digest):

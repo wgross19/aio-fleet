@@ -80,6 +80,11 @@ def signed_bundle(tmp_path):
     _, _, _, _, previous, _, history = build(store, "old")
     source["previous"] = dict.fromkeys(("dockerhub", "ghcr"), previous)
     source["history"]["v1.1.1-aio.1"] = history
+    source["indexes"] = {
+        "latest": previous,
+        "v1.1.1-aio.1": previous,
+        "v1.1.0-aio.1": "sha256:" + "8" * 64,
+    }
     claim = sign(fields.filled(repo, source, proof))
     env, record, _ = field.seal(
         store, repo, source, proof, pins, claim, public, fields.NOW

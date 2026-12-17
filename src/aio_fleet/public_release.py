@@ -138,7 +138,7 @@ def decide(repo: RepoConfig, state: dict) -> Decision:
         )
     ):
         return end("release metadata or upgrade contract incomplete")
-    platforms = set(str(repo.get("publish_platforms", "")).split(","))
+    platforms = set(repo.publish_platforms.split(","))
     candidate = state.get("candidate")
     if candidate is None:
         return Decision("build_candidate", "private build only")

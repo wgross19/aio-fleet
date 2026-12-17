@@ -1,14 +1,7 @@
 """Published-image smoke tests.
 
-Build-time integration tests cover the commit on a PR, but nothing re-verifies
-that the *published* `:latest` image still pulls and boots — and they only run
-on linux/amd64 even though the fleet publishes multi-arch manifests, so a broken
-linux/arm64 layer ships untested. This module pulls each published image on a
-target architecture, boots it, and waits for the container's Docker HEALTHCHECK
-to report healthy (falling back to "stayed running" for images without a
-HEALTHCHECK). It is read-only against the registry and needs no publish tokens,
-so it runs for free on public-repo GitHub Actions (including the free arm64
-runners).
+Read-only native checks of active targets. A historical image or optional
+runtime capability never schedules an extra architecture for the latest tag.
 """
 
 from __future__ import annotations
@@ -35,6 +28,19 @@ def _run(cmd: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[s
     )
 
 
+def smoke_matrix(manifest: FleetManifest) -> dict:
+    from aio_fleet.candidate_rehearsal import RUNNERS
+
+    rows = [
+        {"arch": arch, "runner": RUNNERS[arch]}
+        for arch in _ARCHES
+        if smoke_targets(manifest, arch=arch)
+    ]
+    if not rows:
+        raise ValueError("No enabled smoke targets")
+    return {"include": rows}
+
+
 def smoke_targets(manifest: FleetManifest, *, arch: str) -> list[dict[str, Any]]:
     """Resolve the (repo, image, tag) targets to smoke for an architecture."""
 
@@ -45,8 +51,7 @@ def smoke_targets(manifest: FleetManifest, *, arch: str) -> list[dict[str, Any]]
         config = _smoke_config(repo)
         if not config.get("enabled", True):
             continue
-        platforms = str(repo.get("publish_platforms", "linux/amd64,linux/arm64"))
-        if f"linux/{arch}" not in platforms:
+        if f"linux/{arch}" not in repo.publish_platforms.split(","):
             continue
         targets.extend(
             _targets_for_image(
@@ -83,13 +88,7 @@ def _component_smoke_targets(
         image = str(component_config.get("image_name", "")).strip()
         if not image:
             continue
-        platforms = str(
-            component_config.get(
-                "publish_platforms",
-                repo.get("publish_platforms", "linux/amd64,linux/arm64"),
-            )
-        )
-        if f"linux/{arch}" not in platforms:
+        if f"linux/{arch}" not in repo.component_platforms(component_config).split(","):
             continue
         config = _merge_smoke_config(base_config, raw_config)
         default_tags = [
@@ -246,6 +245,8 @@ def smoke_published_images(
         raise ValueError(f"unsupported smoke architecture: {arch}")
     manifest = load_manifest(manifest_path)
     targets = smoke_targets(manifest, arch=arch)
+    if not targets:
+        raise ValueError(f"No enabled smoke targets for {arch}")
     results = [smoke_one(target) for target in targets]
     failures = [item for item in results if item["status"] != "pass"]
     report = {

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+from aio_fleet.channel_audit import history_platforms
 from aio_fleet.evidence_store import _canonical
 from aio_fleet.hosted_receipts import (
     collect,
@@ -108,6 +109,24 @@ def _honcho_recovery(source, arm):
     }
 
 
+def upgrade_plan(app, source, platform):
+    """Pin direct tests and the single reviewed exception for this target CPU."""
+    plan = {
+        "upgrades": {
+            tag: {
+                "from": pins[platform],
+                "upgrade": None,
+                "rollback": None,
+                "receipt": None,
+            }
+            for tag, pins in source["history"].items()
+        }
+    }
+    if app == "honcho-aio" and platform == "linux/arm64":
+        _honcho_recovery(source, plan)
+    return plan
+
+
 def check_key(key):
     if not isinstance(key, str) or not re.fullmatch(
         r"ssh-ed25519 [A-Za-z0-9+/]{68}", key
@@ -181,9 +200,10 @@ def challenge(repo, source, build):
         or sorted(build["platforms"]) != platform_names(repo)
         or not 2 <= len(history) <= 3
         or not all(
-            sorted(row) == platform_names(repo)
+            sorted(row) == history_platforms(repo, tag)
+            and set(build["platforms"]) <= set(row)
             and all(DIGEST.fullmatch(pin) for pin in row.values())
-            for row in history.values()
+            for tag, row in history.items()
         )
     ):
         raise Hold("Field evidence needs an approved source and exact image history")
@@ -203,15 +223,7 @@ def challenge(repo, source, build):
             raise Hold("Invalid platform subject")
         matrix[platform] = {
             "subject": subject,
-            "upgrades": {
-                tag: {
-                    "from": h[platform],
-                    "upgrade": None,
-                    "rollback": None,
-                    "receipt": None,
-                }
-                for tag, h in history.items()
-            },
+            **upgrade_plan(repo.name, source, platform),
             "workload": {
                 "records": None,
                 "concurrency": None,
@@ -230,8 +242,6 @@ def challenge(repo, source, build):
                 "verified_data": None,
                 "receipt": None,
             }
-    if repo.name == "honcho-aio":
-        _honcho_recovery(source, matrix["linux/arm64"])
     return {
         "purpose": NAMESPACE,
         "reservation": build["reservation"],

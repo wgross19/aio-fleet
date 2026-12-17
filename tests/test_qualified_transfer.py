@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 from test_archive_audit import make_pair
+from test_public_release import complete
 
 from aio_fleet import qualified_transfer as qt
 
@@ -26,13 +27,18 @@ def inputs(tmp_path, app, arches, fault=None):
     return root
 
 
-@pytest.mark.parametrize("app", qt.FIXTURES)
-def test_exact_platform_map(tmp_path, app):
-    arches = ["amd64"] if app == "fastcrw-aio" else ["amd64", "arm64"]
+@pytest.mark.parametrize(
+    "app,dual",
+    [(name, False) for name in qt.FIXTURES]
+    + [("gbrain-aio", True), ("honcho-aio", True)],
+)
+def test_exact_platform_map(tmp_path, app, dual):
+    repo, _ = complete(app, dual=dual)
+    arches = ["amd64", "arm64"] if dual else ["amd64"]
     root = inputs(tmp_path, app, arches)
 
     def call(name):
-        return qt.assemble(root, tmp_path / name, app, "42", "1", "f" * 40)
+        return qt.assemble(root, tmp_path / name, app, "42", "1", "f" * 40, repo=repo)
 
     raw, records = call("first")
     assert call("second") == (raw, records)
@@ -83,6 +89,7 @@ def test_mismatch_before_copy(tmp_path, fault):
             "42",
             "1",
             "a" * 40 if fault == "revision" else "f" * 40,
+            repo=complete(app, dual=True)[0],
         )
 
 
@@ -184,5 +191,5 @@ def test_separate_transfer_job():
             all_names + ["candidate-42-2-" + app + "-amd64", "transfer-42-1-" + app],
             pattern,
         )
-        assert len(matches) == (2 if app == "fastcrw-aio" else 4)
+        assert len(matches) == 2
         assert all("-42-1-" + app + "-" in m for m in matches)

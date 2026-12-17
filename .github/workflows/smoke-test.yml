@@ -14,17 +14,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  smoke:
-    name: smoke (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - name: Enforce trusted ref for manual runs
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -36,7 +30,29 @@ jobs:
             echo "Manual smoke runs are restricted to ${EXPECTED_REF}; got ${GITHUB_REF}." >&2
             exit 1
           fi
-
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - id: plan
+        run: |
+          python -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from aio_fleet.manifest import load_manifest
+          from aio_fleet.smoke import smoke_matrix
+          print("matrix=" + json.dumps(smoke_matrix(load_manifest()), separators=(",", ":")))
+          PY
+  smoke:
+    needs: plan
+    name: smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

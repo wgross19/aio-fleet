@@ -14,7 +14,7 @@ from aio_fleet.transfer_audit import Hold, verify
 HEAD = "a" * 40
 MERGE = "f" * 40
 APP = "gbrain-aio"
-CANDIDATE = f"candidate-42-1-{APP}-arm64"
+CANDIDATE = f"candidate-42-1-{APP}-amd64"
 
 
 def retain(archive, facts, output):
@@ -67,7 +67,7 @@ def reports(tmp_path):
             jobs["qualify" + label] = {
                 "conclusion": "success",
                 "receipt": facts,
-                "runtime_ids": [facts["config"]] * len(rows),
+                "runtime_ids": [facts["config"]] * (1 if app == "fastcrw-aio" else 2),
             }
             if app != "fastcrw-aio":
                 jobs["qualify" + label]["restore"] = {
@@ -165,7 +165,7 @@ def test_reject_rehashed_reports(tmp_path, reports, fault):
     elif fault == "restore":
         next(v for v in jobs.values() if v.get("receipt") is facts)["restore"][
             "arch"
-        ] = "amd64"
+        ] = "arm64"
     elif fault == "duplicate_id":
         transfer["artifacts"][CANDIDATE]["id"] = item["id"] = 1
     elif fault == "unexpected_job":
@@ -177,7 +177,7 @@ def test_reject_rehashed_reports(tmp_path, reports, fault):
     elif fault == "job":
         job["conclusion"] = "skipped"
     elif fault == "mixed":
-        report["platforms"]["linux/amd64"] = facts
+        report["platforms"]["linux/arm64"] = facts
     elif fault == "forged":
         # Both readbacks and the receipt agree, but the descriptors don't.
         report["index"] = job["summary"][0][1] = other

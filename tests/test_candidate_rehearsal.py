@@ -37,9 +37,7 @@ def test_separate_read_only_runners():
     )
     assert {row["app"] + "/" + row["arch"] for row in c.matrix()["include"]} == {
         "honcho-aio/amd64",
-        "honcho-aio/arm64",
         "gbrain-aio/amd64",
-        "gbrain-aio/arm64",
         "fastcrw-aio/amd64",
     }
 
