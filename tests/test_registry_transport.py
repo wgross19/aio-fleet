@@ -44,6 +44,52 @@ def endpoint():
     return rt.Endpoint(rt.LOCAL[0], "factory/approved", None, lambda: True)
 
 
+SESSION = "7894b684-6e1f-4a8a-abb1-9d28178bceaf"
+GHCR = "https://ghcr.io"
+BASE = "/v2/wgross19/aio-base/blobs/"
+
+
+@pytest.mark.parametrize("origin", ["", GHCR])
+@pytest.mark.parametrize("repo", ["aio-base", "honcho-aio"])
+def test_ghcr_preserves_singular_session_and_query(origin, repo):
+    root = f"/v2/wgross19/{repo}/blobs/"
+    target = root + "upload/" + SESSION + "?state=a%2Bb&part=1"
+    key = rt.digest(b"checked")
+    assert rt._upload_url(GHCR, root + "uploads/", origin + target, key) == (
+        target + "&digest=" + key
+    )
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://other.invalid" + BASE + "upload/" + SESSION,
+        "https://user@ghcr.io" + BASE + "upload/" + SESSION,
+        "/v2/wgross19/other/blobs/upload/" + SESSION,
+        BASE + "upload/invalid",
+        BASE + "upload/" + SESSION + "/extra",
+        BASE + "upload/" + SESSION + "#fragment",
+        BASE + "upload/" + SESSION + "?state=x&%44igest=bad",
+        BASE + "upload/" + SESSION + "%2fextra",
+        BASE + "uploads/../upload/" + SESSION,
+        "//ghcr.io" + BASE + "upload/" + SESSION,
+    ],
+)
+def test_ghcr_session_cannot_redirect_or_select_digest(location):
+    with pytest.raises(Hold):
+        rt._upload_url(GHCR, BASE + "uploads/", location, rt.digest(b"checked"))
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://registry-1.docker.io", "http://127.0.0.1:5111"]
+)
+def test_singular_session_is_ghcr_only(origin):
+    with pytest.raises(Hold):
+        rt._upload_url(
+            origin, BASE + "uploads/", BASE + "upload/" + SESSION, rt.digest(b"x")
+        )
+
+
 @pytest.mark.parametrize(
     "url",
     [

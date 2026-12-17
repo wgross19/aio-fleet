@@ -178,7 +178,9 @@ class Overlay(registry.Endpoint):
             approved = False
             if method == "POST" and suffix == "blobs/uploads/" and body == b"":
                 approved = self.op == "version"
-            elif method == "PUT" and suffix.startswith("blobs/uploads/"):
+            elif method == "PUT" and registry.upload_session_path(
+                self.origin, suffix.partition("?")[0]
+            ):
                 key = Path(body.name).name
                 approved = (
                     self.op == "version"
@@ -387,6 +389,9 @@ def main():
             reason = {
                 "Missing upload session": "missing upload location",
                 "Unexpected upload location": "rejected upload location",
+                "Upload origin or repository changed": "rejected upload destination",
+                "Unexpected upload session path": "rejected upload path",
+                "Upload session supplied a digest": "rejected preset digest",
                 "Expected independent environment approval": "approval mismatch",
                 "Publisher is not running on current main": "stale workflow",
                 "GitHub read unavailable": "GitHub read failed",

@@ -40,22 +40,46 @@ CDN = {
 }
 
 
-def _upload_url(origin, start, location, key):
-    if not location or not location.isascii() or any(ord(c) < 33 for c in location):
-        raise Hold("Missing upload session")
-    url = urlsplit(urljoin(origin + start, location))
-    # A server must supply a session inside this repository. Neither a
-    # redirect nor a supplied terminal digest may choose the destination.
-    if (
-        url.scheme + "://" + url.netloc != origin
-        or not re.fullmatch(re.escape(start) + r"[A-Za-z0-9_-]+", url.path)
-        or url.fragment
-        or any(
-            k.lower() == "digest"
-            for k, _ in parse_qsl(url.query, keep_blank_values=True)
+def upload_session_path(origin, suffix):
+    """Match the path relative to the already pinned registry repository."""
+    if re.fullmatch(r"blobs/uploads/[A-Za-z0-9_-]+", suffix):
+        return True
+    # GHCR can return a singular upload path after a plural uploads POST.
+    return origin == "https://ghcr.io" and bool(
+        re.fullmatch(
+            r"blobs/upload/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            suffix,
         )
+    )
+
+
+def _upload_url(origin, start, location, key):
+    if (
+        not location
+        or not location.isascii()
+        or any(not 33 <= ord(c) < 127 for c in location)
+    ):
+        raise Hold("Missing upload session")
+    if (
+        not start.endswith("/blobs/uploads/")
+        or location.startswith("//")
+        or "#" in location
+        or "\\" in location
+        or any(p in (".", "..") for p in location.partition("?")[0].split("/"))
     ):
         raise Hold("Unexpected upload location")
+    url = urlsplit(urljoin(origin + start, location))
+    prefix = start.removesuffix("blobs/uploads/")
+    # A server must supply a session inside this repository. Neither a
+    # redirect nor a supplied terminal digest may choose the destination.
+    if url.scheme + "://" + url.netloc != origin or not url.path.startswith(prefix):
+        raise Hold("Upload origin or repository changed")
+    if not upload_session_path(origin, url.path[len(prefix) :]):
+        raise Hold("Unexpected upload session path")
+    if any(
+        k.lower() == "digest" for k, _ in parse_qsl(url.query, keep_blank_values=True)
+    ):
+        raise Hold("Upload session supplied a digest")
     return url.path + "?" + (url.query + "&" if url.query else "") + "digest=" + key
 
 
