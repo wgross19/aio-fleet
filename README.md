@@ -1,46 +1,60 @@
-# Unraid App Factory
+# Unraid AIO Fleet
 
-Central control plane for building, validating, releasing, and publishing Unraid AIO application images.
+**Build, test and distribute all-in-one applications for Unraid.** Fleet is the shared Python CLI and GitHub Actions project behind the Unraid App Factory. It checks application changes, follows upstream releases, verifies container images and coordinates updates to the Community Applications catalog.
 
-Fleet manages FastCRW, GBrain and Honcho. The [daily release preview](docs/daily-release-preview.md) records eligible upstream releases without publishing. Existing protected release workflows remain in control. Read [saved template compatibility](docs/saved-templates.md) before changing a public interface.
+## Installing or updating an app?
 
-Use the [protected publishing runbook](docs/production.md) to inspect a
-channel, review the authenticated build, recover a retained image or advance a
-release. The [Unraid archive](docs/unraid-archive.md) keeps the three latest
-published releases per app on one server. The [cloud archive](infra/archive/README.md)
-uses separate accounts and retention locks. Select one policy explicitly.
-Both require reviewed enrollment, verified recovery and owner approval.
+Start in the **Apps** tab in Unraid or browse the [published catalog](https://github.com/wgross19/awesome-unraid). You can use these apps without installing Fleet. Check the guide for your application before replacing a container.
 
-## Is an update ready?
+| Application | First install | Existing installation |
+| --- | --- | --- |
+| FastCRW | [Search and scraping](https://github.com/wgross19/fastcrw-aio#readme) | [Check storage, renderer and API settings](https://github.com/wgross19/fastcrw-aio/blob/main/docs/upgrading.md) |
+| GBrain | [Knowledge service](https://github.com/wgross19/gbrain-aio#readme) | [Preserve the brain, database and source identity](https://github.com/wgross19/gbrain-aio/blob/main/docs/upgrading.md) |
+| Honcho | [Memory service](https://github.com/wgross19/honcho-aio#readme) | [Keep data, signing keys and provider settings together](https://github.com/wgross19/honcho-aio/blob/main/docs/upgrading.md) |
 
-Follow the [release and upgrade checklist](docs/release-readiness.md). Compare the source XML, [published catalog](https://github.com/wgross19/awesome-unraid), served Community Applications listing and actual saved settings. A green app PR or XML format version alone cannot establish that an upgrade has shipped. The [channel policy](production.json) selects the publisher for each app.
+Unraid can reuse an older [saved template](docs/saved-templates.md) when you update an image. Check the actual host mappings and keep a tested copy of the matching data and previous image. Two XML files marked `version="2"` can expose different settings.
 
-For an installed system, use the [FastCRW](https://github.com/wgross19/fastcrw-aio/blob/main/docs/upgrading.md), [GBrain](https://github.com/wgross19/gbrain-aio/blob/main/docs/upgrading.md) or [Honcho](https://github.com/wgross19/honcho-aio/blob/main/docs/upgrading.md) update guide. Keep the previous image and matching, tested data backup until reads and writes survive recreation.
+## How a change reaches users
 
-## Architecture
+1. **Package the runtime.** The [starter](https://github.com/wgross19/unraid-aio-template) seeds one application repository. Each app owns its Dockerfile, services, tests, XML, icon and user guides.
+2. **Check the change.** [Fleet's manifest](fleet.yml) describes the packages. The [control plane](.github/workflows/control-plane.yml) checks the application commit and reports `aio-fleet / required` on that commit. App PR checks run with publishing disabled.
+3. **Verify the release.** Follow the [active channel policy](production.json). Test supported architectures, upgrades from populated installations and recovery. Verify the published image in Docker Hub and GitHub Container Registry (GHCR).
+4. **Distribute the matching template.** Review the XML and icon in [awesome-unraid](https://github.com/wgross19/awesome-unraid). Confirm the [primary Community Applications feed](https://assets.ca.unraid.net/feed/applicationFeed.json) has picked them up. A merged PR alone cannot confirm delivery.
 
-- `unraid-aio-template` bootstraps one app repository.
-- App repositories own their Dockerfile, runtime wrapper, XML, tests, and app documentation.
-- `aio-fleet` owns shared validation, release, registry, upstream, and catalog policy.
-- `awesome-unraid` owns Community Applications-facing XML and assets.
+The checked-in channels currently use the legacy publisher. The [daily preview](docs/daily-release-preview.md) and qualification trials are evidence for review. The [protected controller](docs/production.md) requires separate enrollment and approval.
 
-## First setup
+## Work on Fleet
+
+Use a trusted clone with Git and Python 3.11 or newer. CI uses Python 3.13. From the repository root, set up an isolated environment and check the local policy files.
 
 ```bash
-uv sync --extra dev
-uv run aio-fleet doctor
-uv run aio-fleet validate-template-common --all
-uv run aio-fleet status --catalog-path ../awesome-unraid
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[dev]' 'git-cliff>=2,<3'
+python -m aio_fleet --help
+python -m aio_fleet infra doctor --skip-tofu
 ```
 
-## Onboarding flow
+For an application check, place its clone alongside Fleet. This example reads the sibling Honcho checkout. Review any configured generator before running validation.
 
-1. Create an app repository from `unraid-aio-template`.
-2. Add the app to `fleet.yml`.
-3. Export `.aio-fleet.yml` into the app repository.
-4. Run central repository and template validation.
-5. Test the exact candidate, saved templates, populated upgrades and independent recovery on each supported platform.
-6. Verify the applicable release evidence and approvals, then verify public image digests and service behavior.
-7. Synchronize the corresponding XML and assets into `awesome-unraid` through review. Verify the primary feed and test both installation paths.
+```bash
+python -m aio_fleet validate --repo honcho-aio
+python -m aio_fleet cleanup-repo --repo honcho-aio --verify
+```
 
-Read the [public CA release readiness guide](docs/distribution.md) for the evidence behind each test, outstanding upgrade risks and production rollout order.
+## Use the agent field guide
+
+The [Unraid AIO Fleet skill](skills/unraid-aio-fleet/SKILL.md) links nine task guides plus reusable [runtime](skills/unraid-aio-fleet/assets/runtime-brief.md) and [release](skills/unraid-aio-fleet/assets/release-record.md) worksheets. Read the Markdown directly or install the entire `skills/unraid-aio-fleet` directory in your agent's skills folder. Include `references/`, `assets/` and `agents/`. For Codex using a personal `$CODEX_HOME/skills` directory, copy a reviewed revision there under `unraid-aio-fleet`. Review changes before refreshing an installed copy.
+
+Example request for a new package
+
+> Use $unraid-aio-fleet to assess this upstream release. Identify the minimum services and persistent data, check AMD64 and ARM64 support, and plan a local prototype. Leave registration and publication for review.
+
+## Contributor guides
+
+- **Package a new app** with [onboarding](docs/onboarding.md) and the [worked starter example](skills/unraid-aio-fleet/references/new-app.md).
+- **Change CI or diagnose a run** with [AGENTS.md](AGENTS.md), the [architecture](docs/architecture.md), [operator guide](docs/fleet-operations.md) and [required checks](docs/required-checks.md).
+- **Review an update** with the [release model](docs/release-model.md), [readiness checklist](docs/release-readiness.md) and [distribution evidence](docs/distribution.md).
+- **Investigate recovery** using the [single-host archive](docs/unraid-archive.md), [separate cloud option](infra/archive/README.md) or [shared base recovery](docs/base-enrollment.md) as appropriate. An image archive cannot restore a user's database.
+
+Report an app-specific problem in the application repository. For a Fleet problem, include the public commit, workflow, failed step and sanitized reproduction. Keep secrets, saved user XML and private installation details out of issues.

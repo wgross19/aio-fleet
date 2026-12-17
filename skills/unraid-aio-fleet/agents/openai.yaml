@@ -1,0 +1,4 @@
+interface:
+  display_name: "Unraid AIO Fleet"
+  short_description: "Build, qualify and support Unraid AIO packages"
+  default_prompt: "Use $unraid-aio-fleet to assess this upstream runtime for an Unraid AIO package and plan its first working build."

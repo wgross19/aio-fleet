@@ -1,64 +1,32 @@
-# AIO Fleet Architecture
+# AIO Fleet architecture
 
-`aio-fleet` is the control plane for the wgross19 Unraid AIO portfolio.
+The Unraid App Factory maintains independent application repositories with a shared control plane. A user installs an app from Community Applications (CA). They need neither a Fleet checkout nor access to the publishing system.
 
-It does not replace the existing source-of-truth repos:
+## Repository ownership
 
-- `unraid-aio-template` remains the bootstrap template for new app repos.
-- App repos remain product/runtime repos with their Dockerfile, rootfs, XML, tests, and docs.
-- `awesome-unraid` remains the Community Apps-facing catalog and icon repository.
-- `aio-fleet` owns fleet policy, shared workflow behavior, validation, and drift reporting.
+| Repository | Maintains | Handoff |
+| --- | --- | --- |
+| [unraid-aio-template](https://github.com/wgross19/unraid-aio-template) | Starter Dockerfile, service layout, sample XML, tests and its own starter workflow | Authors copy a reviewed revision once and replace the sample. |
+| [FastCRW](https://github.com/wgross19/fastcrw-aio), [GBrain](https://github.com/wgross19/gbrain-aio), [Honcho](https://github.com/wgross19/honcho-aio) | Product, upstream pins, wrapper, source XML and icon, migration, tests and user docs | Fleet checks the exact app commit against a generated contract. |
+| [aio-fleet](../README.md) | [Manifest](../fleet.yml), CI, shared tools, upstream monitoring, publication and recovery controls | Reports the app check, verifies artifacts and coordinates approved delivery. |
+| [awesome-unraid](https://github.com/wgross19/awesome-unraid) | Public XML, icons, installation index, historical observations and catalog checks | CA indexes catalog main. Verify the primary scan and linked bytes independently. |
 
-## Channel ownership
+## From a change to an installation
 
-Use [the active policy](../production.json) and [production runbook](production.md) to identify the authorized writer. The legacy publisher and sealed controller have separate credentials, approvals and evidence requirements. A hold blocks publication for that channel while preserving validation. Confirm [release readiness](release-readiness.md) across source, images, saved settings, catalog and primary feed.
+1. **Define the package.** [Onboarding](onboarding.md) starts with an isolated plan. `export-app-manifest` renders the app's `.aio-fleet.yml` from Fleet. Registration also affects scheduling. The [GitHub model](../infra/github/README.md) describes desired settings. Compare actual effective rules with the [required-check baseline](required-checks.md).
+2. **Select work.** [Control Plane](../.github/workflows/control-plane.yml) polls same-repository PRs and app main commits. An upstream `pr` monitor can open a signed source change. `notify` leaves review to an operator. Monitor and release PRs can queue validation immediately. Review the [daily window](daily-release-preview.md) separately.
+3. **Validate.** `control-check` selects the applicable steps. A narrow cleanup change may use the fast path. Full checks include repository policy, dependencies, tests, image build and Docker integration for current enrolled apps. Fleet reports `aio-fleet / required` on the app commit. The external ID is `<repo>:<sha>:<policy-hash>`. Verify the issuer separately. PR targets have publication disabled.
+4. **Publish through the selected writer.** Read [production.json](../production.json). A legacy main target can request protected publication. A hold keeps validation while blocking publication and automatic upstream proposals. A sealed channel uses the [protected controller](production.md), independent field evidence, verified exact-image recovery, protected ledger and owner approvals. A rehearsal, preview or approval request cannot establish shipment.
+5. **Check delivery.** Verify both public registries and the service, GitHub release and catalog change. The app supplies approved XML and icon files. The catalog checks them with a pinned Fleet revision. [Verify the primary feed](../skills/unraid-aio-fleet/references/catalog-and-support.md) and a real install. An existing user may still have [saved settings](saved-templates.md).
 
-## Control-Plane Layers
+## Shared tools and recovery
 
-- `export-app-manifest` renders the app-local `.aio-fleet.yml` from the
-  central `fleet.yml` entry.
-- `standards reconcile` turns manifest, cleanup, GitHub policy, and release
-  drift into one ordered conformance queue; write mode only applies safe local
-  manifest/cleanup fixes.
-- `poll` scans active repos for open PR heads and current `main` commits.
-- The legacy control-plane workflow uses a per-repo matrix. PRs run with publishing disabled. A protected publication is a separate operation.
-- `upstream monitor` scans manifest-declared upstream providers, refreshes
-  Dockerfile version/digest pins when configured, and opens app repo PRs for
-  human review. Generated PR branches must be committed through the verified
-  writer; unsigned commits are rejected before branch protection can block them
-  later.
-- `fleet-dashboard update` maintains one central `aio-fleet` issue that shows
-  upstream updates, PR links, required-check state, commit verification state,
-  safety review evidence, deferred runtime-smoke policy, registry/release
-  placeholders, alert configuration warnings, and next actions.
-- `control-check` runs central validation/test/publish steps from `aio-fleet`
-  and can post the final required check-run back to the app commit.
-- `check run` renders or upserts the required `aio-fleet / required` check-run
-  for an app commit. The check-run external ID is
-  `<repo>:<sha>:<policy-hash>` so reruns update the matching policy result
-  instead of creating duplicate required checks.
-- The end-state branch protection target is the required GitHub App check named
-  `aio-fleet / required` plus `Superagent Security Scan` and `Contributor trust`.
-  Detail checks can remain informational.
-- `registry verify/publish`, the scheduled `Registry Audit` workflow,
-  `release status/prepare/publish`, central app test dependency installation,
-  and `trunk run` provide the Python-driven control-plane jobs.
-- `cleanup-repo --verify` and `cleanup-repo --fix` are the guardrails that app
-  repos no longer carry local workflows, Trunk config, git-cliff config,
-  upstream scripts, release shims, shared test dependency files, or copied
-  community-health boilerplate.
-- `alert doctor` and `alert test` verify low-noise heartbeat/webhook routing
-  without moving notification wiring back into app repos.
+The [base overlay](../infra/aio-base/README.md) provides reusable s6 and hardening files. The [runtime directory](../infra/runtime) contains the Rust diagnostics CLI, a backup helper for supported layouts and test fixtures. An app opts in using reviewed version and digest pairs. See [how to bundle tools](../skills/unraid-aio-fleet/references/runtime-and-tools.md).
 
-GitHub-owned state and source-owned state stay separate:
+Application backups protect user data. The [release archive](unraid-archive.md) protects images and evidence. [Base image recovery](base-enrollment.md) covers a separate build input. Verify each independently. Keep archive credentials and private signing keys off hosted runners.
 
-- [GitHub infrastructure](../infra/github/README.md) models settings and rules. The example import inventory is historical. Compare the actual public repositories and [live baseline](required-checks.md) before planning changes. The public starter has its own required check.
-- `sync-catalog` moves manifest-declared XML/icon assets into `awesome-unraid`, refuses unpublished XML, and supports icon-only staged launches.
-- App runtime surfaces stay app-local until there is a proven shared abstraction.
+## Operator surfaces
 
-## Why This Shape
-
-The fleet is many similar repos with real app-specific exceptions. A monorepo would make Community Apps packaging, release provenance, and app-specific ownership worse. Pure copy/paste keeps every repo independent but makes every CI or release-policy correction multiply across the fleet.
-
-This control-plane model keeps app repos independent while moving repeat policy
-into one tested place.
+- [Fleet operations](fleet-operations.md) covers `doctor`, `standards reconcile`, dashboard reports, registry audits and alerts. Write mode can overwrite generated files or remove retired paths. Dashboard state is public, including encoded data.
+- [CI diagnosis](../skills/unraid-aio-fleet/references/ci-and-debugging.md) traces a missing check from target selection through issuer and conclusion. A passing job can still report an excluded app, failed observation or unresolved gate.
+- [Release model](release-model.md) distinguishes the two publication paths. [Release readiness](release-readiness.md) lists the installation, update and distribution evidence. Use the [agent instructions](../AGENTS.md) for implementation and test commands.
