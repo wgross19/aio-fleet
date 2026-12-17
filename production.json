@@ -3,7 +3,7 @@
   "channels": {
     "fastcrw-aio": {"route": "hold"},
     "gbrain-aio": {"route": "hold"},
-    "honcho-aio": {"route": "hold"}
+    "honcho-aio": {"route": "sealed", "activation": "00dd49eec9d1ae241c6800f75b39b24bf5fdfb30be6151b978ecf1adb0777b09"}
   },
   "storage": {
     "staging": "github-actions",
