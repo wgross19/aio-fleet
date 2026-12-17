@@ -66,6 +66,47 @@ IMAGE_CASES = {
     },
 }
 
+# infra/runtime/honcho-history.py reproduces a wrong-architecture s6 failure.
+# Pin both native manifests. An arbitrary failed boot never selects recovery.
+HONCHO_FAILED = "v3.3.0-aio.1"
+HONCHO_SEED = "v3.3.0-aio.2"
+HONCHO_ARM64 = {
+    HONCHO_FAILED: "sha256:83c3e43cc79ef5f61e31260af4741255d9d884fcde7b5bb589f5de780a19c997",
+    HONCHO_SEED: "sha256:615af2b7aa219ae8128eb6996626f9b626af478fa3679b1b878757b980b8fa53",
+}
+CONTINUITY = ("read_previous", "write_new", "read_after_recreation")
+
+
+def _honcho_recovery(source, arm):
+    """Separate the one non-booting predecessor from mandatory direct upgrades."""
+    history = source["history"]
+    failed = HONCHO_ARM64[HONCHO_FAILED]
+    matches = [
+        (tag, cpu)
+        for tag, images in history.items()
+        for cpu, pin in images.items()
+        if pin == failed
+    ]
+    if HONCHO_FAILED not in history and not matches:
+        return
+    if (
+        matches != [(HONCHO_FAILED, "linux/arm64")]
+        or source.get("floor") != HONCHO_SEED
+        or source.get("versions") != [HONCHO_SEED, HONCHO_FAILED]
+        or {tag: v["linux/arm64"] for tag, v in history.items()} != HONCHO_ARM64
+    ):
+        raise Hold("Unexpected Honcho ARM64 recovery history")
+    del arm["upgrades"][HONCHO_FAILED]
+    arm["recovery"] = {
+        "failed_tag": HONCHO_FAILED,
+        "failed_image": failed,
+        "seed_tag": HONCHO_SEED,
+        "seed_image": HONCHO_ARM64[HONCHO_SEED],
+        "failure": {"exit_code": None, "reason": None, "receipt": None},
+        "candidate": dict.fromkeys((*CONTINUITY, "receipt")),
+        "restore": dict.fromkeys((*CONTINUITY, "independent_backup", "receipt")),
+    }
+
 
 def check_key(key):
     if not isinstance(key, str) or not re.fullmatch(
@@ -189,6 +230,8 @@ def challenge(repo, source, build):
                 "verified_data": None,
                 "receipt": None,
             }
+    if repo.name == "honcho-aio":
+        _honcho_recovery(source, matrix["linux/arm64"])
     return {
         "purpose": NAMESPACE,
         "reservation": build["reservation"],
@@ -215,6 +258,23 @@ def _outcome(data, fields):
         str(data.get("receipt"))
     ):
         raise Hold("Independent test failed, skipped or missing its receipt")
+
+
+def _verify_recovery(row):
+    record = row["recovery"]
+    code = record["failure"]["exit_code"]
+    if (
+        type(code) is not int
+        or not 1 <= code <= 255
+        or record["failure"]["reason"] != "exec format error"
+    ):
+        raise Hold("Expected the historical Honcho ARM64 executable format failure")
+    _outcome(record["failure"], ())
+    _outcome(record["candidate"], CONTINUITY)
+    _outcome(record["restore"], (*CONTINUITY, "independent_backup"))
+    receipts = {record[part]["receipt"] for part in ("failure", "candidate", "restore")}
+    if len(receipts) != 3 or row["upgrades"][HONCHO_SEED]["receipt"] in receipts:
+        raise Hold("Recovery and direct upgrade require distinct evidence")
 
 
 def _same(template, actual):
@@ -306,6 +366,9 @@ def measurements(repo, source, build, doc, now, provenance):
             "tests": dict.fromkeys(sorted(tests), "passed"),
             **provenance,
         }
+        if "recovery" in row:
+            _verify_recovery(row)
+            receipts[platform]["recovery"] = row["recovery"]
     result = {**source["state"], "receipts": receipts, "candidate": build["platforms"]}
     if decide(repo, result).action != "stage_dockerhub":
         raise Hold("Release is not fully qualified")

@@ -190,6 +190,41 @@ Use integer workload counters, at least two concurrent requests, nonzero
 records and peak usage, and zero errors. A passing small synthetic trial
 cannot substitute for representative measurements.
 
+### Honcho ARM64 recovery evidence
+
+The [native history test](../infra/runtime/honcho-history.py) checks the
+ARM64 manifest of `v3.3.0-aio.1` for an executable format failure. Its s6
+binary targets x86-64. This image cannot create a working installation or
+serve as a rollback target. The [form generator](../src/aio_fleet/field_evidence.py)
+recognizes only the reviewed ARM64 digests for that image and the working
+`v3.3.0-aio.2` seed, in that published sequence. It creates a separate
+`platforms["linux/arm64"].recovery` record. Never add a recovery record to
+a form that lacks one.
+
+1. On native ARM64 start the pinned seed with disposable PostgreSQL, Redis
+   and Honcho storage. Write and read a message, record its ID, stop cleanly
+   and retain an independent copy of all data, settings and credentials.
+2. On a working copy reproduce the failed start with the exact `failed_image`.
+   Require a nonzero exit and the specific `exec format error` in the container
+   logs. Record the numeric container exit code in `failure.exit_code` and
+   that literal text in `failure.reason`. Stop on any other result, including
+   a timeout or registry error.
+3. Start the exact candidate on that copy. Verify the prior message, write
+   a new one and read both after recreation. Record `read_previous`,
+   `write_new` and `read_after_recreation` under `candidate`.
+4. Restore the independent pre-upgrade backup into separate empty storage.
+   Run the pinned seed, repeat the three checks there and record them under
+   `restore` along with `independent_backup`. Keep the candidate data separate.
+
+Record a distinct SHA-256 receipt in each of `failure`, `candidate` and
+`restore`. Retain evidence identifying the exact images, platform,
+timestamps and observations privately. The direct ARM64 upgrade and rollback
+from `v3.3.0-aio.2` need their own receipt. Both AMD64 predecessors still
+require direct upgrade and rollback. The saved-template, Docker Manager,
+stateful and workload checks remain mandatory.
+
+### Review and promote
+
 For `promote` supply the app, reservation and **qualification** as the completed
 public form in compact JSON. The form contains the original `build_run`.
 To prepare the input locally, run `jq -c . filled.json`. Inspect every field
