@@ -94,7 +94,8 @@ from aio_fleet.floors import dependency_floor_violations
 from aio_fleet.manifest import FleetManifest, ManifestError, RepoConfig, load_manifest
 from aio_fleet.poll import poll_targets, resolve_changed_files
 from aio_fleet.public_text import assert_public_text, redact_public_text
-from aio_fleet.publisher_policy import require_legacy_writer
+from aio_fleet.protected_audit import audit as audit_channel
+from aio_fleet.publisher_policy import protected, require_legacy_writer
 from aio_fleet.registry import (
     component_registry_release_tag,
     compute_registry_tags,
@@ -2140,6 +2141,16 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
                 }
             )
             continue
+        if (
+            not args.sha
+            and not args.dry_run
+            and (args.all or args.component == "aio")
+            and protected(repo.name)
+        ):
+            row = audit_channel(repo)
+            report["repos"].append(row)  # type: ignore[index]
+            failures.extend(f"{repo.name}: {error}" for error in row["failures"])
+            continue
         sha = args.sha or _git_head(repo.path)
         components = publish_components(repo) if args.all else [args.component]
         for component in components:
@@ -3015,6 +3026,14 @@ def cmd_release_readiness(args: argparse.Namespace) -> int:
         ),
     }
 
+    if protected(repo.name):
+        operator_commands = {
+            "registry_verify": fleet_command(
+                "registry", "verify", "--repo", repo.name, "--verbose"
+            ),
+        }
+        warnings.append("Use the protected Fleet controller for release decisions.")
+
     report = {
         "repo": repo.name,
         "component": component,
@@ -3039,8 +3058,9 @@ def cmd_release_readiness(args: argparse.Namespace) -> int:
         for warning in warnings:
             print(f"- warning: {warning}")
         print("- next verify: " + operator_commands["registry_verify"])
-        print("- next publish: " + operator_commands["control_check_publish"])
-        print("- next release: " + operator_commands["release_publish"])
+        if "control_check_publish" in operator_commands:
+            print("- next publish: " + operator_commands["control_check_publish"])
+            print("- next release: " + operator_commands["release_publish"])
     return 1 if findings else 0
 
 
@@ -3229,7 +3249,12 @@ def cmd_release_plan(args: argparse.Namespace) -> int:
                     label=label, **plan
                 )
             )
-    return 1 if report["summary"]["publish_missing"] else 0
+    failed = any(
+        row.get("provenance") == "protected-release-channel"
+        and row.get("registry_failures")
+        for row in plans
+    )
+    return int(bool(report["summary"]["publish_missing"] or failed))
 
 
 def cmd_release_reconcile(args: argparse.Namespace) -> int:
@@ -3400,6 +3425,8 @@ def _release_reconcile_actions(
         repo = str(row.get("repo", ""))
         component = str(row.get("component", "aio") or "aio")
         command = str(row.get("next_action", "") or "")
+        if protected(repo):
+            continue
         if not repo or state in {"", "current", "private-skipped", "watch"}:
             continue
         if state == "publish-missing":
@@ -3444,7 +3471,9 @@ def _release_reconcile_upstream_actions(
         repo = _repo_for_identifier(manifest, name)
         if repo.publish_profile == "template":
             continue
-        if args.write and not args.dry_run and not _legacy_write_allowed(repo):
+        if protected(repo.name) or (
+            args.write and not args.dry_run and not _legacy_write_allowed(repo)
+        ):
             actions.append(
                 {"repo": repo.name, "action": "skipped", "reason": "protected-release-channel"}
             )

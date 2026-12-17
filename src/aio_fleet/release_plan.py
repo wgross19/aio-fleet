@@ -15,6 +15,8 @@ from aio_fleet.command_text import fleet_command
 from aio_fleet.control_plane import publish_components
 from aio_fleet.github_cli import github_cli_env
 from aio_fleet.manifest import FleetManifest, RepoConfig
+from aio_fleet.protected_audit import audit as audit_channel
+from aio_fleet.publisher_policy import protected
 from aio_fleet.registry import (
     component_registry_release_tag,
     compute_registry_tags,
@@ -48,11 +50,19 @@ def release_plan_for_manifest(
     catalog_sync: dict[str, bool] | None = None,
     redact_private: bool = False,
     registry_verify_attempts: int = 8,
+    channel_audits: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for repo in manifest.repos.values():
         if redact_private and repo.raw.get("public") is not True:
             rows.append(_private_release_plan(repo))
+            continue
+        if protected(repo.name):
+            rows.append(
+                _channel_plan(
+                    repo, include_registry, (channel_audits or {}).get(repo.name)
+                )
+            )
             continue
         rows.extend(
             release_plan_rows_for_repo(
@@ -102,6 +112,8 @@ def release_plan_for_repo(
     component: str = "aio",
     registry_verify_attempts: int = 8,
 ) -> dict[str, Any]:
+    if protected(repo.name):
+        return _channel_plan(repo, include_registry)
     sha = _git_head(repo.path)
     warnings: list[str] = []
     blockers: list[str] = []
@@ -310,6 +322,40 @@ def release_plan_for_repo(
             repo, state, next_version, component=component, sha=sha
         ),
         "operator_commands": _operator_commands(repo, component=component, sha=sha),
+    }
+
+
+def _channel_plan(repo, include_registry, observed=None):
+    """The legacy planner cannot authorize a release or infer one from app main."""
+    if repo.raw.get("public") is not True:
+        return _private_release_plan(repo)
+    row = (observed or audit_channel(repo)) if include_registry else {}
+    failures = row.get("failures", [])
+    return {
+        "repo": repo.name,
+        "component": "aio",
+        "profile": repo.publish_profile,
+        "sha": _git_head(repo.path),
+        "registry_sha": row.get("sha", ""),
+        "registry_version": row.get("version", ""),
+        "delivery": row.get("delivery", "unknown"),
+        "latest_release_tag": row.get("release", ""),
+        "latest_changelog_version": _safe_changelog_version(repo, component="aio"),
+        "latest_github_release": {"state": "protected"},
+        "next_version": "",
+        "release_due": False,
+        "catalog_sync_needed": False,
+        "registry_state": _registry_state(failures) if include_registry else "not-run",
+        "registry_verified": include_registry and not failures,
+        "registry_tags": {k: row.get(k, []) for k in ("dockerhub", "ghcr")},
+        "registry_failures": failures,
+        "registry_failure_evidence": [],
+        "state": "blocked" if failures else "watch",
+        "provenance": "protected-release-channel",
+        "blockers": failures,
+        "warnings": [],
+        "next_action": "review the protected channel in Fleet",
+        "operator_commands": {},
     }
 
 

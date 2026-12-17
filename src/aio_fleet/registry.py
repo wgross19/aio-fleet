@@ -13,11 +13,12 @@ import urllib.request
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from aio_fleet.changelog import component_config
 from aio_fleet.cleanup import RETIRED_SHARED_PATHS
 from aio_fleet.manifest import RepoConfig
-from aio_fleet.publisher_policy import require_cleanup
+from aio_fleet.publisher_policy import AUDIT_FAILURE, require_cleanup
 from aio_fleet.release import (
     find_release_target_commit,
     git,
@@ -147,7 +148,8 @@ def registry_sha_tag_required(
 
 def registry_failures_are_sha_only(failures: list[str]) -> bool:
     return bool(failures) and all(
-        SHA_TAG_RE.search(str(failure)) for failure in failures
+        not str(failure).startswith(AUDIT_FAILURE) and SHA_TAG_RE.search(str(failure))
+        for failure in failures
     )
 
 

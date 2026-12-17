@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 APPS = ("fastcrw-aio", "gbrain-aio", "honcho-aio")
+AUDIT_FAILURE = "Protected channel audit failed: "
 
 
 def destinations(name):
@@ -23,10 +24,18 @@ def _unique(pairs):
 
 
 def _policy_text():
+    return reviewed_text("production.json")
+
+
+def reviewed_text(filename):
     """The control plane reinstalls a wheel before applying upstream actions."""
+    if filename not in ("production.json", "docs/legacy-channels.json"):
+        raise ValueError("Unknown Fleet policy file")
     module = Path(__file__).resolve()
     if module.parent.parent.name == "src":
-        path = module.parents[2] / "production.json"
+        path = module.parents[2] / filename
+        if path.parent.is_symlink():
+            raise ValueError("Unexpected policy directory")
         if path.is_symlink() or not path.is_file():
             raise ValueError("Expected reviewed Fleet channel policy")
         return path.read_text()
@@ -69,7 +78,7 @@ def _policy_text():
         != "https://github.com/wgross19/aio-fleet"
     ):
         raise ValueError("Expected the reviewed Fleet commit")
-    return git("show", sha + ":production.json")
+    return git("show", sha + ":" + filename)
 
 
 def legacy(name):
@@ -88,6 +97,10 @@ def legacy(name):
     ):
         raise ValueError("Invalid Fleet channel policy")
     return data["channels"][name] == {"route": "legacy"}
+
+
+def protected(name):
+    return name in APPS and not legacy(name)
 
 
 def require_legacy(name):

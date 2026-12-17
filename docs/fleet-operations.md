@@ -268,6 +268,16 @@ The audit checks pins, permissions, checkout credential persistence, shell conve
 Dashboard cleanup drift uses the same retired-file policy as
 `cleanup-repo --all --verify`.
 
+## Auditing a protected app
+
+Run `python -m aio_fleet registry verify --repo honcho-aio --format json` from the trusted Fleet root. On a held or sealed app the default live check reads public registry manifests and GitHub metadata. An explicit `--sha` checks the requested checkout, and `--dry-run` only previews checkout-derived tags. Neither proves what was shipped.
+
+The scheduled monitor still reports upstream changes for held and sealed apps. It leaves the checkout clean and verifies the current Dockerfile inputs before reporting an update. Only the protected controller may prepare a release. Treat a modified monitor checkout, unavailable upstream or invalid report as an error.
+
+Registry Audit uses the same public channel as the dashboard and release plan. A held app can have a later manual build on `latest`. Check its separate source tag and the numbered releases against the [reviewed manual inventory](legacy-channels.json) and catalog observations. A sealed app uses the ledger's verified history until delivery is complete. A source reservation alone never makes its version due in either registry. After delivery, verify the full set of tags and platforms at both destinations. The release plan's `sha` identifies the checkout and `registry_sha` identifies the audited build.
+
+If an audit fails, inspect the pinned ledger and both public indexes. A busy ledger can be checked again once its writer exits. Investigate incomplete delivery, unexpected aliases or a withdrawal through the [protected runbook](production.md). Never fill gaps by publishing app main or reassigning an old version tag.
+
 ## Alerting
 
 App repos stay notification-free. `aio-fleet` owns alert routing.

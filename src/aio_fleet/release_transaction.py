@@ -11,6 +11,7 @@ from aio_fleet.changelog import build_release_plan, component_config
 from aio_fleet.command_text import fleet_command
 from aio_fleet.control_plane import publish_components
 from aio_fleet.manifest import RepoConfig
+from aio_fleet.publisher_policy import protected
 from aio_fleet.release_plan import (
     control_check_publish_command,
     release_plan_for_repo,
@@ -55,6 +56,11 @@ def release_transaction_preflight(
     effective_sha = expected_sha or head
     findings: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
+
+    if protected(repo.name):
+        findings.append(
+            _finding("protected-release-channel", "Use the protected Fleet controller.")
+        )
 
     if expected_sha and not FULL_SHA_RE.fullmatch(expected_sha):
         findings.append(
@@ -452,6 +458,15 @@ def _generated_pr_signature_findings(repo: RepoConfig) -> list[dict[str, str]]:
 def _operator_commands(
     repo: RepoConfig, *, components: list[str], sha: str
 ) -> dict[str, Any]:
+    if protected(repo.name):
+        return {
+            "preflight": [],
+            "transaction": [],
+            "control_check_publish": [],
+            "registry_verify": [
+                fleet_command("registry", "verify", "--repo", repo.name, "--verbose")
+            ],
+        }
     return {
         "preflight": [
             fleet_command(

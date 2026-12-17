@@ -8,6 +8,7 @@ from typing import Any
 
 from aio_fleet.command_text import fleet_command_args
 from aio_fleet.public_text import assert_public_text, public_text_safe_value
+from aio_fleet.publisher_policy import protected
 
 ALLOWED_WORKFLOWS = {"control-plane.yml"}
 ALLOWED_WORKFLOW_INPUTS = {
@@ -216,7 +217,7 @@ def _release_actions(release_rows: list[dict[str, Any]]) -> list[dict[str, Any]]
             continue
         repo = _safe_name(row.get("repo", ""))
         component = _safe_name(row.get("component", "aio") or "aio")
-        if repo is None or component is None:
+        if repo is None or component is None or protected(repo):
             continue
         sha = _safe_sha(row.get("sha", ""))
         if state in REGISTRY_PUBLISH_STATES:
@@ -303,7 +304,7 @@ def _upstream_actions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         repo = _safe_name(row.get("repo", ""))
         component = _safe_name(row.get("component", "aio") or "aio")
-        if repo is None or component is None:
+        if repo is None or component is None or protected(repo):
             continue
         safety = row.get("safety")
         state = safety if safety in {"blocked", "pending"} else "queued"
