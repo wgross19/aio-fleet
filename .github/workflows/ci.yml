@@ -122,12 +122,3 @@ jobs:
             docker run --rm --network none --tmpfs /backups --tmpfs /restore \
               --tmpfs /source/brain -e APP="$app" recovery:test
           done
-      - name: Verify the Unraid archive worker offline without credentials
-        run: |
-          set -euo pipefail
-          docker build --platform linux/amd64 -f infra/unraid/Worker.Dockerfile -t archive-worker:test .
-          docker run --rm --network none --read-only --cap-drop ALL \
-            --security-opt=no-new-privileges --pids-limit 64 \
-            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
-            --tmpfs /run/fleet-credentials:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700 \
-            archive-worker:test selftest

@@ -1,14 +1,11 @@
 """Bind independent DockerMan, recovery and workload evidence to the native build.
 
-An operator or a separate test service signs only completed observations.
-The allowed public key is reviewed on protected Fleet main. No signing key
-is generated or loaded by the release jobs.
+The publisher uses measurements with a protected GitHub review. Signature
+verification is only for the historical, offline evidence format.
 """
 
-import argparse
 import base64
 import hashlib
-import json
 import re
 import subprocess
 import tempfile
@@ -29,7 +26,6 @@ from aio_fleet.promotion import Hold
 from aio_fleet.public_release import APP_TESTS, COMMON, DIGEST, SHA, decide
 from aio_fleet.qualified_transfer import digest
 from aio_fleet.release_build import WORKFLOW
-from aio_fleet.sealed_transfer import _unique
 
 PRINCIPAL = "fleet-qualification"
 NAMESPACE = "aio-fleet-release-v1"
@@ -232,13 +228,27 @@ def _same(template, actual):
 
 
 def verify(repo, source, build, signed_doc, key, now):
-    expected = challenge(repo, source, build)
     if set(signed_doc) != {"document", "signature"}:
         raise Hold("Missing field attestation")
     doc = signed_doc["document"]
-    _same(expected, doc)
     fingerprint = signed(key, doc, signed_doc["signature"])
-    when = datetime.fromisoformat(doc["measured_at"])
+    return measurements(
+        repo,
+        source,
+        build,
+        doc,
+        now,
+        {"attestor": fingerprint, "evidence": digest(_canonical(signed_doc))},
+    )
+
+
+def measurements(repo, source, build, doc, now, provenance):
+    """Validate actual measurements separately from their approval mechanism."""
+    _same(challenge(repo, source, build), doc)
+    try:
+        when = datetime.fromisoformat(doc["measured_at"])
+    except (TypeError, ValueError):
+        raise Hold("Missing or invalid measurement time") from None
     completed = datetime.fromisoformat(build["identity"]["completed"])
     if (
         not now.tzinfo
@@ -294,8 +304,7 @@ def verify(repo, source, build, signed_doc, key, now):
             "platform": platform,
             "valid": True,
             "tests": dict.fromkeys(sorted(tests), "passed"),
-            "attestor": fingerprint,
-            "evidence": digest(_canonical(signed_doc)),
+            **provenance,
         }
     result = {**source["state"], "receipts": receipts, "candidate": build["platforms"]}
     if decide(repo, result).action != "stage_dockerhub":
@@ -321,6 +330,10 @@ def inspect_run(store, repo, source, key, run, fleet):
 def seal(store, repo, source, build, objects, attestation, attestor, now):
     """Called only after inspect_run has independently verified the whole run."""
     state = verify(repo, source, build, attestation, attestor, now)
+    return bundle(store, repo, source, build, objects, attestation, state)
+
+
+def bundle(store, repo, source, build, objects, attestation, state):
     envelope = {
         "repo": repo.github_repo,
         "scope": "production",
@@ -333,8 +346,6 @@ def seal(store, repo, source, build, objects, attestation, attestor, now):
     }
     proof = {
         **build,
-        # The signed origin digest authenticates this public ledger snapshot.
-        # Recovery must be possible while GitHub is unavailable.
         "approved_source": source,
         "attestation": attestation,
         "measured_at": attestation["document"]["measured_at"],
@@ -398,18 +409,3 @@ def verify_retained(store, repo, envelope, proof, attestor):
         "objects": len(objects),
         "artifacts": len(build["artifacts"]),
     }
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Canonicalize or package a signed qualification record without a signing key."
-    )
-    parser.add_argument("input", type=Path)
-    parser.add_argument("--signature", type=Path)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    data = json.loads(args.input.read_bytes(), object_pairs_hook=_unique)
-    if args.signature:
-        data = {"document": data, "signature": args.signature.read_text()}
-    with args.output.open("xb") as f:
-        f.write(_canonical(data))

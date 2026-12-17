@@ -25,11 +25,13 @@ on:
       - src/aio_fleet/hosted_receipts.py
       - src/aio_fleet/qualification_packet.py
       - src/aio_fleet/locked_archive.py
-      - src/aio_fleet/archive_release.py
+      - src/aio_fleet/release_gate.py
+      - src/aio_fleet/release_bundle.py
+      - production.json
       - tests/test_previous_image.py
       - tests/test_offline_qualification.py
       - tests/test_locked_archive.py
-      - tests/test_archive_release.py
+      - tests/test_actions_staging.py
       - tests/test_registry_transport.py
       - tests/test_release_owner.py
       - tests/test_channel_lock.py
@@ -85,6 +87,6 @@ jobs:
           tests/test_release_rollback.py tests/test_previous_image.py
           tests/test_offline_qualification.py tests/test_field_evidence.py
           tests/test_hosted_receipts.py
-          tests/test_locked_archive.py tests/test_archive_release.py
+          tests/test_locked_archive.py tests/test_actions_staging.py
       - name: Recover the prior public image from escrow and verify in loopback
         run: python -I -m aio_fleet.historical_pull

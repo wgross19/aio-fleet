@@ -68,7 +68,7 @@ def plan(ledger, doc, key, previous):
         or row["reservation"] != key
         or row["app"] != ledger.repo.name
         or row["source"] != transaction(source)
-        or row["policy"] != doc["archive"]["policy"]
+        or row["policy"] != transaction(doc["storage"])
         or active["image"]
         != {
             "index": candidate,

@@ -1,6 +1,6 @@
 # GitHub App Automation Track
 
-The Fleet editor GitHub App signs generated changes and produces the required app check. Keep it separate from the Fleet-only release ledger App, the registry publisher and the independent attestor. See [protected publication](production.md) for the boundaries and [required checks](required-checks.md) for the issuer.
+The Fleet editor GitHub App signs generated changes and produces the required app check. Keep it separate from the Fleet-only release ledger App and the registry publisher. See [protected publication](production.md) for the boundaries and [required checks](required-checks.md) for the issuer.
 
 ## Editor App scope
 

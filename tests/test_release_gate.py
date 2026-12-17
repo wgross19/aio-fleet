@@ -1,10 +1,10 @@
-import base64
 from copy import deepcopy
 
 import pytest
 
 from aio_fleet import release_gate as rg
 from aio_fleet.promotion import Hold
+from aio_fleet.release_build import STORAGE
 
 APP = "fastcrw-aio"
 FLEET = "a" * 40
@@ -14,9 +14,7 @@ OPERATOR = {"login": "wgross19", "id": rg.OWNER}
 def settings():
     return {
         "channels": {APP: {"route": "sealed", "activation": "b" * 64}},
-        "attestor": "ssh-ed25519 "
-        + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(32)).decode(),
-        "archive": {"policy": "c" * 64, "ingest": 10, "restore": 20},
+        "storage": dict(STORAGE),
         "controller": {
             "app": 30,
             "installation": 40,
@@ -289,7 +287,7 @@ def test_live_rules_and_approval(monkeypatch, fault):
 def test_no_implicit_activation(fault):
     doc = settings()
     if fault == "shared":
-        doc["archive"]["restore"] = rg.REGISTRY
+        doc["controller"]["environment"] = rg.REGISTRY
     elif fault in ("legacy", "hold"):
         doc["channels"][APP]["route"] = fault
     elif fault == "old-app":
@@ -297,6 +295,6 @@ def test_no_implicit_activation(fault):
     elif fault == "same-rule":
         doc["controller"]["history_rule"] = 50
     elif fault == "unset":
-        doc["attestor"] = None
+        doc["storage"] = None
     with pytest.raises(Hold):
         rg.enrolled(APP, doc)
