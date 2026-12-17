@@ -108,8 +108,9 @@ def expected_head(repository, base, edits, head, read=http_json):
     ):
         raise Hold("Unsigned or unexpected proposal head")
     _, before = chain.tree(repository, base, read)
-    actual, after = chain.tree(repository, head, read)
-    if actual != commit["commit"]["tree"]["sha"] or before == after:
+    tree_id = commit["commit"]["tree"]["sha"]
+    actual, after = chain.tree(repository, tree_id, read)
+    if actual != tree_id or before == after:
         raise Hold("Empty or unexpected proposal tree")
     for path, data in edits.items():
         if "/" in path:

@@ -3,7 +3,7 @@ import os
 from copy import deepcopy
 
 import pytest
-from test_release_chain import BASE, BOT, FIRST, INTERMEDIATE, setup
+from test_release_chain import BASE, BOT, FIRST, INTERMEDIATE, PR_TREES, setup
 from test_release_gate import settings
 
 from aio_fleet import release_api as api
@@ -95,11 +95,13 @@ def test_git_credential_scope_and_revocation(monkeypatch):
     "fault",
     [
         "",
+        "interrupted-before-pr",
         "wrong-bot",
         "wrong-head",
         "other-app",
         "moved-base",
         "unsigned",
+        "wrong-tree-id",
         "file",
         "duplicate",
     ],
@@ -166,6 +168,16 @@ def test_create_exact_head_and_idempotent_replay(fault):
             main=lambda _: BASE,
         )
 
+    if fault == "interrupted-before-pr":
+        # The signed commit landed, but GitHub echoed its commit ID during
+        # verification. Recover using that same head without a second write.
+        tree = c.objects[c.root + "/git/trees/" + PR_TREES[FIRST]]
+        tree["sha"] = FIRST
+        with pytest.raises(Hold, match="unexpected proposal tree"):
+            prepare()
+        assert state == {"head": FIRST, "prs": []}
+        assert writes == [root + "/git/refs", "/graphql"]
+        tree["sha"] = PR_TREES[FIRST]
     assert prepare() == (1, FIRST)
     row = state["prs"][0]
     if fault == "wrong-bot":
@@ -180,11 +192,13 @@ def test_create_exact_head_and_idempotent_replay(fault):
         c.objects[c.root + "/commits/" + FIRST]["commit"]["verification"][
             "verified"
         ] = False
+    if fault == "wrong-tree-id":
+        c.objects[c.root + "/git/trees/" + PR_TREES[FIRST]]["sha"] = FIRST
     if fault == "file":
         changes["Dockerfile"] += b"another line"
     if fault == "duplicate":
         state["prs"].append(deepcopy(row))
-    if fault:
+    if fault and fault != "interrupted-before-pr":
         with pytest.raises(Hold):
             prepare()
     else:

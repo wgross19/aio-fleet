@@ -114,8 +114,9 @@ def catalog(monkeypatch, merged=False):
     for field in head["tree"]:
         if field["path"] == xml:
             field["sha"] = blob(changes[xml])
-    doc[ROOT + "/git/trees/" + HEAD] = head
-    doc[ROOT + "/git/trees/" + MERGE] = deepcopy(head)
+    doc[ROOT + "/git/trees/" + TREE] = head
+    for sha in (HEAD, MERGE):
+        doc[ROOT + "/git/trees/" + sha] = {**deepcopy(head), "sha": sha}
     doc[ROOT + "/rules/branches/main"] = [
         {"type": t, "ruleset_id": cat.RULE}
         for t in ("deletion", "non_fast_forward", "pull_request")
@@ -176,6 +177,7 @@ def catalog(monkeypatch, merged=False):
         "unsigned",
         "icon",
         "tree",
+        "wrong-tree-id",
         "actions",
         "app",
         "issuer",
@@ -193,7 +195,7 @@ def test_authorize_only_pinned_catalog(monkeypatch, merged, fault):
     f = catalog(monkeypatch, merged)
     doc = f.objects
     pr = doc[ROOT + "/pulls/3"]
-    head = doc[ROOT + "/git/trees/" + HEAD]
+    head = doc[ROOT + "/git/trees/" + TREE]
     run = doc[ROOT + "/actions/runs/51"]
     job = doc[ROOT + "/actions/runs/51/attempts/1/jobs?per_page=100"]["jobs"][0]
     checks = doc[ROOT + "/commits/" + HEAD + "/check-runs?filter=latest&per_page=100"]
@@ -223,6 +225,8 @@ def test_authorize_only_pinned_catalog(monkeypatch, merged, fault):
         head["tree"].append(
             {"path": "extra", "mode": "100644", "type": "blob", "sha": "1" * 40}
         )
+    if fault == "wrong-tree-id":
+        head["sha"] = HEAD
     if fault == "actions":
         run["workflow_id"] = 53
     if fault == "app":
