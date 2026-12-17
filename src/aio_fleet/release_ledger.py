@@ -6,12 +6,70 @@ to run app code, sign commits or use credentials. No scheduled writer is enabled
 """
 
 import json
+import re
 from datetime import date, timedelta
 
 from aio_fleet.journal import SHA, canonical, git, transaction
 from aio_fleet.promotion import Hold, immutable_tags, reconcile
 from aio_fleet.public_release import APP_TESTS, DIGEST, VERSION, decide
 from aio_fleet.upstream import version_sort_key
+
+RETIREMENT = "failed-qualification"
+
+
+def validate_retired(data):
+    """A retired reservation or source can never become active again."""
+    retired = data.get("retired", {})
+    if not isinstance(retired, dict):
+        raise Hold("Invalid retirement history")
+    if not retired:
+        return
+    active = data.get("active") or {}
+    source = active.get("records", {}).get("source", {}).get("state", {})
+    for key, receipt in retired.items():
+        if not isinstance(receipt, dict) or set(receipt) != {"review", "pin", "run"}:
+            raise Hold("Invalid retirement receipt")
+        review = receipt["review"]
+        if (
+            not isinstance(review, dict)
+            or set(review)
+            != {
+                "reason",
+                "repo",
+                "reservation",
+                "version",
+                "floor",
+                "source",
+                "base",
+                "ledger",
+                "snapshot",
+                "policy",
+                "fleet",
+            }
+            or review["reason"] != RETIREMENT
+            or review["repo"] != data["repo"]
+            or review["reservation"] != key
+            or not all(isinstance(v, str) for v in review.values())
+            or not VERSION.fullmatch(review["version"])
+            or not VERSION.fullmatch(review["floor"])
+            or not all(
+                SHA.fullmatch(review[k]) for k in ("source", "base", "ledger", "fleet")
+            )
+            or not all(
+                re.fullmatch("[a-f0-9]{64}", review[k])
+                for k in ("reservation", "snapshot", "policy")
+            )
+            or type(receipt["run"]) is not int
+            or receipt["run"] <= 0
+            or receipt["pin"] != transaction(review)
+        ):
+            raise Hold("Invalid retirement proof")
+        if (
+            active.get("id") == key
+            or source.get("main_sha") == review["source"]
+            or active.get("origin", {}).get("base") == review["source"]
+        ):
+            raise Hold("Retired reservation or source")
 
 
 class Ledger:
@@ -35,6 +93,7 @@ class Ledger:
                 or not VERSION.fullmatch(self.data["floor"])
             ):
                 raise Hold("Invalid release ledger")
+            validate_retired(self.data)
             active = self.data["active"]
             if active and active["id"] != transaction(active["claim"]):
                 raise Hold("Damaged release reservation")
@@ -62,6 +121,25 @@ class Ledger:
     def _save(self, data):
         if self._remote() != self.head:
             raise Hold("Stale writer, reload ledger")
+        validate_retired(data)
+        history = (self.data or {}).get("retired", {})
+        updated = data.get("retired", {})
+        if any(updated.get(k) != v for k, v in history.items()):
+            raise Hold("Cannot rewrite retirement history")
+        if updated.keys() - history.keys():
+            self._check_retirement(data)
+        elif self.data and self.data.get("active") and not data.get("active"):
+            # A normal close retains the published reservation in full.
+            # A failed source must take the reviewed retirement path above.
+            active = self.data["active"]
+            if not active.get("image") or data != {
+                **self.data,
+                "last": active,
+                "active": None,
+                "floor": active["claim"]["version"],
+                "closed": active["claim"]["closed"],
+            }:
+                raise Hold("Cannot drop an active reservation")
         encoded = canonical(data)
         if encoded == canonical(self.data):
             return
@@ -83,6 +161,41 @@ class Ledger:
             raise Hold("Unexpected write acknowledgement, reload ledger")
         self.head = commit
         self.data = json.loads(encoded)
+
+    def _check_retirement(self, data):
+        """Allow one append, tied to this writer and the exact active snapshot."""
+        before = self.data or {}
+        active = before.get("active") or {}
+        writer = before.get("writer") or {}
+        key = active.get("id")
+        receipt = data["retired"].get(key)
+        if (
+            not receipt
+            or key in before.get("retired", {})
+            or receipt["run"] != writer.get("run")
+            or receipt["review"]["fleet"] != writer.get("fleet")
+            or set(active.get("records", {})) != {"source"}
+            or active.get("image") is not None
+            or active.get("verified") != []
+            or data
+            != {
+                **before,
+                "active": None,
+                "retired": {**before.get("retired", {}), key: receipt},
+            }
+        ):
+            raise Hold("Unexpected retirement transition")
+        review = receipt["review"]
+        original = {k: v for k, v in before.items() if k != "writer"}
+        if (
+            review["snapshot"] != transaction(original)
+            or review["ledger"] != git("rev-parse", self.head + "^")
+            or review["floor"] != before["floor"]
+            or review["source"] != active["records"]["source"]["state"]["main_sha"]
+            or review["base"] != active["origin"]["base"]
+            or review["version"] != active["claim"]["version"]
+        ):
+            raise Hold("Retirement differs from original snapshot")
 
     def seed(self, floor, closed, *, initial=None):
         """Bootstrap only with an independently verified floor and prior closed day."""
@@ -152,6 +265,8 @@ class Ledger:
         elif "initial" in self.data:
             raise Hold("Require reviewed release origin")
         key = transaction(claim)
+        if key in self.data.get("retired", {}):
+            raise Hold("Cannot reserve a retired candidate")
         if self.data["active"]:
             if self.data["active"]["id"] != key or self._remote() != self.head:
                 raise Hold("Recover the in-flight release first")

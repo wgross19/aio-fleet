@@ -1,6 +1,7 @@
 import base64
 import os
 from copy import deepcopy
+from unittest.mock import MagicMock
 
 import pytest
 from test_release_chain import BASE, BOT, FIRST, INTERMEDIATE, PR_TREES, setup
@@ -269,3 +270,37 @@ def test_exact_squash(fault):
 def test_invalid_route_stops_before_network(path):
     with pytest.raises(Hold):
         api.request("example", "POST", path)
+
+
+@pytest.mark.parametrize("resource", ["git/ref/tags/", "releases/tags/"])
+def test_only_confirmed_github_absence_is_missing(monkeypatch, resource):
+    client = MagicMock()
+    monkeypatch.setattr(api.http.client, "HTTPSConnection", lambda *a, **kw: client)
+    response = client.getresponse.return_value.__enter__.return_value
+    path = f"/repos/{REPO}/{resource}v1.2.3-aio.1"
+
+    def read(status, body, media="application/json; charset=utf-8"):
+        response.status = status
+        response.getheader.return_value = media
+        response.read.side_effect = lambda limit: body[:limit]
+        return api.request(TOKEN, "GET", path, missing=True)
+
+    absent = b'{"message":"Not Found","status":"404"}'
+    assert read(404, absent) is None
+    assert read(200, b'{"id":1}') == {"id": 1}
+    for body in (
+        b"",
+        b"null",
+        b"<html>Not Found</html>",
+        b'{"message":"Not Found"}',
+        b'{"message":"Unavailable","status":"404"}',
+        b'{"message":"Not Found","status":"404","status":"404"}',
+        absent + b" " * 8192,
+    ):
+        with pytest.raises(Hold):
+            read(404, body)
+    with pytest.raises(Hold):
+        read(404, absent, "text/html")
+    for status, body in ((200, b"null"), (204, b""), (403, absent), (503, absent)):
+        with pytest.raises(Hold):
+            read(status, body)

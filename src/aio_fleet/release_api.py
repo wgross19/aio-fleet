@@ -47,14 +47,31 @@ def request(token, method, path, payload=None, *, missing=False):
             headers,
         )
         with client.getresponse() as response:
-            raw = response.read(4 * 1024**2 + 1)
             if missing and method == "GET" and response.status == 404:
+                raw = response.read(8193)
+                media = response.getheader("Content-Type", "").partition(";")[0]
+                if len(raw) > 8192 or media.strip().lower() != "application/json":
+                    raise Hold("Unconfirmed GitHub absence")
+                error = json.loads(raw, object_pairs_hook=_unique)
+                if (
+                    not isinstance(error, dict)
+                    or error.get("message") != "Not Found"
+                    or error.get("status") != "404"
+                    or set(error) - {"message", "documentation_url", "status"}
+                ):
+                    raise Hold("Unconfirmed GitHub absence")
                 return None
+            raw = response.read(4 * 1024**2 + 1)
             if response.status not in (200, 201, 204) or len(raw) > 4 * 1024**2:
                 raise Hold(
                     f"GitHub {method} failed ({response.status}). Reconcile before retry."
                 )
-            return json.loads(raw, object_pairs_hook=_unique) if raw else {}
+            result = json.loads(raw, object_pairs_hook=_unique) if raw else {}
+            if missing and method == "GET" and (
+                response.status != 200 or not isinstance(result, dict) or not result
+            ):
+                raise Hold("Unconfirmed GitHub lookup")
+            return result
     except (OSError, http.client.HTTPException, ValueError):
         raise Hold("Unconfirmed GitHub response") from None
     finally:
