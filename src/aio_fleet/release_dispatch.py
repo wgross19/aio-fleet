@@ -15,6 +15,7 @@ from aio_fleet import release_gate as guard
 from aio_fleet import release_listing as listing
 from aio_fleet import release_origin as origin
 from aio_fleet import release_readback as public
+from aio_fleet import release_retirement as retirement
 from aio_fleet import release_rollback as rollback
 from aio_fleet import release_smoke as smoke
 from aio_fleet.evidence_store import EvidenceStore
@@ -35,7 +36,7 @@ OBSERVE = {"status", "inventory", "catalog-check", "rollback-check"}
 VERSIONED = (
     control.EDIT
     | listing.OPERATIONS
-    | {"bind-source", "promote", "verify-smoke", "rollback"}
+    | {"bind-source", "promote", "verify-smoke", "rollback", "retire"}
 )
 PR_IDS = {
     "SOURCE_PR": {"merge-source", "release-pr", "merge-release", "bind-source"},
@@ -68,7 +69,10 @@ def request(env):
         or (not DIGEST.fullmatch(previous) if op == "rollback" else previous != "")
         or op not in control.PREPARE | OBSERVE | VERSIONED
         or (not re.fullmatch("[0-9a-f]{64}", key) if op in VERSIONED else key != "")
-        or (recover and (op in OBSERVE | {"bootstrap"} or not SHA.fullmatch(recover)))
+        or (
+            recover
+            and (op in OBSERVE | {"bootstrap", "retire"} or not SHA.fullmatch(recover))
+        )
         or (op == "recover" and not recover)
     ):
         raise Hold("Unexpected channel, operation, reservation or recovery commit")
@@ -142,6 +146,7 @@ def summary(ledger, doc):
         "floor": data.get("floor"),
         "closed": data.get("closed"),
         "reservation": active.get("id"),
+        "retired": sorted(data.get("retired", {})),
         "bound": sorted(active.get("records", {})),
         "observations": active.get("verified", []),
     }
@@ -149,6 +154,10 @@ def summary(ledger, doc):
 
 def preflight(ledger, doc, fleet, req):
     fence(ledger, req)
+    if req.op == "retire":
+        review = retirement.prepare(ledger, doc, fleet, req.key)
+        print("Retire unpublished source only", json.dumps(review, sort_keys=True))
+        return transaction(review)
     if req.op == "rollback":
         review = rollback.prepare(ledger, doc, req.key, req.previous)
         print("Restore only the reviewed latest", json.dumps(review, sort_keys=True))
@@ -281,9 +290,11 @@ def main(stage):
     if req.op in OBSERVE or stage not in (
         {"preflight", "stage", "transfer"}
         if req.op == "promote"
-        else {"preflight", "rollback"}
-        if req.op == "rollback"
-        else {"preflight", "control"}
+        else (
+            {"preflight", "rollback"}
+            if req.op == "rollback"
+            else {"preflight", "control"}
+        )
     ):
         raise Hold("Unexpected dispatch stage")
     purpose = "read" if req.op in {"promote", "rollback"} else "control"
@@ -328,6 +339,8 @@ def main(stage):
             result = rollback.execute(
                 ledger, doc, fleet, run, req.key, req.previous, req.recover, expected
             )
+        elif req.op == "retire":
+            result = retirement.execute(ledger, doc, fleet, run, req.key, expected)
         elif req.op == "verify-smoke":
             result = bind_public(ledger, doc, fleet, run, req, expected)
         elif req.op in listing.OPERATIONS:

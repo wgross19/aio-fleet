@@ -141,6 +141,7 @@ uses a fresh run from Fleet main, attempt one.
 | `release-pr`    | Reservation and source PR         | Verify the source push, then propose cumulative release files               |
 | `merge-release` | Reservation and both PR numbers   | Squash only the approved release head                                       |
 | `bind-source`   | Reservation and both PR numbers   | Verify all four independent checks and both resulting trees                 |
+| `retire`        | Reservation only                  | [Retire an unpublished source](#retire-an-unpublished-source) after review  |
 
 Use the full reservation key from the ledger. Leave unused fields empty. Wait
 for each Fleet pull request or push check before requesting its dependent step.
@@ -318,6 +319,61 @@ reservation for incident review. Never substitute a rebuild, a local ZIP or
 a published backup. If eligible, review withdrawal separately.
 If an immutable tag conflicts, stop for investigation. The two independent
 registries cannot provide an atomic cross-registry update.
+
+## Retire an unpublished source
+
+Use `retire` only when qualification failed and the bound source must change.
+A temporary build or runner failure can be retried against the same source
+with fresh evidence. Never replace a binding in place. The operator is
+responsible for confirming the failed qualification and preserving its report.
+
+1. Stop competing work and review `status`, the complete ledger commit, the
+   failed run and the current app and Fleet tips. Confirm no other publisher
+   can write the channel. The app must still be at the signed release merge.
+   Keep the original branches and evidence intact. Use a separately approved
+   `recover` first if a stopped writer remains.
+2. From protected Fleet main select `retire`, the app and its full active
+   reservation. Leave every other field empty. Inspect the preflight
+   version, source, base, policy, snapshot digest, Fleet commit, ledger
+   head and review pin. Approve only the exact `release-control` deployment.
+   This operation has no editor key, registry credentials or publishing job.
+3. The controller accepts only the original source binding, no image and no
+   observations. It verifies the frozen window, both signed merges, all four
+   checks, catalog files, public history and unchanged `latest` on both
+   registries. It must be able to read the prior public Git tag and release.
+   The proposed GitHub tag and release and all six immutable image references
+   must be absent. A build recorded in the ledger, partial transfer, unknown
+   record, failed read or changed source blocks retirement. Stop for review.
+4. The controller rechecks before claiming the writer and under ownership.
+   A single fast-forward update clears `active` and appends
+   `retired[reservation]`. The receipt records the reason, review pin,
+   approving workflow run and exact pre-claim ledger commit. Inspect
+   `release.json` at that commit to recover the full original reservation.
+   Its snapshot digest covers the canonical ledger without the transient
+   writer field. Verify the release floor, closed day, prior shipment and
+   earlier receipts are unchanged. Confirm the writer is clear. On a lost
+   response, inspect the receipt before following [recovery](#stop-and-resume).
+   Never retry retirement to clear a writer.
+
+### Prepare a corrected source
+
+Retirement leaves app main, public releases, registry tags and the catalog
+untouched. A retired key or source cannot become active again. On a separate,
+reviewed app PR reverse only the two unshipped changes against the recorded
+base. Inspect the Dockerfile pair, generated README block, changelog and XML
+changes. Verify the restored tree against the old base and preserve unrelated
+work. If intervening edits exist, stop for a manual reconciliation. Never
+reset main or reset the ledger.
+
+Land the fix through normal app review and verify its push check. Run a fresh
+selection against the still-open window. Until a new shipment advances the
+floor, Fleet previews both changes before reserving again. Each of the four
+files must change. A leftover generated README section or XML block that
+would result in an unchanged file blocks selection. Verify the chosen
+upstream, history, version and new key.
+Repeat the two signed PRs, four independent checks, source binding, native
+builds, upgrade and recovery tests and review. Discard all earlier forms as
+promotion inputs. No earlier build, approval or receipt authorizes this release.
 
 ## Withdraw a failed promotion
 

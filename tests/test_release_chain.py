@@ -177,6 +177,27 @@ def test_two_signed_changes_and_cumulative_preview():
     assert rc.proposal(c.repo, c.entry, BASE, "source", 1, c.read)["sha"] == FIRST
 
 
+@pytest.mark.parametrize("path", ["README.md", "fastcrw-aio.xml"])
+def test_preview_rejects_partial_reversal_before_reservation(path):
+    c = setup()
+    c.objects[c.root + "/git/ref/heads/main"]["object"]["sha"] = BASE
+    original = c.objects[c.root + "/git/trees/" + BASE]["tree"]
+    released = c.objects[c.root + "/git/trees/" + MAIN]["tree"]
+    row = next(item for item in original if item["path"] == path)
+    previous = row["sha"]
+    row["sha"] = next(item["sha"] for item in released if item["path"] == path)
+    assert row["sha"] != previous
+    with pytest.raises(ValueError, match="Expected release edit missing"):
+        rc.preview(c.repo, c.entry, c.read)
+    row["sha"] = previous
+    assert set(rc.preview(c.repo, c.entry, c.read)["files"]) == {
+        "Dockerfile",
+        "CHANGELOG.md",
+        "README.md",
+        "fastcrw-aio.xml",
+    }
+
+
 @pytest.mark.parametrize("which", [1, 2])
 @pytest.mark.parametrize(
     "fault",

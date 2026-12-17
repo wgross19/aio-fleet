@@ -13,9 +13,9 @@ on:
         required: true
         type: choice
         default: status
-        options: [status, inventory, catalog-check, rollback-check, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, release, catalog-pr, merge-catalog, finish, recover, rollback]
+        options: [status, inventory, catalog-check, rollback-check, bootstrap, reserve, source-pr, merge-source, release-pr, merge-release, bind-source, promote, verify-smoke, release, catalog-pr, merge-catalog, finish, recover, rollback, retire]
       reservation:
-        description: Active release key from source-pr through finish
+        description: Active release key from source-pr through finish or for retirement
         type: string
       source_pr:
         description: Source PR number from merge-source through bind-source
@@ -105,7 +105,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FLEET_LEDGER_PRIVATE_KEY: ${{ secrets.FLEET_LEDGER_PRIVATE_KEY }}
           FLEET_EDITOR_KEY: ${{ contains(fromJSON('["source-pr","merge-source","release-pr","merge-release","release","catalog-pr","merge-catalog"]'), inputs.operation) && secrets.AIO_FLEET_APP_PRIVATE_KEY || '' }}
-          FLEET_EDITOR_INSTALLATION: ${{ secrets.AIO_FLEET_APP_INSTALLATION_ID }}
+          FLEET_EDITOR_INSTALLATION: ${{ inputs.operation != 'retire' && secrets.AIO_FLEET_APP_INSTALLATION_ID || '' }}
         run: python -P -m aio_fleet.release_dispatch control
   promote:
     needs: preflight

@@ -408,6 +408,10 @@ def preview(repo, entry, read=http_json):
             },
         )
     )
+    # proposal() requires each file to change. A partial reversal must fail
+    # before we reserve a replacement that cannot complete both signed PRs.
+    if any(files[path][2] == blob_id(data) for path, data in edits.items()):
+        raise ValueError("Expected release edit missing")
     catalog_snapshot(repo, base, read)
     if base != tip(repo.github_repo, read):
         raise ValueError("Application main moved")

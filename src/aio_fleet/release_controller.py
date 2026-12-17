@@ -79,7 +79,17 @@ def select(repo, data, now):
         return candidate, None, None
     chain.refresh(repo, candidate)
     base = chain.tip(repo.github_repo)
-    chain.generate(repo, candidate, base, "source")
+    failed_sources = {
+        item["review"]["source"]
+        for item in data.get("retired", {}).values()
+        if item["review"]["floor"] == data["floor"]
+    }
+    if failed_sources:
+        # Check both proposals until the next successful shipment.
+        if base in failed_sources or chain.preview(repo, candidate)["base"] != base:
+            raise Hold("Retired source or changed replacement base")
+    else:
+        chain.generate(repo, candidate, base, "source")
     if base != chain.tip(repo.github_repo):
         raise Hold("Source changed during selection")
     return candidate, chain.validate(repo, candidate), {**baseline, "base": base}
