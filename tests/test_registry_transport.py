@@ -51,9 +51,12 @@ BASE = "/v2/wgross19/aio-base/blobs/"
 
 @pytest.mark.parametrize("origin", ["", GHCR])
 @pytest.mark.parametrize("repo", ["aio-base", "honcho-aio"])
-def test_ghcr_preserves_singular_session_and_query(origin, repo):
+@pytest.mark.parametrize(
+    "session", [SESSION, "1." + SESSION, "13." + SESSION, "a_b.c-d.~x"]
+)
+def test_ghcr_preserves_singular_session_and_query(origin, repo, session):
     root = f"/v2/wgross19/{repo}/blobs/"
-    target = root + "upload/" + SESSION + "?state=a%2Bb&part=1"
+    target = root + "upload/" + session + "?state=a%2Bb&part=1"
     key = rt.digest(b"checked")
     assert rt._upload_url(GHCR, root + "uploads/", origin + target, key) == (
         target + "&digest=" + key
@@ -67,6 +70,20 @@ def test_ghcr_preserves_singular_session_and_query(origin, repo):
         "https://user@ghcr.io" + BASE + "upload/" + SESSION,
         "/v2/wgross19/other/blobs/upload/" + SESSION,
         BASE + "upload/invalid",
+        BASE + "upload/.",
+        BASE + "upload/..",
+        BASE + "upload/1.",
+        BASE + "upload/." + SESSION,
+        BASE + "upload/1.." + SESSION,
+        BASE + "upload/1." + SESSION + "/extra",
+        BASE + "upload/1." + SESSION + "%2fextra",
+        BASE + "upload/13." + SESSION + "?%64igest=wrong",
+        BASE + "upload/13." + SESSION + "\\extra",
+        BASE + "upload/13." + SESSION + "#other",
+        BASE + "upload/13." + SESSION + "\x7f",
+        BASE + "upload/13." + SESSION + ";extra",
+        "/v2/wgross19/other/blobs/upload/13." + SESSION,
+        "https://other.invalid" + BASE + "upload/13." + SESSION,
         BASE + "upload/" + SESSION + "/extra",
         BASE + "upload/" + SESSION + "#fragment",
         BASE + "upload/" + SESSION + "?state=x&%44igest=bad",
@@ -83,11 +100,32 @@ def test_ghcr_session_cannot_redirect_or_select_digest(location):
 @pytest.mark.parametrize(
     "origin", ["https://registry-1.docker.io", "http://127.0.0.1:5111"]
 )
-def test_singular_session_is_ghcr_only(origin):
+@pytest.mark.parametrize(
+    "session", ["upload/" + SESSION, "upload/1." + SESSION, "uploads/13." + SESSION]
+)
+def test_ghcr_session_formats_are_ghcr_only(origin, session):
     with pytest.raises(Hold):
-        rt._upload_url(
-            origin, BASE + "uploads/", BASE + "upload/" + SESSION, rt.digest(b"x")
-        )
+        rt._upload_url(origin, BASE + "uploads/", BASE + session, rt.digest(b"x"))
+
+
+@pytest.mark.parametrize("kind", ["upload", "uploads"])
+def test_ghcr_blob_uses_exact_dotted_session(tmp_path, monkeypatch, kind):
+    data = b"fixture"
+    key = rt.digest(data)
+    blob = tmp_path / key[7:]
+    blob.write_bytes(data)
+    grants = SimpleNamespace(app=APP, token=lambda host: "synthetic")
+    target = rt.Endpoint("ghcr.io", "wgross19/" + APP, grants, lambda: True)
+    location = target.prefix + "blobs/" + kind + "/13." + SESSION + "?state=x%2By"
+    calls = mock(
+        monkeypatch, Response(404), Response(202, Location=location), Response(201)
+    )
+    target.put_blob(blob)
+    assert [(host, method, path) for host, method, path, *_ in calls] == [
+        ("ghcr.io", "HEAD", target.prefix + "blobs/" + key),
+        ("ghcr.io", "POST", target.prefix + "blobs/uploads/"),
+        ("ghcr.io", "PUT", location + "&digest=" + key),
+    ]
 
 
 @pytest.mark.parametrize(

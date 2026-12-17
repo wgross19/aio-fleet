@@ -84,12 +84,13 @@ still validate its location. A rejected location stops the transfer.
 Keep signed URLs, grants and raw service responses out of logs and issues.
 
 The [OCI upload sequence](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#post-then-put)
-uses the session location returned by the registry. GHCR can return
-[`blobs/upload/<uuid>`](https://gist.github.com/shizhMSFT/b77f2d7f993268a1bdd45a7462866906)
-after a POST to `blobs/uploads/`. Fleet accepts this variant only on
-`https://ghcr.io` inside the selected repository. It preserves the session
-query and appends the verified blob digest. A changed origin, different
-repository, unknown path or supplied digest stops the upload.
+uses the session location returned by the registry. After a POST to
+`blobs/uploads/`, GHCR can return a [singular upload path](https://gist.github.com/shizhMSFT/b77f2d7f993268a1bdd45a7462866906)
+with a UUID or a [dotted session identifier](https://github.com/smg-project/smg/issues/2344).
+Fleet accepts these variants only on `https://ghcr.io` inside the selected
+repository. It preserves the identifier and query and appends the verified
+blob digest. A changed origin, different repository, encoded or nested path,
+empty identifier component or supplied digest stops the upload.
 
 A timeout may occur after GHCR accepts a write. Stop and repeat the owner
 inventory and **inspect**. Never approve a blind retry. If a reviewed tag

@@ -44,8 +44,13 @@ def upload_session_path(origin, suffix):
     """Match the path relative to the already pinned registry repository."""
     if re.fullmatch(r"blobs/uploads/[A-Za-z0-9_-]+", suffix):
         return True
-    # GHCR can return a singular upload path after a plural uploads POST.
-    return origin == "https://ghcr.io" and bool(
+    if origin != "https://ghcr.io":
+        return False
+    # GHCR issues both UUIDs and dotted identifiers such as <shard>.<uuid>.
+    # Keep the returned ID opaque and confined to one unescaped path segment.
+    if re.fullmatch(r"blobs/uploads?/[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)+", suffix):
+        return True
+    return bool(
         re.fullmatch(
             r"blobs/upload/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
             suffix,
