@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 from stateful import (
+    FIRST_BOOT_RECEIPT,
     GBRAIN,
     HONCHO,
     MOUNTS,
@@ -23,7 +24,9 @@ from stateful import (
     gcli,
     mounts,
     require,
+    seed_brain,
     volumes,
+    wait_for_snapshot_source,
     wait_ready,
 )
 
@@ -354,32 +357,6 @@ def wait_brain(cid, paths):
     raise RuntimeError("No trusted HTTPS response")
 
 
-def seed_brain(config, paths):
-    """Prepare only the new disposable source for Brain.seed."""
-    docker(
-        "run",
-        "--rm",
-        "--network",
-        "none",
-        "--entrypoint",
-        "sh",
-        "-v",
-        paths["/source/brain"] + ":/source/brain",
-        config,
-        "-ec",
-        r"""
-        cd /source/brain
-        mkdir notes
-        printf '%s\n' '---' 'title: Welcome' 'type: note' '---' '# Welcome' 'Flight plan' > notes/welcome.md
-        printf '%s\n' 'station,time' 'alpha,1400' 'bravo,1700' > notes/chart.csv
-        git init -q -b main
-        git add notes
-        git -c user.email=fixture@invalid.local -c user.name=fixture commit -qm fixture
-        chown -R 99:100 /source/brain
-        """,
-    )
-
-
 SAVED = "/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json"
 
 
@@ -427,8 +404,9 @@ def missing_reservation(config):
     env = {**case.env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
     with ExitStack() as stack:
         paths = volumes(stack, MOUNTS[GBRAIN])
-        seed_brain(config, paths)
+        identity = seed_brain(config, paths)
         with boot(GBRAIN, config, paths, env) as cid:
+            wait_for_snapshot_source(cid, identity)
             case.seed(cid)
             # Move only the generated fixture's known matching backup out of
             # the persistent volume. Never touch either primary owner record.
@@ -454,8 +432,46 @@ def missing_reservation(config):
                 )
 
 
-def gbrain(arch):
-    config = image("previous:local", arch)
+def wait_for_saved_source(cid, paths, wanted="keyword_only"):
+    """An empty installation has no graph to backfill. Its doctor must finish."""
+    home = "/data/aio/gbrain-home" if "/data/aio" in paths else "/var/lib/gbrain"
+    for _ in range(100):
+        raw = docker(
+            "exec",
+            cid,
+            "sh",
+            "-ec",
+            FIRST_BOOT_RECEIPT,
+            "_",
+            "/usr/local/lib",
+            home + "/.gbrain",
+            "empty",
+        )
+        if raw:
+            require(raw != "legacy", "Missing saved layout receipts")
+            receipt = json.loads(raw)
+            require(
+                receipt.get("state") == wanted and receipt.get("source") == "default",
+                "Incomplete saved layout seed",
+            )
+            docker(
+                "exec",
+                cid,
+                "sh",
+                "-ec",
+                'test ! -e "$1" && test ! -L "$1"',
+                "_",
+                home + "/.gbrain/need-first-sync",
+            )
+            return
+        time.sleep(2)
+    raise RuntimeError("GBrain saved layout did not settle")
+
+
+def gbrain(arch, archive_config=None):
+    config = image("previous:local" if archive_config is None else archive_config, arch)
+    if archive_config is not None:
+        require(config == archive_config, "Wrong GBrain archive config")
     for revisions, paths, variables, source in layouts():
         print("Replaying", revisions[0], paths, flush=True)
         env = {**Brain().env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
@@ -468,7 +484,10 @@ def gbrain(arch):
         )
         with ExitStack() as stack:
             storage = volumes(stack, [p.split(":")[0] for p in paths])
-            explicit = saved.copy()
+            # This initial, disposable database has no provider. Finish a
+            # keyword-only import before trying the historical mount targets.
+            # Replacements receive only their original saved settings.
+            explicit = {**saved, "EMBEDDING_MODEL": "none"}
             if "/data/aio" in storage:
                 explicit["AIO_APPDATA"] = "/data/aio"
                 pg = "/data/aio/data/postgres"
@@ -489,6 +508,7 @@ def gbrain(arch):
                 return docker("exec", cid, "sha256sum", certificate(storage)).split()[0]
 
             with boot(GBRAIN, config, seed, explicit) as cid:
+                wait_for_saved_source(cid, seed)
                 fingerprint = check(cid)
                 query(
                     cid, "CREATE TABLE fleet_layout AS SELECT 301 AS marker", "gbrain"

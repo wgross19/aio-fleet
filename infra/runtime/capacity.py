@@ -11,7 +11,7 @@ from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from migration_replay import image, seed_brain
+from migration_replay import image
 from stateful import (
     GBRAIN,
     HONCHO,
@@ -21,7 +21,11 @@ from stateful import (
     docker,
     mounts,
     require,
+    seed_brain,
+    stage_identity,
     volumes,
+    wait_for_snapshot_source,
+    wait_for_snapshot_storage,
     wait_ready,
 )
 
@@ -68,7 +72,7 @@ def audit(name, app):
 
 
 @contextmanager
-def run(app, config, data, env, network, extra, phase, reports=None):
+def run(app, config, data, env, network, extra, phase, reports=None, git_identity=None):
     if reports is not None:
         env = {**env, "FLEET_REDACTION_CANARY": secrets.token_hex(24)}
     start = time.monotonic()
@@ -88,6 +92,15 @@ def run(app, config, data, env, network, extra, phase, reports=None):
         require(docker("inspect", "-f", "{{.Image}}", cid) == config, "Image mismatch")
         if app != fast.APP:
             wait_ready(cid, app)
+        prior = []
+        if app == GBRAIN and phase == "install":
+            # Docker creates a new cgroup on restart after explicit consent.
+            # Preserve the first phase's peak and reject OOM in either group.
+            def capture():
+                prior.append(sample(cid, app))
+                audit(cid, app)
+
+            wait_for_snapshot_source(cid, git_identity, capture)
         before = sample(cid, app)
         ready = time.monotonic() - start
         audit(cid, app)
@@ -111,6 +124,11 @@ def run(app, config, data, env, network, extra, phase, reports=None):
             "image_bytes": int(docker("image", "inspect", "-f", "{{.Size}}", config)),
             "minimum_established": False,
         }
+        if prior:
+            (first,) = prior
+            report["data_before"] = first["data_bytes"]
+            report["peak_bytes"] = max(first["peak_memory_bytes"], report["peak_bytes"])
+            report["cpu_usec"] += first["cpu_usec"]
         if reports is not None:
             from aio_fleet.release_build import diagnostics
 
@@ -181,15 +199,18 @@ def stateful(app, config, stack, reports=None):
     require(
         set(data.values()).isdisjoint(recovery.values()), "Overlapping recovery volumes"
     )
-    if app == GBRAIN:
-        seed_brain(config, data)
+    identity = seed_brain(config, data) if app == GBRAIN else None
 
     def boot(phase, dirs):
-        return run(app, config, dirs, env, case.network, case.extra, phase, reports)
+        return run(
+            app, config, dirs, env, case.network, case.extra, phase, reports, identity
+        )
 
     with boot("install", {**data, **staging}) as (cid, times):
         case.seed(cid)
         exercise(times, lambda: case.check(cid))
+        if app == GBRAIN:
+            wait_for_snapshot_storage(cid)
         for attempt in range(3):
             try:
                 point = docker("exec", cid, "aio", "backup", "create", timeout=600)
@@ -201,6 +222,8 @@ def stateful(app, config, stack, reports=None):
         require(re.fullmatch("[0-9]{8}T[0-9]{6}Z-manual", point), "Invalid point")
         for op in ("verify", "restore"):
             docker("exec", cid, "aio", "backup", op, point, timeout=600)
+        if app == GBRAIN:
+            stage_identity(cid, point)
         usage = docker("exec", cid, "du", "-sk", "/backups", "/restore")
         print(
             "Staging bytes",

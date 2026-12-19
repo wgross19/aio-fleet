@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import secrets
+import sys
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -15,20 +16,28 @@ from stateful import (
     GBRAIN,
     MOUNTS,
     ORIGIN,
+    ORIGINAL_SETUP,
     Brain,
     WriterStatusChanged,
+    accept_import,
     diagnostics,
     docker,
+    gbrain_refusal,
     gcli,
+    keyring_identity,
     mounts,
+    page_revision,
     request,
     require,
+    review_import,
     rpc_result,
     volumes,
     wait_ready,
 )
 
 HOME = "/data/aio/gbrain-home"
+ORIGINAL_WRAPPER = "25c3b33e42f32854807ad340b2a870deda8e9e6c"
+UNSUPPORTED = (293, 295, 330, 342, 99999)
 NOTE = "---\ntitle: Alpine record\ntype: note\n---\n\n# Alpine record\n\nThe ranger tagged a snow finch with amberwing463.\n"
 # Reuse the deterministic 768-dimensional fixture. No provider, user text or
 # credentials leave the application container. This is transport, not quality.
@@ -37,6 +46,10 @@ from http.server import HTTPServer
 from pathlib import Path
 
 class Local(Provider):
+    def parse_request(self):
+        Path("/tmp/fixture-request").touch()
+        return super().parse_request()
+
     def do_POST(self):
         try:
             size = int(self.headers["Content-Length"])
@@ -61,7 +74,9 @@ class Local(Provider):
         self.end_headers()
         self.wfile.write(payload)
 
-HTTPServer(("127.0.0.1",11434),Local).serve_forever()
+server=HTTPServer(("127.0.0.1",11434),Local)
+Path("/tmp/fixture-listening").touch()
+server.serve_forever()
 """
 
 
@@ -190,16 +205,16 @@ def source_identity(name, source="default", *, scheduled=False):
     )
 
 
-def client(name, source="default"):
+def client(name, source="default", *, read_only=False):
     data = gcli(
         name,
         "auth",
         "register-client",
-        "config-check",
+        "history-reader" if read_only else "config-check",
         "--source",
         source,
         "--scopes",
-        "read write",
+        "read" if read_only else "read write",
         "--token-endpoint-auth-method",
         "client_secret_post",
     )
@@ -208,7 +223,48 @@ def client(name, source="default"):
     ]
 
 
-def mcp(name, pair, phase, source="default"):
+def edit_known_page(name, call, phase, source):
+    """Create once and then edit that same mounted document through scoped MCP."""
+    slug = "trial-before"
+    prior = {"before": "origin812", "after": "first620", "again": "second953"}[phase]
+    marker = {"before": "first620", "after": "second953", "again": "third185"}[phase]
+
+    def put(n, text, **params):
+        return call(
+            n,
+            "put_page",
+            slug=slug,
+            content=NOTE + "\nFlight pinecone779. " + text + "\n",
+            source_id=source,
+            request_id=str(uuid.uuid4()),
+            content_origin="tool_output",
+            **params,
+        )
+
+    def read(n, expected, absent):
+        result = call(n, "get_page", slug=slug, source_id=source, include_content=True)
+        require(not result.get("isError"), "Lost scoped page")
+        disk = docker("exec", name, "cat", "/source/brain/" + slug + ".md")
+        require("amberwing463" in disk and "pinecone779" in disk, "Page changed")
+        return page_revision(result, disk, expected, absent)
+
+    if phase == "before":
+        require(not put(2, prior).get("isError"), "Scoped MCP creation failed")
+    original = read(3, prior, marker)
+    updated = put(4, marker, expected_revision=original)
+    require(not updated.get("isError"), "Scoped MCP edit failed")
+    current = read(5, marker, prior)
+    require(current != original, "Scoped MCP revision did not advance")
+    stale = put(6, "stale447", expected_revision=original)
+    require(
+        json.loads(stale["content"][0]["text"]).get("write_error")
+        == "revision_conflict"
+        and read(7, marker, "stale447") == current,
+        "Stale edit did not preserve the current revision",
+    )
+
+
+def connect(name, pair, *, read_only=False):
     start = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -229,12 +285,13 @@ def mcp(name, pair, phase, source="default"):
             "grant_type": "client_credentials",
             "client_id": pair[0],
             "client_secret": pair[1],
-            "scope": "read write",
+            "scope": "read" if read_only else "read write",
         },
         form=True,
     )
     require(code == 200, "Scoped OAuth token rejected")
     token = json.loads(raw)["access_token"]
+    require(isinstance(token, str) and token, "Empty access token")
     code, raw = request(name, ORIGIN + "/mcp", start, token=token)
     require(
         code == 200 and "tools" in rpc_result(raw, 1)["capabilities"],
@@ -266,46 +323,21 @@ def mcp(name, pair, phase, source="default"):
         require(code == 200, "Unexpected MCP status")
         return rpc_result(raw, n)
 
-    if phase in ("after", "again"):
-        previous = call(
-            2,
-            "get_page",
-            slug="trial-before" if phase == "after" else "trial-after",
-            source_id=source,
-            include_content=True,
-        )
-        require(
-            not previous.get("isError") and "amberwing463" in str(previous),
-            "Lost scoped page",
-        )
-    slug = "trial-" + phase
-    text = NOTE + (
-        "\n\nFlight pinecone779.\n" if phase == "before" else "\n\nRecovered.\n"
-    )
-    written = call(
-        3,
-        "put_page",
-        slug=slug,
-        content=text,
-        source_id=source,
-        request_id=str(uuid.uuid4()),
-        content_origin="tool_output",
-    )
-    require(not written.get("isError"), "Scoped MCP write failed")
-    read = call(4, "get_page", slug=slug, source_id=source, include_content=True)
-    require(
-        not read.get("isError")
-        and "amberwing463" in str(read)
-        and "amberwing463"
-        in docker("exec", name, "cat", "/source/brain/" + slug + ".md"),
-        "MCP page not durable on the declared mount",
-    )
+    return call
+
+
+def mcp(name, pair, phase, source="default"):
+    call = connect(name, pair)
+    edit_known_page(name, call, phase, source)
     denied = call(
-        5, "get_page", slug="sealed-note", source_id="secondary", include_content=True
+        8, "get_page", slug="sealed-note", source_id="secondary", include_content=True
     )
-    require("amberwing463" not in str(denied), "Client could read the secondary source")
+    require(
+        denied.get("isError") is True and "amberwing463" not in str(denied),
+        "Secondary source read did not fail closed",
+    )
     blocked = call(
-        6,
+        9,
         "put_page",
         slug="outside-grant",
         source_id="secondary",
@@ -314,7 +346,7 @@ def mcp(name, pair, phase, source="default"):
         content_origin="tool_output",
     )
     require(
-        blocked.get("isError")
+        blocked.get("isError") is True
         and docker(
             "exec",
             name,
@@ -330,9 +362,41 @@ def mcp(name, pair, phase, source="default"):
         == "0",
         "Out-of-scope write succeeded",
     )
+    docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        "test ! -e /source/brain/outside-grant.md && "
+        "test ! -e /data/aio/gbrain-home/secondary/outside-grant.md",
+    )
 
 
-def plain_import(image, stack):
+def check_import_pause(name, allow_original):
+    require(request(name, ORIGIN + "/health")[0] == 200, "No health during review")
+    path = "/usr/local/lib/gbrain_setup.py"
+    if (
+        allow_original
+        and docker("exec", name, "sha256sum", path) == ORIGINAL_SETUP + "  " + path
+    ):
+        # The original diagnostic fixture predates the HTTP hold. Never allow
+        # this exception for any other revision of a verified archive.
+        require(request(name, ORIGIN + "/mcp", {})[0] in (401, 403), "MCP open")
+        print("Historical diagnostic only. No pending-import HTTP hold", flush=True)
+        return
+    docker("exec", name, "test", "-f", "/run/gbrain-aio/awaiting-import")
+    for route, body in (
+        ("/", None),
+        ("/.well-known/oauth-authorization-server", None),
+        ("/mcp", {}),
+        ("/token", {"grant_type": "client_credentials"}),
+        ("/health", {}),
+    ):
+        code, _ = request(name, ORIGIN + route, body, form=route == "/token")
+        require(code == 503, "Client API available before import restart")
+
+
+def plain_import(image, stack, *, allow_original=False):
     """A fresh database must not silently normalize a pre-existing folder."""
     paths = volumes(stack, MOUNTS[GBRAIN])
     env = {
@@ -360,10 +424,34 @@ def plain_import(image, stack):
           test ! -e "/run/gbrain-aio/$marker"
         done
     """
+    if not allow_original:
+        check += r"""
+            test -f history.md && test ! -L history.md || exit 1
+            test -z "$(find . -mindepth 1 ! -name history.md -print -quit)"
+            test "$(stat -c '%u:%g' history.md)" = 99:100
+        """
+    reviewed = None
     for restart in (False, True):
         with boot(image, paths, env) as name:
             first_status(name, "awaiting_import", "brain")
             docker("exec", name, "sh", "-ec", check)
+            check_import_pause(name, allow_original)
+            if not allow_original:
+                current = review_import(name, "plain")
+                require(
+                    current["files"] == 1 and current["bytes"] == len(b"original\n"),
+                    "Plain file changed before import",
+                )
+                if restart:
+                    require(
+                        current == reviewed, "Plain inventory changed on recreation"
+                    )
+                    accept_import(name, reviewed)
+                else:
+                    reviewed = current
+                docker("exec", name, "sh", "-ec", check)
+                check_import_pause(name, False)
+                continue
             receipt = json.loads(
                 gcli(
                     name,
@@ -392,12 +480,14 @@ def plain_import(image, stack):
                     "--accept-plain-import",
                 )
             docker("exec", name, "sh", "-ec", check)
+            check_import_pause(name, allow_original)
     # Keep the subsequent indexed state deterministic. Schedules were explicitly
     # requested above to test that they too wait for consent.
     env["AIO_BACKGROUND_TASKS"] = "false"
     with boot(image, paths, env) as name:
         first_status(name, "waiting_for_ollama", "brain")
         source_identity(name, "brain")
+        require(request(name, ORIGIN + "/mcp", {})[0] in (401, 403), "MCP not gated")
         require(
             docker(
                 "exec",
@@ -531,6 +621,69 @@ sys.exit(0 if cfg.get("embedding_model")=="ollama:embeddinggemma" and
         )
 
 
+def manual_provider(image, stack, *, keyword=False):
+    """An explicit provider key must never initiate an automatic model call."""
+    from migration_replay import wait_for_saved_source
+
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {
+        **Brain().env,
+        "POSTGRES_PASSWORD": secrets.token_hex(24),
+        "AIO_BACKGROUND_TASKS": "false",
+        "EMBEDDING_MODEL": "none" if keyword else "",
+        "OLLAMA_API_KEY": secrets.token_hex(24),
+    }
+    state = "keyword_only" if keyword else "manual_embeddings"
+    original = None
+    for restart in (False, True):
+        with boot(image, paths, env, online=True) as name:
+            first_status(name, state)
+            wait_for_saved_source(name, paths, state)
+            current = source_identity(name)
+            if restart:
+                require(current == original, "Changed provider or source on restart")
+            else:
+                original = current
+            docker(
+                "exec",
+                name,
+                "sh",
+                "-ec",
+                "test -f /tmp/fixture-listening && test ! -e /tmp/fixture-request "
+                "&& test ! -e /data/aio/gbrain-home/.gbrain/need-first-sync",
+            )
+    print("Verified no automatic provider requests in", state, flush=True)
+
+
+def unsupported_schema(image, stack, revision):
+    """Change the version stamp only in a newly generated disposable database."""
+    from migration_replay import boot as paused_boot
+    from migration_replay import query, wait_for_saved_source
+
+    require(type(revision) is int and revision in UNSUPPORTED, "Invalid test schema")
+    paths = volumes(stack, MOUNTS[GBRAIN])
+    env = {
+        **Brain().env,
+        "POSTGRES_PASSWORD": secrets.token_hex(24),
+        "EMBEDDING_MODEL": "none",
+    }
+    with boot(image, paths, env) as name:
+        first_status(name, "keyword_only")
+        wait_for_saved_source(name, paths)
+        require(
+            query(
+                name,
+                f"UPDATE public.config SET value='{revision}' WHERE key='version' RETURNING value",
+                "gbrain",
+            )
+            == str(revision),
+            "Could not seed unsupported schema",
+        )
+    with paused_boot(GBRAIN, image, paths, env, pause=True) as cid:
+        gbrain_refusal(cid, "Unsupported GBrain schema")
+    print("Verified rejection of synthetic schema", revision, flush=True)
+
+
 # The newest public manual image. Use the exact platform objects also replayed
 # by gbrain-history.sh. This additional exercise starts with a working named
 # source, a deliberate default elsewhere and an already issued client.
@@ -540,9 +693,9 @@ HISTORICAL = {
 }
 
 
-def legacy_identity(name, source, *, old=False):
+def legacy_identity(name, source, *, scheduled=None):
     return (
-        *source_identity(name, source, scheduled=None if old else True),
+        *source_identity(name, source, scheduled=scheduled),
         docker(
             "exec",
             name,
@@ -561,7 +714,7 @@ def legacy_identity(name, source, *, old=False):
     )
 
 
-def legacy(image, arch, stack):
+def legacy(image, arch, stack, *, allow_original=False):
     old = "dub19/gbrain-aio@sha256:" + HISTORICAL[arch]
     docker("pull", "-q", old)
     require(
@@ -641,7 +794,8 @@ def legacy(image, arch, stack):
         )
         keys = client(name, source)
         mcp(name, keys, "before", source)
-        before = legacy_identity(name, source, old=True)
+        keyring = keyring_identity(name, seed=True)
+        before = legacy_identity(name, source)
         print(
             "Verified old client and saved the original writer reservation", flush=True
         )
@@ -654,14 +808,20 @@ def legacy(image, arch, stack):
     for phase in ("after", "again"):
         with boot(image, paths, saved) as name:
             require(
-                legacy_identity(name, source) == before,
+                legacy_identity(name, source, scheduled=allow_original) == before,
                 "Legacy configuration or source identity changed",
             )
+            require(keyring_identity(name) == keyring, "Legacy keyring changed")
             require(
                 docker("exec", name, "cat", "/run/gbrain-aio/source") == source,
                 "Template name overrode the saved source",
             )
             mcp(name, keys, phase, source)
+            if not allow_original:
+                from migration_replay import query
+                from schema_replay import VERSION, verify
+
+                verify(name, int(query(name, VERSION, "gbrain")), named=True)
             print(
                 "Verified old scoped client, saved defaults, writer and new write",
                 phase,
@@ -669,7 +829,7 @@ def legacy(image, arch, stack):
             )
 
 
-def main():
+def main(archive_config=None):
     require(
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
         and not os.environ.get("DOCKER_HOST")
@@ -683,14 +843,60 @@ def main():
         and docker("image", "inspect", "-f", "{{.Architecture}}", image) == arch,
         "Unexpected native image",
     )
+    receipt = Path("candidate.json")
+    if archive_config is not None or os.getenv("APP") or receipt.exists():
+        require(
+            os.getenv("APP") == GBRAIN and archive_config == image,
+            "Expected verified GBrain image",
+        )
+        facts = json.loads(receipt.read_bytes())
+        require(
+            facts["app"] == GBRAIN
+            and facts["platform"] == "linux/" + arch
+            and facts["config"] == image
+            and re.fullmatch("[a-f0-9]{40}", facts["revision"]),
+            "GBrain archive does not match this fixture",
+        )
+        allow_original = facts["revision"] == ORIGINAL_WRAPPER
+    else:
+        # Only the original pull request diagnostic lacks the HTTP hold
+        # and explicit background opt-in. Identify its actual packaged file.
+        path = "/usr/local/lib/gbrain_setup.py"
+        allow_original = (
+            docker(
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--entrypoint",
+                "sha256sum",
+                image,
+                path,
+            )
+            == ORIGINAL_SETUP + "  " + path
+        )
     print("Testing native configuration", arch, image, flush=True)
     with ExitStack() as stack:
         exercise(image, stack)
     with ExitStack() as stack:
-        legacy(image, arch, stack)
+        legacy(image, arch, stack, allow_original=allow_original)
     with ExitStack() as stack:
-        plain_import(image, stack)
+        plain_import(image, stack, allow_original=allow_original)
+    if not allow_original:
+        for keyword in (True, False):
+            with ExitStack() as stack:
+                manual_provider(image, stack, keyword=keyword)
+    if archive_config is not None:
+        # Reuse the same verified config ID for saved mounts and recovery.
+        # The standalone pull request has a separate saved-layout job.
+        from migration_replay import gbrain
+
+        gbrain(arch, image)
+        if not allow_original:
+            for revision in UNSUPPORTED:
+                with ExitStack() as stack:
+                    unsupported_schema(image, stack, revision)
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

@@ -21,10 +21,10 @@ from aio_fleet.changelog import encode_for_template, generated_note
 from aio_fleet.customer_notes import markdown
 from aio_fleet.daily_release import EASTERN
 from aio_fleet.journal import transaction, validate_entry
-from aio_fleet.manifest import load_manifest
+from aio_fleet.manifest import AMD64, load_manifest
 from aio_fleet.nightly import discover
 from aio_fleet.public_release import SHA, decide
-from aio_fleet.publisher_policy import APPS, destinations
+from aio_fleet.publisher_policy import APPS, _unique, destinations, reviewed_text
 from aio_fleet.saved_template import saved_template_failures
 from aio_fleet.source_preview import TAG, update, verify
 from aio_fleet.upstream import http_json, resolve_github_tarball_sha
@@ -148,8 +148,82 @@ def refresh(repo, entry):
         raise ValueError("Frozen upstream, shipment history or release notes changed")
 
 
-def notes(entry):
-    return markdown(entry["plan"]).replace("## ", "### ", 1).strip()
+def upgrade_warning(repo, entry):
+    """Keep app-specific precautions ahead of cumulative upstream notes."""
+    if repo.name != "gbrain-aio":
+        return ""
+    lines = [
+        (
+            "- **Before clicking Update**, pause automatic updates. Check your image, "
+            "architecture and storage against the [GBrain upgrade guide]"
+            "(https://github.com/wgross19/gbrain-aio/blob/main/docs/upgrading.md). "
+            "Stay on your working image if your path is missing or requires assistance."
+        ),
+    ]
+    if repo.publish_platforms == AMD64:
+        warning = (
+            "- **ARM64** users should pin their working image before replacing the "
+            "container. This release and its `latest` tag are AMD64 only."
+        )
+        if entry["plan"]["previous"][0] == "v0.60.764.0-aio.1":
+            # This pin applies only at the first cutover from the manual index.
+            # Never interpolate a free-form channel value or suggest a downgrade.
+            tag = "sha-17b447a07dae69a60b79d58376404eccccb03086"
+            prior = json.loads(
+                reviewed_text("docs/legacy-channels.json"), object_pairs_hook=_unique
+            ).get(repo.name)
+            if (
+                not isinstance(prior, dict)
+                or prior.get("newest_release") != entry["plan"]["previous"][0]
+                or prior.get("source_tag") != tag
+                or prior.get("index")
+                != "sha256:288757c9063cac947b5e2b8c953ad85c80b7055ba9d557734aeafe7a1bae8250"
+                or prior.get("platforms")
+                != {
+                    "linux/amd64": "sha256:0a6567426e9fc7c5c3a0948973e09d1e3c7f75b8e8b6b015c7dfef4408a90843",
+                    "linux/arm64": "sha256:b2ee4b25ad067985eb0fde15d4e1eb06f2b38a59302c3d16832bbad565e9c17a",
+                }
+            ):
+                raise ValueError("GBrain ARM64 recovery pin requires review")
+            hub, ghcr = destinations(repo.name)
+            warning += (
+                f" If you already run the last dual-platform manual image, pin "
+                f"`{hub}:{tag}` or `{ghcr}:{tag}`. The ARM64 build of "
+                "`v0.60.607.0-aio.1` cannot serve HTTPS."
+            )
+        lines.append(warning)
+    if entry["plan"]["previous"][0] == "v0.60.764.0-aio.1":
+        lines.append(
+            "- **AMD64 on `v0.60.607.0-aio.1`** requires assisted preparation. "
+            "Verify a separate cold copy and prepare its PostgreSQL ownership offline "
+            "before upgrading. Never change ownership in place."
+        )
+    lines.extend(
+        [
+            (
+                "- While the original container is available, verify the source IDs, grants "
+                "and writer reservation. Preserve its parent record before removing the "
+                "container. Stop if ownership is missing or conflicts."
+            ),
+            (
+                "- Verify a separate restore using the matching old image, PostgreSQL data, "
+                "entire GBrain home, Caddy identity, credentials and actual document share "
+                "including hidden files and Git history."
+            ),
+            (
+                "- Keep the original embedding model and dimensions. Treat a model change "
+                "as a separate migration even when dimensions match."
+            ),
+        ]
+    )
+    return "\n".join(lines) + "\n\n"
+
+
+def notes(repo, entry):
+    return (
+        upgrade_warning(repo, entry)
+        + markdown(entry["plan"]).replace("## ", "### ", 1).strip()
+    )
 
 
 def metadata(repo, entry, original):
@@ -170,7 +244,7 @@ def metadata(repo, entry, original):
         or not readme.startswith("# " + repo.name + "\n")
     ):
         raise ValueError("Unknown or stale release metadata")
-    body = notes(entry)
+    body = notes(repo, entry)
     log = (
         log[: match.start()]
         + f"## {version} - {day}\n\n{body}\n\n"
@@ -178,6 +252,7 @@ def metadata(repo, entry, original):
     )
     block = (
         f"{START}\n\n## Updating to {version}\n\n"
+        f"{upgrade_warning(repo, entry)}"
         f"Read the [cumulative upgrade notes](CHANGELOG.md) before updating. "
         "Save your Unraid template and back up persistent data. "
         "For rollback, restore the matching image and data together.\n\n" + END

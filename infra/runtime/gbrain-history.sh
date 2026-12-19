@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Disposable native runners only. Never touch a host install or real credentials.
 set -euo pipefail
-[[ "$RUNNER_ENVIRONMENT" == github-hosted && -z "${DOCKER_HOST:-}" ]]
+[[ "$RUNNER_ENVIRONMENT" == github-hosted && -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]
 candidate="$(docker image inspect -f '{{.Id}}' gbrain-replay:local)"
 arch="$(docker image inspect -f '{{.Architecture}}' "$candidate")"
 case "$(uname -m):$arch" in
@@ -9,25 +9,37 @@ case "$(uname -m):$arch" in
   *) exit 1 ;;
 esac
 echo "Candidate $arch $candidate"
+preflight="$(docker run --rm --network none --entrypoint sha256sum "$candidate" /usr/local/lib/gbrain_setup.py)"
+original="7b392f1ced1819dfc25a938dad811c317ba8d5257efd869fd09d545e9896d743  /usr/local/lib/gbrain_setup.py"
+# The standalone diagnostic PR already ran the native checks. Archive jobs
+# must exercise them here on the exact config verified by Fleet.
+if [[ -n "${APP:-}" || -e candidate.json || "${GITHUB_WORKFLOW_REF:-}" != */.github/workflows/gbrain-history.yml@* ]]; then
+  test "${APP:-}" = gbrain-aio
+  python3 infra/runtime/gbrain_config.py "$candidate"
+fi
 trial() (
   set -euo pipefail
   source_image="dub19/gbrain-aio@sha256:$2"
   echo "Starting $1 $source_image"
   docker pull -q "$source_image"
   test "$(docker image inspect -f '{{.Architecture}}' "$source_image")" = "$arch"
+  old_config="$(docker image inspect -f '{{.Id}}' "$source_image")"
   name="history-$(openssl rand -hex 10)"
   data="$(docker volume create)"
   brain="$(docker volume create)"
+  owned=("$data" "$brain")
   # shellcheck disable=SC2329 # cleanup is called by the subshell's EXIT trap.
   cleanup() {
     docker rm -fv "$name" >/dev/null 2>&1 || true
-    docker volume rm "$data" "$brain" >/dev/null
+    docker volume rm "${owned[@]}" >/dev/null
   }
   trap cleanup EXIT
   export POSTGRES_PASSWORD GBRAIN_ADMIN_BOOTSTRAP_TOKEN
   POSTGRES_PASSWORD="$(openssl rand -hex 24)"
   GBRAIN_ADMIN_BOOTSTRAP_TOKEN="$(openssl rand -hex 24)"
   start() {
+    local began="$SECONDS" attempts=90
+    if [[ "$1" == "$candidate" ]]; then attempts=180; fi
     docker run -d --name "$name" --network none --cpus 2 --memory 3g --memory-swap 3g \
       -v "$data:/data/aio" -v "$brain:/source/brain" -e AIO_APPDATA=/data/aio \
       -e POSTGRES_USER=gbrain -e POSTGRES_DB=gbrain -e POSTGRES_PASSWORD \
@@ -52,8 +64,9 @@ trial() (
       echo "No reproducible legacy cluster and architecture failure" >&2
       return 1
     fi
-    for _ in {1..90}; do
+    for ((attempt = 0; attempt < attempts; attempt++)); do
       if docker exec "$name" curl -kfsS --max-time 3 https://127.0.0.1:3132/health >/dev/null 2>&1; then
+        echo "HTTPS startup took $((SECONDS - began)) seconds"
         return 0
       fi
       [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == true ]] || break
@@ -76,24 +89,68 @@ if cfg.is_file():
 ' 2>/dev/null || true
     return 1
   }
-  sql() { docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -c "$1"; }
+  sql() { docker exec "$name" gosu postgres psql -AtqX -d gbrain -v ON_ERROR_STOP=1 -c "$1"; }
+  schema() { sql "SELECT value FROM public.config WHERE key='version'"; }
+  verify_vector() {
+    PYTHONPATH=infra/runtime python3 -c '
+import sys
+from stateful import require, vector_identity
+installed = vector_identity(sys.argv[1], seed=sys.argv[2] == "seed")
+require(installed == sys.argv[3], "Installed pgvector changed")
+' "$name" "$1" "$initial_vector"
+  }
+  verify_schema() {
+    local current
+    current="$(schema)"
+    [[ "$current" =~ ^[1-9][0-9]*$ ]]
+    test "$current" -ge "$initial_schema"
+    # Compare the actual upgraded database with the bundled native target.
+    # A healthy HTTP endpoint on a partial migration cannot pass this gate.
+    docker exec "$name" gosu gbrain gbrain apply-migrations --list --json --require-db |
+      jq -e --argjson actual "$current" '
+        .database | .status == "connected" and .schemaVer == $actual and .latest == $actual
+      ' >/dev/null
+    docker exec "$name" sh -ec '
+      hold=/data/aio/gbrain-home/.gbrain/aio-migration.json
+      test ! -e "$hold" && test ! -L "$hold"'
+    echo "Verified schema $initial_schema to $current"
+  }
   stop() {
     docker exec "$name" cat /sys/fs/cgroup/memory.peak
     docker exec "$name" du -sk /data/aio /source/brain
-    docker stop "$name"
+    docker stop -t 60 "$name"
     docker rm -v "$name"
   }
   identity() {
     # Hash inside the disposable test. Never emit configuration or source data.
     docker exec "$name" gosu gbrain sha256sum /data/aio/gbrain-home/.gbrain/config.json || return 1
+    docker exec "$name" sha256sum /data/aio/caddy/certs/cert.pem || return 1
+    sql "SELECT client_id,client_secret_hash,scope,source_id,federated_read,grant_types,
+         token_endpoint_auth_method,bound_tools,bound_source_id,bound_slug_prefixes,deleted_at
+         FROM oauth_clients WHERE client_name='history-reader'" | sha256sum || return 1
     docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -d gbrain \
       -c "SELECT id, local_path, config->>'federated', archived FROM sources ORDER BY id; SELECT key,value FROM config WHERE key = 'sources.default'" | sha256sum
   }
+  verify_grant() {
+    # The pre-upgrade credential travels only via a private pipe. Reuse it
+    # after each replacement, without registering the unbound document mount.
+    printf '%s' "$grant" | PYTHONPATH=infra/runtime python3 -c '
+import json, sys
+from gbrain_config import connect
+connect(sys.argv[1], json.load(sys.stdin), read_only=True)
+' "$name"
+    test "$(sql "SELECT count(*) FROM oauth_clients WHERE client_name='history-reader'
+      AND source_id='default' AND scope='read' AND client_secret_hash IS NOT NULL
+      AND deleted_at IS NULL")" = 1
+  }
   verify_identity() {
     local current
+    verify_schema
     if [[ -n "$old_identity" ]]; then
       current="$(identity)"
       test "$current" = "$old_identity"
+      verify_grant
+      verify_vector check
       if [[ "$mounted" == 0 ]]; then
         docker exec "$name" gosu gbrain sh -ec '
           test ! -e /run/gbrain-aio/source && test ! -e /run/gbrain-aio/ready &&
@@ -106,9 +163,46 @@ if cfg.is_file():
   original_file() {
     docker exec "$name" sh -ec 'printf "%s\n" "$1" | cmp - "/source/brain/$2.md"' _ "$1" "$2"
   }
+  archive() {
+    PYTHONPATH=infra/runtime python3 -c '
+import sys
+from schema_replay import archive_history
+archive_history(*sys.argv[1:])
+' "$1" "$old_config" "$candidate" "$2" "$original_data" "$original_brain" "${@:3}"
+  }
+  fresh_copy() {
+    data="$(docker volume create)"
+    brain="$(docker volume create)"
+    owned+=("$data" "$brain")
+    archive "$1" "$initial_schema" "$data" "$brain"
+  }
+  verify_recovered() {
+    test "$(schema)" = "$initial_schema"
+    test "$(identity)" = "$old_identity"
+    verify_grant
+    verify_vector check
+    test "$(sql 'SELECT sum(proof) FROM history_probe')" = "$1"
+    original_file original history
+    docker exec "$name" test ! -e /source/brain/after.md
+  }
   start "$source_image" "$1"
+  case "$1" in
+    v0.60.607.0-aio.1) initial_schema=294 ;;
+    v0.60.764.0-aio.1) initial_schema=331 ;;
+    sha-17b447a07dae69a60b79d58376404eccccb03086) initial_schema=343 ;;
+    *) exit 1 ;;
+  esac
   old_identity=""
-  if [[ "$1" != v0.60.607.0-aio.1 ]]; then
+  if [[ "$1" != v0.60.607.0-aio.1 || "$arch" != arm64 ]]; then
+    test "$(schema)" = "$initial_schema"
+    initial_vector="$(sql "SELECT installed_version FROM pg_available_extensions WHERE name='vector'")"
+    verify_vector seed
+    grant="$(PYTHONPATH=infra/runtime python3 -c '
+import json, sys
+from gbrain_config import client
+print(json.dumps(client(sys.argv[1], read_only=True)))
+' "$name")"
+    verify_grant
     old_identity="$(identity)"
     mounted="$(docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -d gbrain \
       -c "SELECT count(*) FROM sources WHERE local_path='/source/brain'")"
@@ -117,6 +211,14 @@ if cfg.is_file():
   sql 'CREATE TABLE history_probe AS SELECT 301 AS proof'
   docker exec "$name" gosu gbrain sh -ec 'echo original >/source/brain/history.md'
   stop
+  # The named diagnostic predates the new storage and migration holds.
+  staged=false
+  if [[ "$arch" == amd64 && "$preflight" != "$original" ]]; then
+    original_data="$data"
+    original_brain="$brain"
+    fresh_copy prepare
+    staged=true
+  fi
   start "$candidate"
   verify_identity
   test "$(sql 'SELECT sum(proof) FROM history_probe')" = 301
@@ -130,9 +232,30 @@ if cfg.is_file():
   original_file original history
   original_file retained after
   docker exec "$name" aio doctor --json
+  migrated="$(schema)"
   stop
+  if "$staged"; then
+    if [[ "$initial_schema" == 343 ]]; then
+      archive interrupt "$migrated"
+    fi
+    # Reconstitute another isolated copy with its original PG owners.
+    # The historical image never sees the migrated database.
+    fresh_copy restore
+    start "$source_image"
+    verify_recovered 301
+    sql 'INSERT INTO history_probe VALUES (304)'
+    docker exec "$name" gosu gbrain sh -ec 'echo restored >/source/brain/recovered.md'
+    stop
+    start "$source_image"
+    verify_recovered 605
+    original_file restored recovered
+    stop
+    echo "Verified independent cold recovery on the matching $1 image and recreation"
+  fi
   if [[ "$1" == v0.60.607.0-aio.1 && "$arch" == arm64 ]]; then
     echo "Recovered $1 arm64 storage after failed HTTPS startup and verified recreation"
+  elif [[ "$initial_schema" == 294 && "$staged" == true ]]; then
+    echo "Verified $1 $arch by assisted offline preparation only. Direct boot blocked."
   else
     echo "Verified $1 $arch including recreation"
   fi
