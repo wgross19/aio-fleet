@@ -303,6 +303,8 @@ def test_sealed_fails_closed(case, monkeypatch):
 
 @pytest.mark.parametrize("name", ["fastcrw-aio", "gbrain-aio"])
 def test_held_manual_latest_and_formal_version(name, monkeypatch):
+    policy = {"channels": {name: {"route": "hold"}}}
+    monkeypatch.setattr(public, "_policy_text", lambda: json.dumps(policy))
     repo = load_manifest(ROOT).repo(name)
     manual = json.loads(Path("docs/legacy-channels.json").read_bytes())[name]
     version = manual["newest_release"]
