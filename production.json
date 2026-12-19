@@ -2,7 +2,7 @@
   "schema": 1,
   "channels": {
     "fastcrw-aio": {"route": "sealed", "activation": "d8fc6deb9e61d28d01c8194096c4ea06b8a5ca550b5f4641ccbcad0fda1af1b0"},
-    "gbrain-aio": {"route": "hold"},
+    "gbrain-aio": {"route": "sealed", "activation": "692ee2d162315dd464a9c8562ed815b9ed1e44fb2f0633747b0570b1f7734049"},
     "honcho-aio": {"route": "sealed", "activation": "00dd49eec9d1ae241c6800f75b39b24bf5fdfb30be6151b978ecf1adb0777b09"}
   },
   "storage": {
