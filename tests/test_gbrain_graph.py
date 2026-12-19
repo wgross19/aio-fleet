@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import subprocess
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -230,3 +231,83 @@ def test_real_committed_job_for_this_edit(graph, monkeypatch, phase, fault):
             "j.name='facts-absorb'",
         ):
             assert token in sql
+
+
+@pytest.mark.parametrize("mode", ["standalone", "archive", "invalid", "arm64"])
+def test_only_verified_archive_runs_split_after_cold_recovery(tmp_path, mode):
+    """Run the actual shell gates with no daemon, credentials or image."""
+    script = Path("infra/runtime/gbrain-history.sh").read_text()
+    verify = script[script.index('\noriginal="') : script.index("trial() (")]
+    start = script.index('  if "$staged"; then')
+    recover = script[start : script.index("\n  fi\n", start) + 6]
+    harness = r"""
+set -euo pipefail
+mode=$1
+candidate=new
+old_config=old
+source_image=source
+initial_schema=343
+migrated=355
+arch=amd64
+staged=true
+name=fixture
+GITHUB_WORKFLOW_REF=owner/repo/.github/workflows/gbrain-history.yml@refs/heads/test
+if [[ $mode != standalone ]]; then APP=gbrain-aio; fi
+if [[ $mode == arm64 ]]; then arch=arm64; fi
+python3() {
+  echo "$*"
+  [[ "$mode" != invalid ]]
+}
+fresh_copy() { echo "copy $1"; }
+archive() { echo "$*"; }
+verify_recovered() { echo "recover $1"; }
+start() { test "$1" = source; }
+stop() { :; }
+sql() { :; }
+docker() { :; }
+original_file() { :; }
+"""
+    result = subprocess.run(
+        ["bash", "-c", harness + verify + recover, "_", mode],
+        cwd=tmp_path,
+        check=False,
+        env={},
+        text=True,
+        capture_output=True,
+    )
+    checks = [] if mode == "standalone" else ["infra/runtime/gbrain_config.py new"]
+    if mode != "invalid":
+        checks += [
+            "interrupt 355",
+            "copy restore",
+            "recover 301",
+            "recover 605",
+            "Verified independent cold recovery on the matching "
+            + mode
+            + " image and recreation",
+        ]
+    if mode == "archive":
+        checks += ["infra/runtime/gbrain_graph.py old new 343"]
+    assert result.stdout.splitlines() == checks
+    assert (result.returncode == 0) == (mode != "invalid")
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"RUNNER_ENVIRONMENT": "self-hosted"},
+        {"DOCKER_HOST": "other"},
+        {"DOCKER_CONTEXT": "other"},
+    ],
+)
+def test_history_rejects_non_hosted_context_before_inspection(override):
+    script = Path("infra/runtime/gbrain-history.sh").read_text()
+    guard = script.split('candidate="$(docker image inspect', 1)[0]
+    assert "docker " not in guard
+    result = subprocess.run(
+        ["/bin/bash", "-c", guard + "echo reached-inspection"],
+        env={"RUNNER_ENVIRONMENT": "github-hosted", **override},
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1 and not result.stdout

@@ -356,24 +356,43 @@ def archive_interruptions(old, candidate, target, original, env):
             )
 
 
-def archive_history(action, old, candidate, schema, *ids):
+def history_inputs(old, candidate, ids):
     require(
         os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
         and not os.getenv("DOCKER_HOST")
         and not os.getenv("DOCKER_CONTEXT")
-        and platform.machine() == "x86_64"
         and all(re.fullmatch("sha256:[a-f0-9]{64}", v) for v in (old, candidate))
         and old != candidate
-        and action in ("prepare", "restore", "interrupt")
-        and len(ids) == (2 if action == "interrupt" else 4)
         and all(re.fullmatch("[a-f0-9]{64}", v) for v in ids)
         and len(set(ids)) == len(ids),
-        "Expected a disposable native AMD64 recovery trial",
+        "Expected disposable recovery inputs",
     )
     original = dict(zip(MOUNTS[GBRAIN], ids[:2], strict=True))
     env = Brain().env
     for key in ("POSTGRES_PASSWORD", "GBRAIN_ADMIN_BOOTSTRAP_TOKEN"):
         env[key] = os.environ[key]
+    return original, env
+
+
+def prepare_arm607(old, candidate, schema, *ids):
+    """Only the old ARM64 storage copy. Its historical proxy cannot serve TLS."""
+    require(
+        platform.machine() == "aarch64" and schema == "294" and len(ids) == 4,
+        "Expected native ARM64 .607 recovery",
+    )
+    original, env = history_inputs(old, candidate, ids)
+    branch = dict(zip(MOUNTS[GBRAIN], ids[2:], strict=True))
+    prepare_history(old, candidate, 294, original, branch, env)
+
+
+def archive_history(action, old, candidate, schema, *ids):
+    require(
+        platform.machine() == "x86_64"
+        and action in ("prepare", "restore", "interrupt")
+        and len(ids) == (2 if action == "interrupt" else 4),
+        "Expected a disposable native AMD64 recovery trial",
+    )
+    original, env = history_inputs(old, candidate, ids)
     if action == "interrupt":
         archive_interruptions(old, candidate, int(schema), original, env)
         return

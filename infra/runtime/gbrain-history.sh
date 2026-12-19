@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Disposable native runners only. Never touch a host install or real credentials.
 set -euo pipefail
-[[ "$RUNNER_ENVIRONMENT" == github-hosted && -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]
+[[ "$RUNNER_ENVIRONMENT" == github-hosted && -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]] || exit 1
 candidate="$(docker image inspect -f '{{.Id}}' gbrain-replay:local)"
 arch="$(docker image inspect -f '{{.Architecture}}' "$candidate")"
 case "$(uname -m):$arch" in
@@ -11,11 +11,13 @@ esac
 echo "Candidate $arch $candidate"
 preflight="$(docker run --rm --network none --entrypoint sha256sum "$candidate" /usr/local/lib/gbrain_setup.py)"
 original="7b392f1ced1819dfc25a938dad811c317ba8d5257efd869fd09d545e9896d743  /usr/local/lib/gbrain_setup.py"
+archive_verified=false
 # The standalone diagnostic PR already ran the native checks. Archive jobs
 # must exercise them here on the exact config verified by Fleet.
 if [[ -n "${APP:-}" || -e candidate.json || "${GITHUB_WORKFLOW_REF:-}" != */.github/workflows/gbrain-history.yml@* ]]; then
   test "${APP:-}" = gbrain-aio
   python3 infra/runtime/gbrain_config.py "$candidate"
+  archive_verified=true
 fi
 trial() (
   set -euo pipefail
@@ -187,7 +189,15 @@ archive_history(*sys.argv[1:])
     data="$(docker volume create)"
     brain="$(docker volume create)"
     owned+=("$data" "$brain")
-    archive "$1" "$initial_schema" "$data" "$brain"
+    if [[ "$1" == prepare-arm607 ]]; then
+      PYTHONPATH=infra/runtime python3 -c '
+import sys
+from schema_replay import prepare_arm607
+prepare_arm607(*sys.argv[1:])
+' "$old_config" "$candidate" "$initial_schema" "$original_data" "$original_brain" "$data" "$brain"
+    else
+      archive "$1" "$initial_schema" "$data" "$brain"
+    fi
   }
   verify_recovered() {
     test "$(schema)" = "$initial_schema"
@@ -221,9 +231,23 @@ print(json.dumps(client(sys.argv[1], read_only=True)))
       -c "SELECT count(*) FROM sources WHERE local_path='/source/brain'")"
     [[ "$mounted" == 0 || "$mounted" == 1 ]]
   fi
+  arm607=false
+  if [[ "$arch" == arm64 && "$initial_schema" == 294 && "$preflight" != "$original" ]]; then
+    # Broken Caddy means the old OAuth exercise cannot provide a settling
+    # interval. Let the original loopback jobs finish without clearing markers.
+    arm607=true
+    if ! docker exec "$name" timeout 180 sh -ec '
+      cd /data/aio/gbrain-home/.gbrain
+      for marker in need-first-sync need-first-doctor need-graph-backfill; do
+        while test -e "$marker" || test -L "$marker"; do sleep 2; done
+      done'; then
+      echo "ARM64 .607 first work did not settle. Preserve the original storage." >&2
+      exit 1
+    fi
+  fi
   sql 'CREATE TABLE history_probe AS SELECT 301 AS proof'
   docker exec "$name" gosu gbrain sh -ec 'echo original >/source/brain/history.md'
-  if [[ "$arch" == amd64 && "$preflight" != "$original" ]]; then
+  if [[ "$arch" == amd64 && "$preflight" != "$original" ]] || "$arm607"; then
     PYTHONPATH=infra/runtime python3 -c '
 import sys
 from gbrain_config import wait_for_upgrade
@@ -238,6 +262,11 @@ wait_for_upgrade(sys.argv[1])
     original_brain="$brain"
     fresh_copy prepare
     staged=true
+  elif "$arm607"; then
+    # Assisted storage recovery only. No old-image restore or split replay.
+    original_data="$data"
+    original_brain="$brain"
+    fresh_copy prepare-arm607
   fi
   start "$candidate"
   verify_identity
@@ -271,9 +300,11 @@ wait_for_upgrade(sys.argv[1])
     original_file restored recovered
     stop
     echo "Verified independent cold recovery on the matching $1 image and recreation"
-    # A split /my-brain installation leaves a distinct historical graph hold.
-    # Reuse the exact two config IDs already checked by this job.
-    python3 infra/runtime/gbrain_graph.py "$old_config" "$candidate" "$initial_schema"
+    # Only the AMD64 archive run has a verified candidate.json for the
+    # split /my-brain trial. Both paths must complete cold recovery above.
+    if [[ "$arch" == amd64 && "$archive_verified" == true ]]; then
+      python3 infra/runtime/gbrain_graph.py "$old_config" "$candidate" "$initial_schema"
+    fi
   fi
   if [[ "$1" == v0.60.607.0-aio.1 && "$arch" == arm64 ]]; then
     echo "Recovered $1 arm64 storage after failed HTTPS startup and verified recreation"

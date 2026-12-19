@@ -1,5 +1,6 @@
 import importlib
 import json
+import subprocess
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -173,6 +174,106 @@ def test_reject_other_pg_accounts(replay, monkeypatch, owners):
     monkeypatch.setattr(replay, "docker", Mock(side_effect=owners))
     with pytest.raises(RuntimeError, match="account"):
         replay.prepare_history("old", "archive", 294, {}, {}, {})
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "host", "context", "runner", "schema", "arch", "alias", "config", "ids"],
+)
+def test_arm607_only_prepares_a_disposable_copy(replay, monkeypatch, fault):
+    old, new = ["sha256:" + c * 64 for c in "ab"]
+    ids = [c * 64 for c in "cdef"]
+    monkeypatch.setenv(
+        "RUNNER_ENVIRONMENT", "local" if fault == "runner" else "github-hosted"
+    )
+    monkeypatch.setenv("DOCKER_HOST", "foreign" if fault == "host" else "")
+    monkeypatch.setenv("DOCKER_CONTEXT", "other" if fault == "context" else "")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "synthetic")
+    monkeypatch.setenv("GBRAIN_ADMIN_BOOTSTRAP_TOKEN", "synthetic")
+    monkeypatch.setattr(
+        replay.platform, "machine", lambda: "x86_64" if fault == "arch" else "aarch64"
+    )
+    calls = Mock()
+    for name in ("prepare_history", "archive_interruptions", "cold_copy", "docker"):
+        monkeypatch.setattr(replay, name, getattr(calls, name))
+    if fault == "alias":
+        ids[2] = ids[0]
+    if fault == "config":
+        new = old
+    if fault == "ids":
+        ids.pop()
+    if fault:
+        with pytest.raises(RuntimeError):
+            replay.prepare_arm607(old, new, "331" if fault == "schema" else "294", *ids)
+        assert not calls.mock_calls
+        return
+    for action in ("restore", "interrupt", "prepare", "prepare-arm607"):
+        with pytest.raises(RuntimeError):
+            replay.archive_history(
+                action, old, new, "294", *(ids[:2] if action == "interrupt" else ids)
+            )
+    assert not calls.mock_calls
+    replay.prepare_arm607(old, new, "294", *ids)
+    assert len(calls.mock_calls) == 1
+    args = calls.prepare_history.call_args.args
+    assert args[:3] == (old, new, 294)
+    assert list(args[3].values()) == ids[:2] and list(args[4].values()) == ids[2:]
+
+
+@pytest.mark.parametrize(
+    "arch,schema,preflight,expected",
+    [
+        ("arm64", 294, "new", "wait\nquiet\nstop\nprepare-arm607\nfalse"),
+        ("arm64", 294, "old", "stop\nfalse"),
+        ("arm64", 331, "new", "stop\nfalse"),
+        ("arm64", 343, "new", "stop\nfalse"),
+        ("amd64", 294, "new", "quiet\nstop\nprepare\ntrue"),
+        ("amd64", 343, "new", "quiet\nstop\nprepare\ntrue"),
+        ("arm64", 294, "pending", None),
+    ],
+)
+def test_only_arm607_uses_assisted_storage_branch(arch, schema, preflight, expected):
+    script = Path("infra/runtime/gbrain-history.sh").read_text()
+    branch = script[
+        script.index("  arm607=false") : script.index('  start "$candidate"')
+    ]
+    harness = r"""
+set -euo pipefail
+arch=$1 initial_schema=$2 preflight=$3 original=old
+name=fixture data=data brain=brain
+docker() {
+  if [[ "$*" == *"timeout 180"* ]]; then
+    echo wait
+    [[ "$preflight" != pending ]]
+  elif [[ "$*" != *"history.md"* ]]; then
+    exit 88
+  fi
+}
+sql() { :; }
+stop() { echo stop; }
+python3() { echo quiet; }
+fresh_copy() { echo "$1"; }
+"""
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            harness + branch + 'echo "$staged"',
+            "_",
+            arch,
+            str(schema),
+            preflight,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode == 1 and "first work did not settle" in result.stderr
+        assert result.stdout.strip() == "wait"
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected
 
 
 @pytest.mark.parametrize(
