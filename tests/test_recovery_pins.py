@@ -1,4 +1,5 @@
 from aio_fleet.validators import (
+    BACKUP_GBRAIN_VERIFIED,
     BACKUP_LEGACY,
     BACKUP_SOCKET_AWARE,
     recovery_helper_failures,
@@ -25,3 +26,15 @@ def test_gbrain_requires_socket_aware_backup_pair(tmp_path):
     file.parent.mkdir(parents=True)
     file.touch()
     assert recovery_helper_failures("gbrain-aio", tmp_path)
+    assert check("gbrain-aio", BACKUP_GBRAIN_VERIFIED)
+    assert check("honcho-aio", BACKUP_GBRAIN_VERIFIED)
+    (file.parent / "gbrain_schema.py").touch()
+    assert not check("gbrain-aio", BACKUP_GBRAIN_VERIFIED)
+    assert check("gbrain-aio", BACKUP_SOCKET_AWARE)
+    assert check("gbrain-aio", BACKUP_LEGACY)
+    assert check("gbrain-aio", (BACKUP_SOCKET_AWARE[0], BACKUP_GBRAIN_VERIFIED[1]))
+    assert check("gbrain-aio", (BACKUP_GBRAIN_VERIFIED[0], BACKUP_SOCKET_AWARE[1]))
+    assert check("gbrain-aio", ("main", BACKUP_GBRAIN_VERIFIED[1]))
+    assert check("honcho-aio", BACKUP_GBRAIN_VERIFIED)
+    assert not check("honcho-aio", BACKUP_SOCKET_AWARE)
+    assert not check("honcho-aio", BACKUP_LEGACY)

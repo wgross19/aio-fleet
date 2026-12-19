@@ -23,7 +23,13 @@ jobs:
           - schema: 351
             version: v0.60.851.0
             commit: 3a346bd51384cd1fdd6905d82d6de5f033e287c4
-    name: schema ${{ matrix.fixture.schema }} (${{ matrix.runner }})
+          - schema: 354
+            version: v0.60.857.0
+            commit: 220e6559db7e0b70a7b522a99a2e074feaa4ac35
+          - schema: 355
+            version: v0.60.862.0
+            commit: 0ea2ef9700f1f7451ae6262267ceeb5c8fba7656
+    name: schema ${{ matrix.fixture.schema }} ${{ matrix.fixture.version }} (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:

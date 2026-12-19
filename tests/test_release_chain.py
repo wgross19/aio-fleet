@@ -1,12 +1,17 @@
 import base64
+import json
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from defusedxml.ElementTree import fromstring
 from test_source_preview import case
 
 from aio_fleet import release_chain as rc
+from aio_fleet import release_listing
 from aio_fleet import source_evidence as se
+from aio_fleet.manifest import DUAL
 
 BASE, FIRST, INTERMEDIATE, SECOND, MAIN, OTHER = [c * 40 for c in "123456"]
 PR_TREES = {FIRST: "9" * 40, SECOND: "a" * 40}
@@ -40,6 +45,93 @@ def template(repo):
         f'<Container version="2"><Repository>{repo.image_name}</Repository>'
         f"<Changes>old</Changes>{''.join(fields)}</Container>"
     ).encode()
+
+
+def first_gbrain_cutover():
+    repo, entry, _ = sample("gbrain-aio")
+    plan = entry["plan"]
+    plan["previous"] = ["v0.60.764.0-aio.1", "v0.60.607.0-aio.1"]
+    entry["id"] = rc.transaction(plan)
+    return repo, entry
+
+
+def test_gbrain_precautions_reach_all_public_surfaces():
+    repo, entry = first_gbrain_cutover()
+    paths = []
+    for value in repo.raw["saved_template"]["paths"]:
+        path, mode = value.split(":")
+        paths.append(
+            f'<Config Name="folder" Target="{path}" Mode="{mode}" Type="Path" Description="Map this directory"/>'
+        )
+    original = {
+        "README.md": b"# gbrain-aio\n\nNotes\n",
+        "CHANGELOG.md": b"# Changelog\n\n## v0.60.764.0-aio.1 - 2026-11-23\n",
+        "gbrain-aio.xml": template(repo).replace(
+            b"</Container>", "".join(paths).encode() + b"</Container>"
+        ),
+    }
+    changes = rc.metadata(repo, entry, original)
+    listing = release_listing.expected(
+        repo, entry, {"version": "v1.2.3-aio.1", "main_sha": MAIN}
+    )
+    warning = rc.upgrade_warning(repo, entry)
+    for surface in (
+        changes["README.md"].decode(),
+        changes["CHANGELOG.md"].decode(),
+        fromstring(changes["gbrain-aio.xml"]).findtext("Changes"),
+        listing["body"],
+    ):
+        assert surface.replace("\r\n", "\n").count(warning.strip()) == 1
+    assert listing["body"].startswith(warning)
+    pin = "sha-17b447a07dae69a60b79d58376404eccccb03086"
+    for phrase in (
+        "Before clicking Update",
+        "AMD64 only",
+        "ARM64",
+        "dub19/gbrain-aio:" + pin,
+        "ghcr.io/wgross19/gbrain-aio:" + pin,
+        "cannot serve HTTPS",
+        "requires assisted preparation",
+        "separate cold copy",
+        "PostgreSQL ownership offline",
+        "Never change ownership in place",
+        "writer reservation",
+        "document share",
+        "embedding model",
+        "docs/upgrading.md",
+    ):
+        assert phrase in warning
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "newest_release", "source_tag", "platforms", "index"]
+)
+def test_gbrain_recovery_pin_drift_requires_review(monkeypatch, fault):
+    repo, entry = first_gbrain_cutover()
+    doc = json.loads(rc.reviewed_text("docs/legacy-channels.json"))
+    if fault == "missing":
+        del doc[repo.name]
+    else:
+        doc[repo.name][fault] = "changed"
+    monkeypatch.setattr(rc, "reviewed_text", lambda _: json.dumps(doc))
+    with pytest.raises(ValueError, match="recovery pin"):
+        rc.notes(repo, entry)
+
+
+def test_gbrain_pin_applies_only_to_first_amd64_cutover():
+    repo, entry = first_gbrain_cutover()
+    dual = replace(repo, raw={**repo.raw, "publish_platforms": DUAL})
+    assert "ARM64" not in rc.notes(dual, entry)
+    repo, later, _ = sample("gbrain-aio")
+    assert "AMD64 only" in rc.notes(repo, later)
+    assert "sha-17b" not in rc.notes(repo, later)
+    assert "assisted preparation" not in rc.notes(repo, later)
+    for app in ("honcho-aio", "fastcrw-aio"):
+        repo, other, _ = sample(app)
+        assert (
+            rc.notes(repo, other)
+            == rc.markdown(other["plan"]).replace("## ", "### ", 1).strip()
+        )
 
 
 def setup():
