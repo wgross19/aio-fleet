@@ -54,7 +54,7 @@ def expected(repo, entry, state):
         "target_commitish": chain.oid(state["main_sha"]),
         "draft": False,
         "prerelease": False,
-        "body": chain.notes(entry)
+        "body": chain.notes(repo, entry)
         + "\n\n[Complete changelog](https://github.com/"
         + repo.github_repo
         + "/blob/"

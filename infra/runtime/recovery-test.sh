@@ -8,12 +8,19 @@ mkdir -p /var/lib/honcho /var/lib/gbrain /config/caddy
 echo attachment >/var/lib/honcho/blob
 echo document >/source/brain/test.txt
 install -d -o postgres -g postgres -m 2775 /run/postgresql
-pg initdb --auth-local=peer -D /tmp/live >/dev/null
-pg pg_ctl -D /tmp/live -l /tmp/live.log -w start
+app="${APP:?}"
+live=/tmp/live
+if [[ "$app" == gbrain-aio ]]; then
+    # Match the split home and Caddy roots above with the real split PGDATA.
+    live=/data/postgres
+    install -d -o postgres -g postgres -m 0700 "$live"
+fi
+pg initdb --auth-local=peer -D "$live" >/dev/null
+pg pg_ctl -D "$live" -l /tmp/live.log -w start
+test "$(query 'SHOW data_directory')" = "$live"
 query 'CREATE TABLE proof (n integer); INSERT INTO proof VALUES (42)'
 redis-server --daemonize yes --dir /tmp --save ''
 redis-cli set sample retained
-app="${APP:?}"
 id="$(backup "$app" create)"
 backup "$app" verify "$id"
 test "$(backup "$app" list)" = "$id"
@@ -24,7 +31,7 @@ if backup "$app" restore "$id" >/dev/null 2>&1; then
     exit 1
 fi
 test "$(query 'SELECT sum(n) FROM proof')" = 141
-pg pg_ctl -D /tmp/live -w stop
+pg pg_ctl -D "$live" -w stop
 if [[ "$app" == honcho-aio ]]; then
     test "$(cat "$target/state/blob")" = attachment
     redis-cli shutdown nosave
@@ -35,7 +42,12 @@ else
 fi
 # Simulate mapping the restored directory as PGDATA in a fresh installation.
 mv "$target/postgres" /tmp/recovered
-chown -R postgres:postgres /tmp/recovered
+if [[ "$app" == honcho-aio ]]; then
+    chown -R postgres:postgres /tmp/recovered
+else
+    # GBrain schema 2 must restore the original owner and private permissions.
+    test "$(stat -c '%U:%G:%a' /tmp/recovered)" = postgres:postgres:700
+fi
 pg pg_ctl -D /tmp/recovered -l /tmp/recovered.log -w start
 test "$(query 'SELECT sum(n) FROM proof')" = 42
 query 'INSERT INTO proof VALUES (1)'
