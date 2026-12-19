@@ -19,7 +19,7 @@ def configure(monkeypatch, moved=False):
         return {
             "app": repo.name,
             "previous": ["v1.0.0-aio.1"],
-            "upstream": "us/crw",
+            "upstream": "fastcrw/crw",
             "candidate": {
                 "slot": f"{repo.name}/stable/{now.astimezone(j.EASTERN).date()}",
                 "tag": "v1.0.2",

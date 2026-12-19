@@ -1,4 +1,5 @@
 import importlib
+import json
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -50,7 +51,8 @@ def test_search_requires_both_keys_and_rejects_anonymous(replay, monkeypatch, fa
             or token == failure == "second"
         ):
             return 401, ""
-        return 200, '{"data": ["OrbitalFixture572"]}'
+        row = {"title": "OrbitalFixture572", "url": "https://example.org/orbital"}
+        return 200, json.dumps({"success": True, "data": {"results": [row]}})
 
     monkeypatch.setattr(replay, "request", fake)
 

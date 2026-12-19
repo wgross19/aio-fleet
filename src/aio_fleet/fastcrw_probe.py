@@ -16,6 +16,13 @@ PRIOR = {
     "v0.49.3 (November manual publish)": "sha256:581d08619b13e0b716dace5d9c85660ac2c49252b480c5fb08b6b0ff24e4ce33",
     "v0.39.1-aio.1": "sha256:2893db5f215f8b8344a75a398ddc27d5798b7e58d3c126eaf7cc70737335d718",
     "v0.37.2-aio.1": "sha256:d2b631eb17ad13a2a09bd31200c323498400ed8570700dbad4ebbf684f108e0c",
+    # Additional published manifests, including SHA-only builds. Never infer
+    # the missing v0.31.0-aio.1 image from the GitHub release tag.
+    "v0.49.0 (sha-d3c6fc3)": "sha256:f6bbc73f968a336fdc91fc55198b5d98ef9f08956afdf0181727436e31ea2790",
+    "v0.39.1 (sha-76a9a13)": "sha256:8fc6711b9fdb0f36f47d56887b73e3ee4db2ba0dcd50c453c27b451b4b740387",
+    "v0.33.0-aio.1": "sha256:9b91c6b7c616ea5da1a9e8be1563914e595a0fc6bf7a792f71590087b1cf6e49",
+    "v0.31.0 (sha-3827360)": "sha256:d88d6a5ed04568d20e0749ce4ad5de11d57a939ccb622b18e27b871388bbcb06",
+    "v0.31.0 (sha-f23aca2)": "sha256:06761397165ec6e2c880705075f09f7e6620d0964ff4acf81a2f15fcdc4ad3fa",
 }
 APP = "fastcrw-aio"
 
@@ -76,7 +83,28 @@ class Fixture(BaseHTTPRequestHandler):
 MCP_VERSION = "2025-06-18"
 
 
-def rpc(name, method, params, request_id=None):
+def matches_search(result):
+    """REST and MCP both return the flat search envelope for this fixture."""
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return False
+    data = result.get("data")
+    rows = data.get("results") if isinstance(data, dict) else None
+    return isinstance(rows, list) and any(
+        isinstance(row, dict)
+        and row.get("title") == "OrbitalFixture572"
+        and row.get("url") == "https://example.org/orbital"
+        for row in rows
+    )
+
+
+def matches_fixture(endpoint, result, markers):
+    if endpoint == "search":
+        return matches_search(result)
+    markdown = result.get("markdown") if isinstance(result, dict) else None
+    return isinstance(markdown, str) and all(marker in markdown for marker in markers)
+
+
+def rpc(name, method, params, request_id=None, *, auth=()):
     message = {"jsonrpc": "2.0", "method": method, "params": params}
     if request_id is not None:
         message["id"] = request_id
@@ -95,6 +123,7 @@ def rpc(name, method, params, request_id=None):
         "Accept: application/json, text/event-stream",
         "-H",
         "MCP-Protocol-Version: " + MCP_VERSION,
+        *auth,
         "--write-out",
         r"\n%{http_code}",
         "-d",
@@ -121,7 +150,7 @@ def rpc(name, method, params, request_id=None):
     return doc["result"]
 
 
-def verify_mcp(name, workloads):
+def verify_mcp(name, workloads, *, auth=()):
     hello = rpc(
         name,
         "initialize",
@@ -131,19 +160,22 @@ def verify_mcp(name, workloads):
             "capabilities": {},
         },
         1,
+        auth=auth,
     )
     if hello.get("protocolVersion") != MCP_VERSION or not isinstance(
         hello.get("capabilities", {}).get("tools"), dict
     ):
         raise RuntimeError("Incompatible MCP server")
-    rpc(name, "notifications/initialized", {})
-    tools = rpc(name, "tools/list", {}, 2)["tools"]
+    rpc(name, "notifications/initialized", {}, auth=auth)
+    tools = rpc(name, "tools/list", {}, 2, auth=auth)["tools"]
     names = [tool["name"] for tool in tools]
     for ident, (endpoint, request, markers) in enumerate(workloads, start=3):
         tool = "crw_" + endpoint
         if names.count(tool) != 1:
             raise RuntimeError("Missing or ambiguous MCP tool " + tool)
-        result = rpc(name, "tools/call", {"name": tool, "arguments": request}, ident)
+        result = rpc(
+            name, "tools/call", {"name": tool, "arguments": request}, ident, auth=auth
+        )
         # This server sends a JSON text block for both tools. Only tools
         # with an output schema promise a second, structured representation.
         descriptor = tools[names.index(tool)]
@@ -173,10 +205,7 @@ def verify_mcp(name, workloads):
             )
         ):
             raise RuntimeError("Inconsistent MCP tool result " + tool)
-        payload = data.get("markdown") if endpoint == "scrape" else json.dumps(data)
-        if not isinstance(payload, str) or not all(
-            marker in payload for marker in markers
-        ):
+        if not matches_fixture(endpoint, data, markers):
             raise RuntimeError("Unexpected MCP fixture result " + tool)
         print("Verified MCP", tool, flush=True)
 
@@ -224,15 +253,15 @@ def verify_keyed(name, api_key, workloads):
     if (
         status != "200"
         or result.get("success") is not True
-        or not all(marker in result["data"]["markdown"] for marker in scrape[2])
+        or not matches_fixture("scrape", result["data"], scrape[2])
     ):
         raise RuntimeError("Authenticated scrape failed without search")
     print("Verified API key enforcement and rendering without search", flush=True)
 
 
-def verify(name, url, *, api_key=None):
+def verify(name, url, *, api_key=None, saved_key=None):
     workloads = [
-        ("search", {"query": "orbital", "limit": 1}, ["OrbitalFixture572"]),
+        ("search", {"query": "orbital", "limit": 1}, []),
         (
             "scrape",
             {
@@ -247,6 +276,7 @@ def verify(name, url, *, api_key=None):
     ]
     if api_key:
         return verify_keyed(name, api_key, workloads)
+    auth = ("-H", "Authorization: Bearer " + saved_key) if saved_key else ()
     for endpoint, request, markers in workloads:
         print(f"Checking {endpoint}", flush=True)
         raw = docker(
@@ -255,9 +285,12 @@ def verify(name, url, *, api_key=None):
             "curl",
             "--max-time",
             "60",
-            "-sS",
+            "--max-filesize",
+            "1048576",
+            "-fsS",
             "-H",
             "Content-Type: application/json",
+            *auth,
             "-d",
             json.dumps(request),
             "http://127.0.0.1:3000/v1/" + endpoint,
@@ -265,13 +298,71 @@ def verify(name, url, *, api_key=None):
         doc = json.loads(raw)
         if doc.get("success") is not True:
             raise RuntimeError(endpoint + " did not succeed")
-        data = doc["data"]
-        result = data["markdown"] if endpoint == "scrape" else json.dumps(data)
-        for marker in markers:
-            if marker not in result:
-                raise RuntimeError("Missing fixture result " + marker)
+        result = doc["data"] if endpoint == "scrape" else doc
+        if not matches_fixture(endpoint, result, markers):
+            raise RuntimeError("Missing fixture result for " + endpoint)
 
-    verify_mcp(name, workloads)
+    verify_mcp(name, workloads, auth=auth)
+    static = docker(
+        "exec",
+        name,
+        "curl",
+        "-q",
+        "-fsS",
+        "--max-time",
+        "30",
+        "--max-filesize",
+        "1048576",
+        "-H",
+        "Content-Type: application/json",
+        *auth,
+        "-d",
+        json.dumps(dict(workloads[1][1], renderJs=False, waitFor=0)),
+        "http://127.0.0.1:3000/v1/scrape",
+    )
+    result = json.loads(static)
+    markdown = result["data"]["markdown"]
+    if (
+        result.get("success") is not True
+        or not isinstance(markdown, str)
+        or "FlightMarker223" not in markdown
+        or "DynamicMarker917" in markdown
+    ):
+        raise RuntimeError("Unexpected static article result")
+
+
+def protected_search(name, keys):
+    """Check the same two synthetic credentials before and after replacement."""
+    for key in (None, "invalid-fixture", *keys):
+        auth = ("-H", "Authorization: Bearer " + key) if key else ()
+        raw = docker(
+            "exec",
+            name,
+            "curl",
+            "-q",
+            "-sS",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "1048576",
+            *auth,
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            '{"query":"orbital","limit":1}',
+            "-w",
+            r"\n%{http_code}",
+            "http://127.0.0.1:3000/v1/search",
+        )
+        body, _, code = raw.rpartition("\n")
+        if key not in keys:
+            if code != "401":
+                raise RuntimeError("Search accepted a missing or invalid key")
+            continue
+        if code != "200":
+            raise RuntimeError("Saved search key failed")
+        if not matches_search(json.loads(body)):
+            raise RuntimeError("External search fixture mismatch")
 
 
 def check_volumes(mounts):
@@ -357,6 +448,9 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
             "-e",
             "CRW_ALLOW_LOOPBACK_FOR_TESTS=1",
         ]
+        if legacy:
+            keys = [secrets.token_hex(24) for _ in range(2)]
+            args.extend(["-e", "CRW_AUTH__API_KEYS=" + ",".join(keys)])
         if not legacy:
             for path in ("/config", "/data"):
                 volume = docker("volume", "create", key + path[1:])
@@ -368,6 +462,7 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
             docker("run", "-d", "--name", old_name, *args, ref)
             stack.callback(docker, "rm", "-fv", old_name)
             print(version, "unmapped", sample(old_name, APP), flush=True)
+            protected_search(old_name, keys)
             docker(
                 "exec",
                 old_name,
@@ -376,6 +471,8 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
                 """umask 077
                 for p in config data; do
                     echo "$p-original" > /$p/.probe
+                    chown 1234:1235 /$p/.probe
+                    chmod 640 /$p/.probe
                     echo before > /$p/proof
                 done""",
             )
@@ -408,6 +505,7 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
                         "-ec",
                         """for p in config data; do
                             test "$(cat /$p/.probe)" = "$p-original"
+                            test "$(stat -c '%u:%g:%a' /$p/.probe)" = "1234:1235:640"
                         done""",
                     )
                 if phase != "install":
@@ -416,7 +514,9 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
                         if docker("exec", key, "cat", path) != expected:
                             raise RuntimeError("Storage continuity failed")
                 docker("exec", key, "aio", "doctor", "--json")
-                verify(key, url, api_key=api_key)
+                if legacy:
+                    protected_search(key, keys)
+                verify(key, url, api_key=api_key, saved_key=keys[0] if legacy else None)
                 print("after workload", sample(key, APP), flush=True)
                 docker(
                     "exec",
@@ -429,6 +529,7 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
         if legacy:
             docker("start", old_name)
             print(version, "rollback", sample(old_name, APP), flush=True)
+            protected_search(old_name, keys)
             docker(
                 "exec",
                 old_name,
@@ -436,6 +537,7 @@ def exercise(candidate, version, ref, *, legacy=False, keyed=False):
                 "-ec",
                 """for p in config data; do
                     test "$(cat /$p/.probe)" = "$p-original"
+                    test "$(stat -c '%u:%g:%a' /$p/.probe)" = "1234:1235:640"
                     test "$(cat /$p/proof)" = before
                 done""",
             )

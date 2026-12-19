@@ -90,8 +90,26 @@ def markdown(plan):
         "",
         "### Before updating",
         "",
-        "- Save your Unraid template and verify a backup of each persistent directory.",
-        "- Keep your current paths, ports and credentials. Check the service after updating.",
+    ]
+    if plan["app"] == "fastcrw-aio":
+        lines += [
+            (
+                "- **Pause automatic updates.** Before replacing the container, follow the "
+                "[FastCRW upgrade guide](https://github.com/wgross19/fastcrw-aio/blob/main/docs/upgrading.md). "
+                "Save your Unraid template, stop the container and back up /config and /data. "
+                "Restore any anonymous volumes to new host folders and verify the files and both path mappings."
+            ),
+            (
+                "- Saved custom engine lists can prevent startup. Keep your current image, "
+                "ports and credentials. Test your settings on a copy before switching."
+            ),
+        ]
+    else:
+        lines += [
+            "- Save your Unraid template and verify a backup of each persistent directory.",
+            "- Keep your current paths, ports and credentials. Check the service after updating.",
+        ]
+    lines += [
         "- If recovery is needed, restore the matching data and image together. An older image cannot reverse a database migration.",
         "",
         "### Upstream changes",

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from aio_fleet import fastcrw_probe as probe
@@ -67,21 +69,37 @@ def test_no_external_copy(monkeypatch, runner, host):
         "invalid_json",
         "claimed_schema",
         "search",
+        "search_diagnostic",
+        "rest_diagnostic",
         "render",
         "success",
+        "static_error",
+        "static_rendered",
+        "static_type",
     ],
 )
-def test_mcp_handshake_and_results(monkeypatch, fault):
-    import json
-
+@pytest.mark.parametrize("saved_key", [None, "synthetic"])
+def test_mcp_handshake_and_results(monkeypatch, fault, saved_key):
     methods = []
+    row = {"title": "OrbitalFixture572", "url": "https://example.org/orbital"}
+    valid = {"success": True, "data": {"results": [row]}}
+    diagnostic = {"success": True, "data": {"results": [], "diagnostic": row["title"]}}
 
     def docker(*args):
         assert args[:3] == ("exec", "trial", "curl")
+        assert ("Authorization: Bearer synthetic" in args) == bool(saved_key)
         params = json.loads(args[args.index("-d") + 1])
         if args[-1].endswith("/v1/search"):
-            return json.dumps({"success": True, "data": ["OrbitalFixture572"]})
+            return json.dumps(diagnostic if fault == "rest_diagnostic" else valid)
         if args[-1].endswith("/v1/scrape"):
+            if not params["renderJs"]:
+                markdown = {
+                    "static_type": ["FlightMarker223"],
+                    "static_rendered": "FlightMarker223 DynamicMarker917",
+                }.get(fault, "FlightMarker223")
+                return json.dumps(
+                    {"success": fault != "static_error", "data": {"markdown": markdown}}
+                )
             return json.dumps(
                 {
                     "success": True,
@@ -117,7 +135,11 @@ def test_mcp_handshake_and_results(monkeypatch, fault):
             request = params["params"]
             if request["name"] == "crw_search":
                 assert request["arguments"]["query"] == "orbital"
-                data = {"results": [] if fault == "search" else ["OrbitalFixture572"]}
+                data = valid.copy()
+                if fault == "search":
+                    data["data"] = {"results": []}
+                if fault == "search_diagnostic":
+                    data = diagnostic
             else:
                 assert request["name"] == "crw_scrape"
                 assert request["arguments"]["url"] == "http://fixture/article"
@@ -150,10 +172,13 @@ def test_mcp_handshake_and_results(monkeypatch, fault):
 
     monkeypatch.setattr(probe, "docker", docker)
     if fault:
-        with pytest.raises(RuntimeError, match="MCP"):
-            probe.verify("trial", "http://fixture")
+        message = "static" if fault.startswith("static_") else "MCP"
+        if fault == "rest_diagnostic":
+            message = "search"
+        with pytest.raises(RuntimeError, match=message):
+            probe.verify("trial", "http://fixture", saved_key=saved_key)
     else:
-        probe.verify("trial", "http://fixture")
+        probe.verify("trial", "http://fixture", saved_key=saved_key)
         assert methods == [
             "initialize",
             "notifications/initialized",
@@ -207,3 +232,60 @@ def test_keyed_without_search(monkeypatch, fault):
             "search",
             "scrape",
         ]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "missing", "incorrect", "first", "second", "fixture", "diagnostic", "url"],
+)
+def test_history_requires_both_original_keys_and_rejects_unknown(monkeypatch, fault):
+    observed = []
+
+    def docker(*args):
+        token = next(
+            (a.split()[-1] for a in args if a.startswith("Authorization:")), "missing"
+        )
+        observed.append(token)
+        if token in ("missing", "invalid-fixture"):
+            return (
+                "{}\n200"
+                if fault == ("missing" if token == "missing" else "incorrect")
+                else "{}\n401"
+            )
+        if token == fault:
+            return "{}\n401"
+        row = {"title": "OrbitalFixture572", "url": "https://example.org/orbital"}
+        if fault == "url":
+            row["url"] = "https://example.org/other"
+        data = {"results": [row]}
+        if fault == "diagnostic":
+            data = {"results": [], "diagnostic": "OrbitalFixture572"}
+        return (
+            json.dumps({"success": True, "data": [] if fault == "fixture" else data})
+            + "\n200"
+        )
+
+    monkeypatch.setattr(probe, "docker", docker)
+    if fault:
+        with pytest.raises(RuntimeError):
+            probe.protected_search("trial", ["first", "second"])
+    else:
+        probe.protected_search("trial", ["first", "second"])
+        assert observed == ["missing", "invalid-fixture", "first", "second"]
+
+
+def test_all_public_manifests_use_named_and_anonymous_paths(monkeypatch):
+    calls = []
+    monkeypatch.setattr(probe, "docker", lambda *args: "config")
+    monkeypatch.setattr(
+        probe,
+        "exercise",
+        lambda candidate, version, ref, **kwargs: calls.append((ref, kwargs["legacy"])),
+    )
+    probe.main()
+    assert len(set(probe.PRIOR.values())) == 8
+    assert len(calls) == 18
+    for digest in probe.PRIOR.values():
+        assert [
+            legacy for ref, legacy in calls if ref == "dub19/fastcrw-aio@" + digest
+        ] == [False, True]
