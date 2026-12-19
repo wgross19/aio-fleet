@@ -122,7 +122,7 @@ def test_history_reads_past_page_one(monkeypatch):
 
     pages = iter([[EARLY] * 100, [FINAL]])
     monkeypatch.setattr(daily_release, "http_json", lambda url: next(pages))
-    assert select(*daily_release.release_history("us/crw")).tag == "v0.54.1"
+    assert select(*daily_release.release_history("fastcrw/crw")).tag == "v0.54.1"
 
 
 def test_offline_preview(monkeypatch, tmp_path, capsys):
@@ -151,4 +151,5 @@ def test_offline_preview(monkeypatch, tmp_path, capsys):
     daily_release.main()
     report = json.loads(capsys.readouterr().out)
     assert report["mode"] == "preview"
+    assert report["upstream"] == "fastcrw/crw"
     assert report["candidate"]["tag"] == "v0.54.1"

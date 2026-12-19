@@ -1,4 +1,5 @@
 import importlib
+import json
 from pathlib import Path
 
 import pytest
@@ -62,7 +63,10 @@ def test_qualification_uses_the_same_probe(probe, monkeypatch):
     assert calls == [("compat:local", "amd64")]
 
 
-@pytest.mark.parametrize("fault", [None, "health", "public", "key", "image", "marker"])
+@pytest.mark.parametrize(
+    "fault",
+    [None, "health", "public", "key", "image", "marker", "failed", "diagnostic"],
+)
 def test_exact_image_health_and_protected_search(probe, monkeypatch, fault):
     def docker(op, *args):
         if op == "exec":
@@ -81,10 +85,13 @@ def test_exact_image_health_and_protected_search(probe, monkeypatch, fault):
             return (200 if fault == "public" else 401), ""
         if fault == "key" and token == "second":
             return 401, ""
-        return (
-            200,
-            '{"data":"wrong"}' if fault == "marker" else '{"data":"OrbitalFixture572"}',
-        )
+        row = {"title": "OrbitalFixture572", "url": "https://example.org/orbital"}
+        data = {"results": [row]}
+        if fault == "marker":
+            row["title"] = "wrong"
+        if fault == "diagnostic":
+            data = {"results": [], "diagnostic": row["title"]}
+        return 200, json.dumps({"success": fault != "failed", "data": data})
 
     monkeypatch.setattr(probe, "docker", docker)
     monkeypatch.setattr(probe, "request", request)

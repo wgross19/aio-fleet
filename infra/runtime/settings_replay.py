@@ -26,7 +26,7 @@ from stateful import (
 )
 
 from aio_fleet.fastcrw_probe import APP as FAST
-from aio_fleet.fastcrw_probe import Fixture
+from aio_fleet.fastcrw_probe import Fixture, matches_search
 
 ENGINE_DEFAULTS = {
     "CRW_SEARCH__GITHUB_ENGINES": "github",
@@ -166,8 +166,7 @@ def healthy(cid, config, port, keys):
         )
         if key in keys:
             require(
-                code == 200
-                and "OrbitalFixture572" in json.dumps(json.loads(body)["data"]),
+                code == 200 and matches_search(json.loads(body)),
                 "Keyed search failed",
             )
         else:
