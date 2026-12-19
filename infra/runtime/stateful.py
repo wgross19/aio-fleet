@@ -70,7 +70,7 @@ def docker(*args, stdin=None, timeout=180):
     return result.stdout.strip()
 
 
-def request(name, url, body=None, *, token=None, form=False):
+def request(name, url, body=None, *, token=None, form=False, cert=CERT):
     args = [
         "curl",
         "-sS",
@@ -82,7 +82,7 @@ def request(name, url, body=None, *, token=None, form=False):
         r"\n%{http_code}",
     ]
     if url.startswith(ORIGIN + "/"):
-        args += ["--cacert", CERT, "-H", "Accept: application/json, text/event-stream"]
+        args += ["--cacert", cert, "-H", "Accept: application/json, text/event-stream"]
     if token:
         args += ["-H", "Authorization: Bearer " + token]
     if body is not None:
@@ -717,9 +717,37 @@ class Brain:
         }
 
     def seed(self, name):
-        # Prepare a writable disposable source only on the original fixture.
-        docker("exec", name, "chown", "99:100", "/source")
-        docker("exec", name, "bash", "/usr/local/bin/gbrain-first-boot", timeout=420)
+        helper = "/usr/local/lib/aio-backup.py"
+        self.mixed = (
+            docker("exec", name, "sha256sum", helper) != LEGACY_BACKUP + "  " + helper
+        )
+        if self.mixed:
+            # Do not manufacture a successful setup in the backup fixture.
+            # The packaged first boot must already have restored both records.
+            docker(
+                "exec",
+                name,
+                "gosu",
+                "gbrain",
+                "sh",
+                "-ec",
+                """
+                cd /run/gbrain-aio
+                test "$(cat ready)" = brain
+                test "$(cat source)" = brain
+                test ! -e awaiting-import && test ! -L awaiting-import || exit 1
+                test -f /run/gbrain-aio-clients-ready
+                set -- /source/.gbrain-owner-*.json
+                test "$#" = 1 && test -s "$1" && test ! -L "$1" || exit 1
+                dest=/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
+                test -f "$dest" && test ! -L "$dest" || exit 1
+                cmp -s "$1" "$dest"
+                """,
+            )
+        else:
+            # Only the historical fixture used an unwritable /source parent.
+            docker("exec", name, "chown", "99:100", "/source")
+            docker("exec", name, "bash", FIRST_BOOT, timeout=420)
         write_page(name, "amberwindow137")
         # Preserve the original writer reservation. Never synthesize one on restore.
         docker(
@@ -730,13 +758,16 @@ class Brain:
             "sh",
             "-ec",
             """
+            fixture="$1"
             set -- /source/.gbrain-owner-*.json
             test "$#" = 1 && test -s "$1" && test ! -L "$1" || exit 1
             dest=/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
             test ! -L "$dest"
-            if test ! -e "$dest"; then install -m 600 "$1" "$dest"; fi
+            if test "$fixture" = legacy && test ! -e "$dest"; then install -m 600 "$1" "$dest"; fi
             cmp -s "$1" "$dest"
         """,
+            "_",
+            "current" if self.mixed else "legacy",
         )
         print("Registering disposable read client", flush=True)
         out = gcli(
@@ -757,10 +788,6 @@ class Brain:
         ) + (docker("exec", name, "sha256sum", CERT).split()[0],)
         self.keyring = keyring_identity(name, seed=True)
         self.keyring_container = name
-        helper = "/usr/local/lib/aio-backup.py"
-        self.mixed = (
-            docker("exec", name, "sha256sum", helper) != LEGACY_BACKUP + "  " + helper
-        )
         if self.mixed:
             docker(
                 "exec",

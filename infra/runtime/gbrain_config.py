@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 
 from stateful import (
@@ -223,7 +224,7 @@ def client(name, source="default", *, read_only=False):
     ]
 
 
-def edit_known_page(name, call, phase, source):
+def edit_known_page(name, call, phase, source, root="/source/brain"):
     """Create once and then edit that same mounted document through scoped MCP."""
     slug = "trial-before"
     prior = {"before": "origin812", "after": "first620", "again": "second953"}[phase]
@@ -244,7 +245,7 @@ def edit_known_page(name, call, phase, source):
     def read(n, expected, absent):
         result = call(n, "get_page", slug=slug, source_id=source, include_content=True)
         require(not result.get("isError"), "Lost scoped page")
-        disk = docker("exec", name, "cat", "/source/brain/" + slug + ".md")
+        disk = docker("exec", name, "cat", root + "/" + slug + ".md")
         require("amberwing463" in disk and "pinecone779" in disk, "Page changed")
         return page_revision(result, disk, expected, absent)
 
@@ -264,7 +265,8 @@ def edit_known_page(name, call, phase, source):
     )
 
 
-def connect(name, pair, *, read_only=False):
+def connect(name, pair, *, read_only=False, cert=None):
+    send = request if cert is None else partial(request, cert=cert)
     start = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -276,9 +278,9 @@ def connect(name, pair, *, read_only=False):
         },
     }
     require(
-        request(name, ORIGIN + "/mcp", start)[0] in (401, 403), "MCP open before login"
+        send(name, ORIGIN + "/mcp", start)[0] in (401, 403), "MCP open before login"
     )
-    code, raw = request(
+    code, raw = send(
         name,
         ORIGIN + "/token",
         {
@@ -292,13 +294,13 @@ def connect(name, pair, *, read_only=False):
     require(code == 200, "Scoped OAuth token rejected")
     token = json.loads(raw)["access_token"]
     require(isinstance(token, str) and token, "Empty access token")
-    code, raw = request(name, ORIGIN + "/mcp", start, token=token)
+    code, raw = send(name, ORIGIN + "/mcp", start, token=token)
     require(
         code == 200 and "tools" in rpc_result(raw, 1)["capabilities"],
         "MCP handshake failed",
     )
     require(
-        request(
+        send(
             name,
             ORIGIN + "/mcp",
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -309,7 +311,7 @@ def connect(name, pair, *, read_only=False):
     )
 
     def call(n, op, **params):
-        code, raw = request(
+        code, raw = send(
             name,
             ORIGIN + "/mcp",
             {
@@ -655,6 +657,83 @@ def manual_provider(image, stack, *, keyword=False):
     print("Verified no automatic provider requests in", state, flush=True)
 
 
+# Match the archive wrapper's read-only upgrade gate. A successful MCP write
+# can still leave work for the old native server. Never clear a job or a marker.
+QUIET_SQL = """
+BEGIN READ ONLY;
+SELECT NOT EXISTS (
+    SELECT FROM public.persistence_requests
+    WHERE state IN ('queued','deferred','running','recovering')
+        OR recovery IS NOT NULL)
+AND NOT EXISTS (
+    SELECT FROM public.persistence_effects
+    WHERE state IN ('queued','running') OR recovery IS NOT NULL
+      OR (state='failed' AND kind IN ('git','embedding')
+          AND NOT (data ? 'settled')
+          AND data @> '{"parked":[{"error_code":"withdrawal_mirror_failed"}]}'::jsonb))
+AND NOT EXISTS (
+    SELECT FROM public.persistence_topology_changes
+    WHERE state='recovering' OR recovery IS NOT NULL)
+AND NOT EXISTS (
+    SELECT FROM public.persistence_worktree_refreshes
+    WHERE state NOT IN ('completed','aborted'))
+AND NOT EXISTS (
+    SELECT FROM public.persistence_worktrees WHERE state <> 'active')
+AND NOT EXISTS (SELECT FROM public.page_projection_jobs);
+ROLLBACK;
+"""
+FIRST_WORK = """
+cd /data/aio/gbrain-home/.gbrain
+for marker in need-first-sync need-first-doctor need-graph-backfill; do
+    test ! -e "$marker" && test ! -L "$marker" || exit 1
+done
+"""
+
+
+def wait_for_upgrade(name):
+    from migration_replay import query
+
+    # Only the clean, consolidated fixture. A legacy graph hold is a
+    # different recovery path. Never erase or bypass that marker.
+    quiet = False
+    for _ in range(40):
+        docker("exec", name, "sh", "-ec", FIRST_WORK)
+        work = query(name, QUIET_SQL, "gbrain")
+        require(work in ("t", "f"), "Unknown native work state")
+        if quiet and work == "t":
+            return
+        quiet = work == "t"
+        time.sleep(3)
+    raise RuntimeError("Prior GBrain work still pending. Preserve the original state.")
+
+
+def verify_runtime(name, home=HOME):
+    from migration_replay import query
+
+    path = home + "/.gbrain/aio-runtime.json"
+    docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        'test -f "$1" && test ! -L "$1" && test "$(stat -c %a "$1")" = 600',
+        "_",
+        path,
+    )
+    receipt = json.loads(docker("exec", name, "gosu", "gbrain", "cat", path))
+    version = docker("exec", name, "cat", "/opt/gbrain/VERSION")
+    schema = query(
+        name, "SELECT value FROM public.config WHERE key='version'", "gbrain"
+    )
+    require(
+        re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version)
+        and re.fullmatch(r"[1-9][0-9]*", schema)
+        and receipt == {"native": version, "schema": int(schema)}
+        and type(receipt["schema"]) is int,
+        "Missing or stale GBrain runtime receipt",
+    )
+
+
 def unsupported_schema(image, stack, revision):
     """Change the version stamp only in a newly generated disposable database."""
     from migration_replay import boot as paused_boot
@@ -670,6 +749,8 @@ def unsupported_schema(image, stack, revision):
     with boot(image, paths, env) as name:
         first_status(name, "keyword_only")
         wait_for_saved_source(name, paths)
+        verify_runtime(name)
+        wait_for_upgrade(name)
         require(
             query(
                 name,
@@ -795,6 +876,8 @@ def legacy(image, arch, stack, *, allow_original=False):
         keys = client(name, source)
         mcp(name, keys, "before", source)
         keyring = keyring_identity(name, seed=True)
+        if not allow_original:
+            wait_for_upgrade(name)
         before = legacy_identity(name, source)
         print(
             "Verified old client and saved the original writer reservation", flush=True
@@ -811,6 +894,8 @@ def legacy(image, arch, stack, *, allow_original=False):
                 legacy_identity(name, source, scheduled=allow_original) == before,
                 "Legacy configuration or source identity changed",
             )
+            if not allow_original:
+                verify_runtime(name)
             require(keyring_identity(name) == keyring, "Legacy keyring changed")
             require(
                 docker("exec", name, "cat", "/run/gbrain-aio/source") == source,

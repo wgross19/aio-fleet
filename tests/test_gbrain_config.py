@@ -1127,3 +1127,199 @@ def test_gbrain_vectors_must_match_filtered_exact_scan(trial, monkeypatch, fault
     assert sum("CREATE SCHEMA" in s for s in statements) == 1
     assert sum("enable_seqscan=off" in s for s in statements) == 2
     assert sum("enable_indexscan=off" in s for s in statements) == 2
+
+
+@pytest.mark.parametrize(
+    "marker", ["need-first-sync", "need-first-doctor", "need-graph-backfill"]
+)
+def test_preserves_old_import_receipts(trial, marker, tmp_path):
+    probe = trial.FIRST_WORK.replace("cd /data/aio/gbrain-home/.gbrain", "cd .")
+
+    def inspect():
+        return subprocess.run(
+            ["sh", "-ec", probe],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert inspect().returncode == 0
+    path = tmp_path / marker
+    path.touch()
+    assert inspect().returncode and path.exists()
+    path.write_text("unexpected")
+    assert inspect().returncode and path.read_text() == "unexpected"
+    path.unlink()
+    path.symlink_to("missing")
+    assert inspect().returncode and path.is_symlink()
+
+
+@pytest.mark.parametrize("states", ["tftt", "f" * 40, "t", "error"])
+def test_upgrade_waits_for_stable_native_quiescence(trial, monkeypatch, states):
+    import migration_replay
+
+    calls = []
+    replies = iter(states)
+
+    def query(name, sql, db):
+        assert (name, db) == ("fixture", "gbrain")
+        assert sql.strip().startswith("BEGIN READ ONLY;") and sql.strip().endswith(
+            "ROLLBACK;"
+        )
+        assert sql.count("NOT EXISTS") == 6 and "withdrawal_mirror_failed" in sql
+        return next(replies, "")
+
+    monkeypatch.setattr(migration_replay, "query", query)
+    monkeypatch.setattr(trial, "docker", lambda *args: calls.append(args))
+    monkeypatch.setattr(trial.time, "sleep", lambda delay: None)
+    if states.endswith("tt"):
+        trial.wait_for_upgrade("fixture")
+        assert calls == [("exec", "fixture", "sh", "-ec", trial.FIRST_WORK)] * 4
+    else:
+        with pytest.raises(RuntimeError, match="still pending|Unknown"):
+            trial.wait_for_upgrade("fixture")
+        assert len(calls) <= 40
+
+
+@pytest.mark.parametrize("fault", [None, "version", "schema", "type", "mode"])
+def test_upgraded_runtime_receipt_matches_bundled_code_and_database(
+    trial, monkeypatch, fault
+):
+    import migration_replay
+
+    def docker(*args):
+        if "-ec" in args:
+            if fault == "mode":
+                raise RuntimeError("ownership")
+            return ""
+        if args[-1] == "/opt/gbrain/VERSION":
+            return "0.60.862.0"
+        assert args[-1] == trial.HOME + "/.gbrain/aio-runtime.json"
+        return json.dumps(
+            {
+                "native": "0.60.857.0" if fault == "version" else "0.60.862.0",
+                "schema": {"schema": 354, "type": 355.0}.get(fault, 355),
+            }
+        )
+
+    monkeypatch.setattr(trial, "docker", docker)
+    monkeypatch.setattr(migration_replay, "query", lambda *args: "355")
+    if fault:
+        with pytest.raises(RuntimeError, match="receipt|ownership"):
+            trial.verify_runtime("fixture")
+    else:
+        trial.verify_runtime("fixture")
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "legacy", "missing", "mismatch", "hold", "not-ready"]
+)
+def test_seed_never_repairs_candidate_setup(trial, tmp_path, monkeypatch, fault):
+    import stateful
+
+    old = fault == "legacy"
+    parent = tmp_path / ".gbrain-owner-fixture.json"
+    parent.write_text("native")
+    saved = tmp_path / "saved"
+    if fault not in ("legacy", "missing"):
+        saved.write_text("changed" if fault == "mismatch" else "native")
+    for marker in ("ready", "source", "clients-ready"):
+        (tmp_path / marker).write_text("brain" if fault != "not-ready" else "wrong")
+    if fault == "hold":
+        (tmp_path / "awaiting-import").touch()
+    writes = []
+
+    def docker(*args, **kwargs):
+        if "sha256sum" in args:
+            return (stateful.LEGACY_BACKUP if old else "e" * 64) + "  " + args[-1]
+        if "-ec" in args:
+            script = args[args.index("-ec") + 1]
+            for path, name in [
+                ("/run/gbrain-aio-clients-ready", "./clients-ready"),
+                ("/run/gbrain-aio", "."),
+                ("/source/", "./"),
+                (
+                    trial.HOME + "/.gbrain/persistence/source-parent-reservation.json",
+                    "./saved",
+                ),
+            ]:
+                script = script.replace(path, name)
+            result = subprocess.run(
+                ["sh", "-ec", script, "_", args[-1]],
+                cwd=tmp_path,
+                capture_output=True,
+                check=False,
+            )
+            if result.returncode:
+                raise RuntimeError("guard")
+            return ""
+        assert old and ("chown" in args or stateful.FIRST_BOOT in args)
+
+    monkeypatch.setattr(stateful, "docker", docker)
+    monkeypatch.setattr(stateful, "write_page", lambda *args: writes.append(args))
+
+    # Stop at registration. The fixture may seed only after verification.
+    def stop(*args):
+        raise RuntimeError("registration")
+
+    monkeypatch.setattr(stateful, "gcli", stop)
+    allowed = fault is None or old
+    with pytest.raises(RuntimeError, match="registration" if allowed else "guard"):
+        stateful.Brain().seed("cid")
+    assert bool(writes) == allowed
+    assert saved.exists() == (fault != "missing")
+    if saved.exists():
+        assert saved.read_text() == ("changed" if fault == "mismatch" else "native")
+
+
+@pytest.mark.parametrize(
+    "missing", ["", "cluster", "health", "schema", "home", "proxy"]
+)
+def test_arm607_waits_for_native_library_before_seeding(missing):
+    """A broken Caddy can be observed well before native setup even starts."""
+    script = (RUNTIME / "gbrain-history.sh").read_text()
+    start = script[script.index("  start() {") : script.index("  sql() {")]
+    harness = r"""
+set -euo pipefail
+arch=arm64
+source_image=old
+candidate=new
+name=history-fixture
+brain=brain
+data=data
+ticks=0
+missing="$1"
+sleep() { ticks=$((ticks + 1)); }
+sql() { [[ $missing != cluster ]] && echo /data/aio/data/postgres; }
+schema() { [[ $ticks -ge 2 && $missing != schema ]] && echo 294; }
+docker() {
+  case "$*" in
+    run*) return 0 ;;
+    *"od -An"*) echo 62 ;;
+    *"http://127.0.0.1:3131/health"*) [[ $ticks -ge 1 && $missing != health ]] ;;
+    *"gosu gbrain test -s /data/aio/gbrain-home/.gbrain/config.json"*)
+      [[ $ticks -ge 3 && $missing != home ]] ;;
+    "logs "*) [[ $missing != proxy ]] && echo "exec format error" ;;
+    *) echo "Unplanned Docker command" >&2; exit 85 ;;
+  esac
+}
+"""
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            harness + start + 'start old v0.60.607.0-aio.1\necho "$ticks"',
+            "_",
+            missing,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if missing:
+        assert result.returncode == 1
+        assert "No initialized .607 library" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-1] == "3"

@@ -10,7 +10,6 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-import yaml
 from stateful import (
     FIRST_BOOT_RECEIPT,
     GBRAIN,
@@ -306,6 +305,8 @@ def honcho(arch, stack):
 
 
 def layouts():
+    import yaml
+
     doc = yaml.safe_load(Path("tests/fixtures/catalog-history.yml").read_text())[GBRAIN]
     for group in doc["history"]:
         delta = group["delta"]

@@ -170,6 +170,7 @@ AND NOT EXISTS (SELECT FROM public.episode_evidence)
 # A cold copy of a cleanly stopped generated predecessor is the rollback
 # source. Never start the old image on a database touched by its successor.
 # The one reviewed UID change is confined to a second, offline copy of PGDATA.
+SPLIT = ("/data/postgres", "/var/lib/gbrain", "/config/caddy", "/my-brain")
 COLD_COPY = r"""
 import hashlib, os, stat, subprocess, sys
 from pathlib import Path
@@ -196,10 +197,11 @@ def inventory(root):
             entries[path.relative_to(root)] = (digest, mode, info.st_uid, info.st_gid)
     return entries
 
-def copy(src, dst, operation):
-    pg = Path("data/postgres")
+def copy(src, dst, operation, pg=Path("data/postgres")):
     original = inventory(src)
     require(not src.samefile(dst))
+    if pg == Path(".") or operation == "prepare":
+        require(pg in original)
     if pg in original:
         require((src / pg / "PG_VERSION").read_text().strip() == "17")
         require(pg / "postmaster.pid" not in original)
@@ -221,24 +223,33 @@ def copy(src, dst, operation):
 
 operation = sys.argv[1]
 require(operation in ("copy", "compare", "prepare"))
-copy(Path("/origin-brain"), Path("/copy-brain"), "compare" if operation == "compare" else "copy")
-copy(Path("/origin-app"), Path("/copy-app"), operation)
+ordinary = "compare" if operation == "compare" else "copy"
+copy(Path("/origin-brain"), Path("/copy-brain"), ordinary, None)
+if sys.argv[2:] == ["split"]:
+    copy(Path("/origin-home"), Path("/copy-home"), ordinary, None)
+    copy(Path("/origin-caddy"), Path("/copy-caddy"), ordinary, None)
+    copy(Path("/origin-pg"), Path("/copy-pg"), operation, Path("."))
+else:
+    require(len(sys.argv) == 2)
+    copy(Path("/origin-app"), Path("/copy-app"), operation)
 """
 
 
 def cold_copy(config, original, target, operation="copy"):
-    keys = MOUNTS[GBRAIN]
+    split = set(original) == set(SPLIT)
+    keys = SPLIT if split else MOUNTS[GBRAIN]
+    labels = ("pg", "home", "caddy", "brain") if split else ("app", "brain")
     ids = [*original.values(), *target.values()]
     require(
         set(original) == set(target) == set(keys)
-        and len(set(ids)) == 4
+        and len(set(ids)) == 2 * len(keys)
         and all(re.fullmatch("[a-f0-9]{64}", v) for v in ids)
         and re.fullmatch("sha256:[0-9a-f]{64}", config)
         and operation in ("copy", "compare", "prepare"),
         "Expected distinct generated volumes and pinned recovery image",
     )
     flags = []
-    for path, label in zip(keys, ("app", "brain"), strict=True):
+    for path, label in zip(keys, labels, strict=True):
         flags += ["-v", original[path] + ":/origin-" + label + ":ro"]
         flags += [
             "--mount",
@@ -257,15 +268,12 @@ def cold_copy(config, original, target, operation="copy"):
         "-c",
         COLD_COPY,
         operation,
+        *(["split"] if split else []),
         timeout=600,
     )
 
 
-def prepare_history(old, candidate, schema, original, branch, env):
-    if schema != 294:
-        require(schema in (331, 343), "Unreviewed predecessor")
-        cold_copy(candidate, original, branch)
-        return
+def require_accounts(old, candidate):
     owners = [
         docker(
             "run",
@@ -281,6 +289,14 @@ def prepare_history(old, candidate, schema, original, branch, env):
         for config in (old, candidate)
     ]
     require(owners == ["100:102", "997:997"], "Unreviewed PostgreSQL account mapping")
+
+
+def prepare_history(old, candidate, schema, original, branch, env):
+    if schema != 294:
+        require(schema in (331, 343), "Unreviewed predecessor")
+        cold_copy(candidate, original, branch)
+        return
+    require_accounts(old, candidate)
     with ExitStack() as stack:
         blocked = volumes(stack, MOUNTS[GBRAIN])
         cold_copy(candidate, original, blocked)

@@ -53,15 +53,21 @@ trial() (
       machine="$(docker exec "$name" od -An -tu2 -j18 -N2 /usr/bin/caddy | tr -d '[:space:]')"
       echo "Old Caddy ELF machine $machine"
       test "$machine" = 62
+      # PostgreSQL can accept connections before first-boot has even run.
+      # Wait for the shipped image's loopback health check, native schema
+      # and persisted home. The broken proxy alone proves none of these.
       for _ in {1..60}; do
         if [[ "$(sql 'SHOW data_directory' 2>/dev/null || true)" == /data/aio/data/postgres ]] &&
+           docker exec "$name" curl -fsS --max-time 3 http://127.0.0.1:3131/health >/dev/null 2>&1 &&
+           [[ "$(schema 2>/dev/null || true)" == 294 ]] &&
+           docker exec "$name" gosu gbrain test -s /data/aio/gbrain-home/.gbrain/config.json &&
            docker logs "$name" 2>&1 | grep -i 'exec format error' >/dev/null; then
           echo "::warning::Historical arm64 HTTPS is broken. Testing recovery of its populated storage only."
           return 0
         fi
         sleep 2
       done
-      echo "No reproducible legacy cluster and architecture failure" >&2
+      echo "No initialized .607 library with the known ARM64 Caddy failure" >&2
       return 1
     fi
     for ((attempt = 0; attempt < attempts; attempt++)); do
@@ -113,6 +119,13 @@ require(installed == sys.argv[3], "Installed pgvector changed")
     docker exec "$name" sh -ec '
       hold=/data/aio/gbrain-home/.gbrain/aio-migration.json
       test ! -e "$hold" && test ! -L "$hold"'
+    if [[ "$preflight" != "$original" ]]; then
+      PYTHONPATH=infra/runtime python3 -c '
+import sys
+from gbrain_config import verify_runtime
+verify_runtime(sys.argv[1])
+' "$name"
+    fi
     echo "Verified schema $initial_schema to $current"
   }
   stop() {
@@ -210,6 +223,13 @@ print(json.dumps(client(sys.argv[1], read_only=True)))
   fi
   sql 'CREATE TABLE history_probe AS SELECT 301 AS proof'
   docker exec "$name" gosu gbrain sh -ec 'echo original >/source/brain/history.md'
+  if [[ "$arch" == amd64 && "$preflight" != "$original" ]]; then
+    PYTHONPATH=infra/runtime python3 -c '
+import sys
+from gbrain_config import wait_for_upgrade
+wait_for_upgrade(sys.argv[1])
+' "$name"
+  fi
   stop
   # The named diagnostic predates the new storage and migration holds.
   staged=false
@@ -251,6 +271,9 @@ print(json.dumps(client(sys.argv[1], read_only=True)))
     original_file restored recovered
     stop
     echo "Verified independent cold recovery on the matching $1 image and recreation"
+    # A split /my-brain installation leaves a distinct historical graph hold.
+    # Reuse the exact two config IDs already checked by this job.
+    python3 infra/runtime/gbrain_graph.py "$old_config" "$candidate" "$initial_schema"
   fi
   if [[ "$1" == v0.60.607.0-aio.1 && "$arch" == arm64 ]]; then
     echo "Recovered $1 arm64 storage after failed HTTPS startup and verified recreation"
