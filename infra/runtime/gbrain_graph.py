@@ -145,25 +145,41 @@ def edit_default(cid, writer, phase):
         re.fullmatch(HOME + r"/\.gbrain/content/[0-9a-f-]{36}/default", root),
         "Unexpected internal source",
     )
-    edit_known_page(cid, connect(cid, writer, cert=CERT), phase, "default", root)
-    # The same image may resume its own work. Prove that a real, committed
-    # MCP edit has queued the default source's fact job before replacement.
+    call = connect(cid, writer, cert=CERT)
+    previous = set()
+    edit = None
+
+    def observe(n, op, **params):
+        nonlocal edit
+        # Capture the actual edit, not the initial creation or later stale retry.
+        if op == "put_page" and "expected_revision" in params and edit is None:
+            edit = (params["request_id"], params["slug"], writer[0])
+            previous.update(
+                query(cid, "SELECT id FROM public.minion_jobs", "gbrain").splitlines()
+            )
+        return call(n, op, **params)
+
+    edit_known_page(cid, observe, phase, "default", root)
+    require(edit, "Missing revision-guarded MCP edit")
+    # The job refers to the internal row ID. Match the caller's UUID separately.
     sql = """
-        SELECT EXISTS (
-          SELECT FROM public.minion_jobs j
-          JOIN public.persistence_requests r ON r.id::text=j.data->>'persistence_request_id'
-          JOIN public.sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation
-          WHERE j.name='facts-absorb' AND j.status IN ('delayed','waiting')
-            AND j.queue='default' AND j.data->>'sourceId'='default'
-            AND j.data->>'source'='mcp:put_page'
-            AND r.state='committed' AND r.recovery IS NULL AND r.source_id='default')
+        SELECT j.id, r.request_id, r.slug, r.principal_id FROM public.minion_jobs j
+        JOIN public.persistence_requests r ON CAST(r.id AS text)=j.data->>'persistence_request_id'
+        JOIN public.sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation
+        WHERE j.name='facts-absorb' AND j.status IN ('delayed','waiting')
+          AND j.queue='default' AND j.data->>'sourceId'='default'
+          AND j.data->>'source'='mcp:put_page' AND j.data->>'slug'=r.slug
+          AND j.idempotency_key='facts-absorb:write:' || CAST(r.id AS text)
+          AND r.operation='put_page' AND r.principal_kind='oauth_client'
+          AND r.state='committed' AND r.recovery IS NULL AND r.source_id='default'
     """
-    if phase == "before":
-        for _ in range(30):
-            if query(cid, sql, "gbrain") == "t":
+    for _ in range(30):
+        for row in query(cid, sql, "gbrain").splitlines():
+            job, request_id, slug, principal = row.split("|")
+            if job not in previous and (request_id, slug, principal) == edit:
                 return
-            time.sleep(1)
-        raise RuntimeError("Missing committed fact job before graph restart")
+        time.sleep(1)
+    raise RuntimeError("Missing new fact job for the committed MCP edit")
 
 
 def split_trial(old, candidate, schema):

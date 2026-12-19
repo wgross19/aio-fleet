@@ -128,6 +128,9 @@ def brain_points(tmp_path, monkeypatch):
     (runtime / "gbrain-aio").mkdir(parents=True)
     (runtime / "gbrain-aio-clients-ready").touch()
     (runtime / "gbrain-aio/ready").write_text("default\n")
+    (runtime / "gbrain-aio/source").write_text("default\n")
+    (runtime / "gbrain-aio/path").write_text("/source/brain\n")
+    (runtime / "gbrain-aio/backup-writer.json").write_text("synthetic")
     (runtime / "gbrain-aio/verified").touch()
     home = tmp_path / "scheduled-home"
     (home / ".gbrain").mkdir(parents=True)
@@ -135,6 +138,7 @@ def brain_points(tmp_path, monkeypatch):
     for name in (
         home / "runtime.env",
         home / ".gbrain/config.json",
+        home / ".gbrain/persistence/host.json",
         home / ".gbrain/persistence/source-parent-reservation.json",
         trees["brain"] / ".gbrain-owner.json",
         *(trees["caddy"] / "certs" / f"{stem}.pem" for stem in ("key", "cert", "ca")),
@@ -143,6 +147,13 @@ def brain_points(tmp_path, monkeypatch):
         name.write_text("synthetic")
 
     def healthy(args, **kwargs):
+        if args[0] == "gosu":
+            assert args == ["gosu", "gbrain", "/usr/local/bin/gbrain-backup-ready"]
+            assert kwargs["env"] == {"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/bin"}
+            assert kwargs["timeout"] == 40 and kwargs["check"] is False
+            for stream in ("stdin", "stdout", "stderr"):
+                assert kwargs[stream] == b.subprocess.DEVNULL
+            return b.subprocess.CompletedProcess(args, 0)
         assert args[:4] == ["/usr/bin/curl", "-q", "--noproxy", "*"]
         assert args[args.index("--cacert") + 1] == trees["caddy"] / "certs/ca.pem"
         assert "-k" not in args and "-L" not in args
@@ -183,6 +194,7 @@ def brain_points(tmp_path, monkeypatch):
         "restart-probe",
         "state/runtime.env",
         "state/.gbrain/config.json",
+        "state/.gbrain/persistence/host.json",
         "state/.gbrain/persistence/source-parent-reservation.json",
         "brain/.gbrain-owner.json",
         "caddy/certs/ca.pem",
@@ -855,3 +867,55 @@ def test_gbrain_manifest_rejects_duplicate_keys_at_every_level(brain_points, key
     )
     with pytest.raises(ValueError, match="Duplicate"):
         b.verify(point, b.GBRAIN)
+
+
+@pytest.mark.parametrize("filename", ["source", "path", "backup-writer.json"])
+@pytest.mark.parametrize("fault", ["missing", "empty", "link"])
+def test_require_verified_gbrain_writer_files(brain_points, filename, fault):
+    path = b.RUN / "gbrain-aio" / filename
+    path.unlink()
+    if fault == "empty":
+        path.touch()
+    if fault == "link":
+        path.symlink_to("ready")
+    with pytest.raises(ValueError, match="not ready"):
+        b.create(brain_points, b.GBRAIN, True, DAY)
+    assert not list(brain_points.iterdir())
+
+
+@pytest.mark.parametrize("phase", [1, 2, 3])
+@pytest.mark.parametrize("failure", ["lost", "timeout", "replaced"])
+def test_writer_is_checked_before_creation_publication_and_expiry(
+    brain_points, monkeypatch, phase, failure
+):
+    monkeypatch.setenv("AIO_BACKUP_DAILY", "1")
+    monkeypatch.setenv("AIO_BACKUP_WEEKLY", "1")
+    first = b.create(brain_points, b.GBRAIN, True, DAY)
+    run = b.subprocess.run
+    calls = 0
+
+    def changed(args, **kwargs):
+        nonlocal calls
+        result = run(args, **kwargs)
+        if args[0] == "gosu":
+            calls += 1
+            if calls == phase:
+                if failure == "timeout":
+                    raise b.subprocess.TimeoutExpired(args, 40)
+                if failure == "lost":
+                    return b.subprocess.CompletedProcess(args, 1)
+                receipt = b.RUN / "gbrain-aio/backup-writer.json"
+                receipt.rename(receipt.with_suffix(".old"))
+                receipt.write_text("synthetic")
+        return result
+
+    monkeypatch.setattr(b.subprocess, "run", changed)
+    with pytest.raises((ValueError, b.subprocess.TimeoutExpired)):
+        b.create(brain_points, b.GBRAIN, True, DAY + timedelta(days=8))
+    assert calls == phase
+    assert first in b.points(brain_points)
+    assert len(b.points(brain_points)) == (2 if phase == 3 else 1)
+    b.verify(brain_points / first, b.GBRAIN)
+    manual = b.create(brain_points, b.GBRAIN, now=DAY)
+    b.verify(brain_points / manual, b.GBRAIN)
+    assert calls == phase

@@ -504,7 +504,11 @@ def gbrain_readiness():
         empty = (RUN / "gbrain-aio-clients-ready", runtime / "verified")
         required = (
             runtime / "ready",
+            runtime / "source",
+            runtime / "path",
+            runtime / "backup-writer.json",
             trees["state"] / "runtime.env",
+            state / "persistence/host.json",
             state / "config.json",
             state / "persistence/source-parent-reservation.json",
             trees["brain"] / ".gbrain-owner.json",
@@ -554,6 +558,20 @@ def gbrain_readiness():
         timeout=6,
     )
     if result.returncode or result.stdout != b"200" or markers() != before:
+        raise ValueError(reason)
+    # A healthy API can outlive a lost writer, an administrative lock or
+    # a replaced reservation. Compare against this boot's native identity
+    # without starting setup or invoking a CLI that can edit Git metadata.
+    check = subprocess.run(
+        ["gosu", "gbrain", "/usr/local/bin/gbrain-backup-ready"],
+        env={"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/bin"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+        timeout=40,
+    )
+    if check.returncode or markers() != before:
         raise ValueError(reason)
     return before
 

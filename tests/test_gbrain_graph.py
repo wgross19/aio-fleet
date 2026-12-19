@@ -160,8 +160,12 @@ def test_graph_grant_requires_original_writer(graph, monkeypatch, copied, fault)
             assert probe.kwargs["cert"] == "/config/caddy/certs/cert.pem"
 
 
-@pytest.mark.parametrize("fault", [None, "outside", "no-job"])
-def test_real_committed_job_before_replacement(graph, monkeypatch, fault):
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize(
+    "fault",
+    [None, "outside", "no-job", "existing", "create", "stale", "slug", "client"],
+)
+def test_real_committed_job_for_this_edit(graph, monkeypatch, phase, fault):
     events = Mock()
     for name in ("query", "connect", "edit_known_page"):
         monkeypatch.setattr(graph, name, getattr(events, name))
@@ -169,20 +173,60 @@ def test_real_committed_job_before_replacement(graph, monkeypatch, fault):
     root = (
         "/var/lib/gbrain/.gbrain/content/11111111-2222-3333-4444-555555555555/default"
     )
-    events.query.side_effect = ["/my-brain" if fault == "outside" else root] + [
-        "f" if fault else "t"
-    ] * 30
+    writer = ["author", "synthetic"]
+
+    def edit(cid, invoke, when, source, path):
+        assert (cid, when, source, path) == ("cid", phase, "default", root)
+        if phase == "before":
+            invoke(2, "put_page", request_id="create", slug="trial-before")
+        assert events.query.call_count == 1
+        invoke(
+            4, "put_page", request_id="edit", slug="trial-before", expected_revision="a"
+        )
+        invoke(
+            6,
+            "put_page",
+            request_id="stale",
+            slug="trial-before",
+            expected_revision="a",
+        )
+        assert events.query.call_count == 2
+
+    events.edit_known_page.side_effect = edit
+    job = {
+        "no-job": "",
+        "existing": "5|edit|trial-before|author",
+        "create": "7|create|trial-before|author",
+        "stale": "7|stale|trial-before|author",
+        "slug": "7|edit|another|author",
+        "client": "7|edit|trial-before|other",
+    }.get(fault, "6|create|trial-before|author\n7|edit|trial-before|author")
+    events.query.side_effect = [
+        "/my-brain" if fault == "outside" else root,
+        "4\n5",
+        "",
+    ] + [job] * 29
     if fault:
         with pytest.raises(RuntimeError):
-            graph.edit_default("cid", "writer", "before")
-        assert events.edit_known_page.call_count == int(fault == "no-job")
+            graph.edit_default("cid", writer, phase)
+        assert events.edit_known_page.call_count == int(fault != "outside")
     else:
-        graph.edit_default("cid", "writer", "before")
-        events.edit_known_page.assert_called_once_with(
-            "cid", events.connect.return_value, "before", "default", root
+        graph.edit_default("cid", writer, phase)
+        assert events.query.call_args_list[1] == call(
+            "cid", "SELECT id FROM public.minion_jobs", "gbrain"
         )
+        assert events.query.call_count == 4
         sql = events.query.call_args.args[1]
-        assert (
-            "r.state='committed'" in sql and "s.incarnation=r.source_incarnation" in sql
-        )
-        assert "mcp:put_page" in sql and "facts-absorb" in sql
+        for token in (
+            "r.request_id",
+            "r.state='committed'",
+            "s.incarnation=r.source_incarnation",
+            "r.recovery IS NULL",
+            "r.source_id='default'",
+            "j.data->>'slug'=r.slug",
+            "persistence_request_id",
+            "j.idempotency_key='facts-absorb:write:' || CAST(r.id AS text)",
+            "mcp:put_page",
+            "j.name='facts-absorb'",
+        ):
+            assert token in sql
