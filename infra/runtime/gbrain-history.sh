@@ -131,7 +131,7 @@ verify_runtime(sys.argv[1])
   stop() {
     docker exec "$name" cat /sys/fs/cgroup/memory.peak
     docker exec "$name" du -sk /data/aio /source/brain
-    docker stop -t 60 "$name"
+    docker stop -t 90 "$name"
     docker rm -v "$name"
   }
   identity() {

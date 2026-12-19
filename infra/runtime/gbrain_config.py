@@ -139,7 +139,7 @@ def boot(image, paths, env, online=False):
         diagnostics(name)
         raise
     finally:
-        docker("stop", "--time", "45", name)
+        docker("stop", "--time", "90", name)
         docker("rm", "-v", name)
 
 
@@ -331,11 +331,23 @@ def connect(name, pair, *, read_only=False, cert=None):
 def mcp(name, pair, phase, source="default"):
     call = connect(name, pair)
     edit_known_page(name, call, phase, source)
+    check_secondary(name, call)
+
+
+def check_secondary(name, call, home=HOME):
+    def denied_by_scope(reply):
+        return (
+            reply.get("isError") is True
+            and "amberwing463" not in str(reply)
+            and json.loads(reply["content"][0]["text"]).get("error")
+            == "permission_denied"
+        )
+
     denied = call(
         8, "get_page", slug="sealed-note", source_id="secondary", include_content=True
     )
     require(
-        denied.get("isError") is True and "amberwing463" not in str(denied),
+        denied_by_scope(denied),
         "Secondary source read did not fail closed",
     )
     blocked = call(
@@ -348,7 +360,7 @@ def mcp(name, pair, phase, source="default"):
         content_origin="tool_output",
     )
     require(
-        blocked.get("isError") is True
+        denied_by_scope(blocked)
         and docker(
             "exec",
             name,
@@ -370,7 +382,9 @@ def mcp(name, pair, phase, source="default"):
         "sh",
         "-ec",
         "test ! -e /source/brain/outside-grant.md && "
-        "test ! -e /data/aio/gbrain-home/secondary/outside-grant.md",
+        'test ! -e "$1/secondary/outside-grant.md"',
+        "_",
+        home,
     )
 
 
@@ -512,6 +526,42 @@ def plain_import(image, stack, *, allow_original=False):
         )
 
 
+def seed_pages(name, home=HOME):
+    other = home + "/secondary"
+    docker(
+        "exec",
+        name,
+        "gosu",
+        "gbrain",
+        "sh",
+        "-ec",
+        'mkdir "$1"; echo secondary >"$1/start.md"',
+        "_",
+        other,
+    )
+    gcli(name, "sources", "add", "secondary", "--path", other, "--no-federated")
+    for slug, args in (
+        ("first-write", ()),
+        ("sealed-note", ("--source-id", "secondary")),
+    ):
+        gcli(
+            name,
+            "put",
+            slug,
+            *args,
+            "--content-origin",
+            "tool_output",
+            "--request-id",
+            str(uuid.uuid4()),
+            stdin=NOTE,
+        )
+    for path in ("/source/brain/first-write.md", other + "/sealed-note.md"):
+        require(
+            "amberwing463" in docker("exec", name, "cat", path),
+            "Unexpected write placement",
+        )
+
+
 def exercise(image, stack):
     paths = volumes(stack, MOUNTS[GBRAIN])
     env = {
@@ -535,39 +585,7 @@ sys.exit(0 if cfg.get("embedding_model")=="ollama:embeddinggemma" and
          ("chat_model","expansion_model","models")) else 1)
 """,
         )
-        other = HOME + "/secondary"
-        docker(
-            "exec",
-            name,
-            "gosu",
-            "gbrain",
-            "sh",
-            "-ec",
-            'mkdir "$1"; echo secondary >"$1/start.md"',
-            "_",
-            other,
-        )
-        gcli(name, "sources", "add", "secondary", "--path", other, "--no-federated")
-        for slug, args in (
-            ("first-write", ()),
-            ("sealed-note", ("--source-id", "secondary")),
-        ):
-            gcli(
-                name,
-                "put",
-                slug,
-                *args,
-                "--content-origin",
-                "tool_output",
-                "--request-id",
-                str(uuid.uuid4()),
-                stdin=NOTE,
-            )
-        for path in ("/source/brain/first-write.md", other + "/sealed-note.md"):
-            require(
-                "amberwing463" in docker("exec", name, "cat", path),
-                "Unexpected write placement",
-            )
+        seed_pages(name)
         keys = client(name)
         mcp(name, keys, "before")
         initial = source_identity(name)

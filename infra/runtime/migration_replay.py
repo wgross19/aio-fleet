@@ -22,6 +22,7 @@ from stateful import (
     docker,
     gcli,
     mounts,
+    page_revision,
     require,
     seed_brain,
     volumes,
@@ -183,7 +184,7 @@ def boot(app, config, paths, env, network="none", extra=(), pause=False):
                 wait_ready(name, app)
         yield cid
         if not pause:
-            docker("stop", "-t", "45", cid)
+            docker("stop", "-t", "90" if app == GBRAIN else "45", cid)
     finally:
         docker("rm", "-fv", cid)
 
@@ -433,9 +434,13 @@ def missing_reservation(config):
                 )
 
 
+def saved_home(paths):
+    return "/data/aio/gbrain-home" if "/data/aio" in paths else "/var/lib/gbrain"
+
+
 def wait_for_saved_source(cid, paths, wanted="keyword_only"):
     """An empty installation has no graph to backfill. Its doctor must finish."""
-    home = "/data/aio/gbrain-home" if "/data/aio" in paths else "/var/lib/gbrain"
+    home = saved_home(paths)
     for _ in range(100):
         raw = docker(
             "exec",
@@ -469,7 +474,108 @@ def wait_for_saved_source(cid, paths, wanted="keyword_only"):
     raise RuntimeError("GBrain saved layout did not settle")
 
 
+def alias_hold(cid, call, home):
+    """A remapped root must remain readable but fenced, without a writer transfer."""
+    status = json.loads(docker("exec", cid, "cat", home + "/.gbrain/aio-status.json"))
+    require(
+        status == {"state": "recovery_required", "source": "default"},
+        "Remapped source did not enter writer recovery",
+    )
+    docker(
+        "exec",
+        cid,
+        "sh",
+        "-ec",
+        """
+        test -L /source/brain && test /source/brain -ef /my-brain || exit 1
+        cd /run/gbrain-aio
+        for flag in ready source path verified scheduled backup-writer.json; do
+            test ! -e "$flag" && test ! -L "$flag" || exit 1
+        done
+        """,
+    )
+    target = {"source_id": "default", "slug": "trial-before"}
+    path = "/my-brain/trial-before.md"
+
+    def read(n):
+        result = call(n, "get_page", **target, include_content=True)
+        require(not result.get("isError"), "Fenced client lost its original page")
+        disk = docker("exec", cid, "cat", path)
+        return (
+            page_revision(result, disk, "first620", "forbidden982"),
+            docker("exec", cid, "sha256sum", path),
+        )
+
+    before = read(2)
+    denied = call(
+        3,
+        "put_page",
+        **target,
+        expected_revision=before[0],
+        request_id=str(uuid.uuid4()),
+        content_origin="tool_output",
+        content="---\ntitle: Alpine record\ntype: note\n---\n\n# Alpine record\n\nforbidden982\n",
+    )
+    error = json.loads(denied["content"][0]["text"])
+    require(
+        denied.get("isError") is True
+        and error.get("write_error", error.get("error")) == "recovery_required"
+        and read(4) == before,
+        "Expected writer refusal without page or file changes",
+    )
+
+
+SAVED_SCOPE = """
+SELECT client_id FROM public.oauth_clients
+WHERE client_name='config-check' AND source_id='default'
+ AND deleted_at IS NULL AND scope='read write' AND source_grant IS NULL
+ AND federated_read=ARRAY[source_id]::text[] AND grant_types=ARRAY['client_credentials']::text[]
+ AND token_endpoint_auth_method='client_secret_post' AND NULLIF(client_secret_hash,'') IS NOT NULL
+ AND (SELECT count(*) FROM public.oauth_clients
+      WHERE client_name='config-check' AND deleted_at IS NULL)=1
+ AND EXISTS (SELECT FROM public.sources WHERE id='default' AND archived IS FALSE
+             AND local_path='/source/brain')
+ AND EXISTS (SELECT FROM public.pages p JOIN public.sources s ON s.id=p.source_id
+             WHERE s.id='secondary' AND s.archived IS FALSE AND s.config->>'federated'='false'
+               AND s.local_path='{home}/secondary'
+               AND p.slug='sealed-note' AND p.deleted_at IS NULL
+               AND p.compiled_truth LIKE '%amberwing463%')
+"""
+
+
+def private_digest(cid, paths):
+    path = saved_home(paths) + "/secondary/sealed-note.md"
+    return docker(
+        "exec",
+        cid,
+        "sh",
+        "-ec",
+        'test "$(realpath "$1")" = "$1" && test -f "$1" && sha256sum "$1"',
+        "_",
+        path,
+    ).split()[0]
+
+
+def saved_client(cid, keys, paths, phase, digest):
+    from gbrain_config import check_secondary, connect, edit_known_page
+
+    require(
+        query(cid, SAVED_SCOPE.format(home=saved_home(paths)), "gbrain") == keys[0],
+        "Missing private page or changed saved source/grant",
+    )
+    call = connect(cid, keys, cert=certificate(paths))
+    home = saved_home(paths)
+    if "/my-brain" in paths:
+        alias_hold(cid, call, home)
+    else:
+        edit_known_page(cid, call, phase, "default")
+    check_secondary(cid, call, home)
+    require(private_digest(cid, paths) == digest, "Private document changed")
+
+
 def gbrain(arch, archive_config=None):
+    from gbrain_config import client, seed_pages
+
     config = image("previous:local" if archive_config is None else archive_config, arch)
     if archive_config is not None:
         require(config == archive_config, "Wrong GBrain archive config")
@@ -514,60 +620,39 @@ def gbrain(arch, archive_config=None):
                 query(
                     cid, "CREATE TABLE fleet_layout AS SELECT 301 AS marker", "gbrain"
                 )
-                docker(
-                    "exec",
-                    cid,
-                    "gosu",
-                    "gbrain",
-                    "sh",
-                    "-ec",
-                    "echo first >/source/brain/first.md",
-                )
-            for number in (1, 2):
+                seed_pages(cid, saved_home(seed))
+                keys = client(cid)
+                digest = private_digest(cid, seed)
+                saved_client(cid, keys, seed, "before", digest)
+            switched = source == "/my-brain"
+            for phase in ("after", "again"):
                 with boot(GBRAIN, config, storage, saved) as cid:
                     require(check(cid) == fingerprint, "Certificate changed")
                     require(
                         query(cid, "SELECT sum(marker) FROM fleet_layout", "gbrain")
-                        == ("301" if number == 1 else "603"),
+                        == ("301" if switched or phase == "after" else "603"),
                         "Lost database write",
                     )
-                    require(
-                        docker(
-                            "exec",
-                            cid,
-                            "gosu",
-                            "gbrain",
-                            "cat",
-                            "/source/brain/first.md",
-                        )
-                        == "first",
-                        "Lost original document",
-                    )
-                    if number == 1:
+                    saved_client(cid, keys, storage, phase, digest)
+                    if not switched and phase == "after":
                         query(cid, "INSERT INTO fleet_layout VALUES (302)", "gbrain")
-                        docker(
-                            "exec",
-                            cid,
-                            "gosu",
-                            "gbrain",
-                            "sh",
-                            "-ec",
-                            "echo second >/source/brain/second.md",
-                        )
-                    else:
-                        require(
-                            docker(
-                                "exec",
-                                cid,
-                                "gosu",
-                                "gbrain",
-                                "cat",
-                                source + "/second.md",
-                            )
-                            == "second",
-                            "Lost new document",
-                        )
-            print("Verified saved mounts", *revisions, flush=True)
+            if switched:
+                # This seed was never registered at /my-brain. Exercise the
+                # original writer again only after restoring its actual path.
+                with boot(GBRAIN, config, seed, saved) as cid:
+                    require(check(cid) == fingerprint, "Certificate changed")
+                    saved_client(cid, keys, seed, "after", digest)
+                print(
+                    "Recovery only. Alias fenced twice. Original MCP writer restored",
+                    *revisions,
+                    flush=True,
+                )
+            else:
+                print(
+                    "Same-image replacements. Original scoped MCP edits verified",
+                    *revisions,
+                    flush=True,
+                )
 
     missing_reservation(config)
 

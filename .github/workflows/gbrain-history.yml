@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: wgross19/gbrain-aio
-          ref: 25c3b33e42f32854807ad340b2a870deda8e9e6c
+          ref: ac938eb151a0f29e3e3a0cd5b8839bceb4697d84
           path: app
           persist-credentials: false
       - name: Isolate public container reads from runner credentials
