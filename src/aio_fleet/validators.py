@@ -401,6 +401,13 @@ BACKUP_SOCKET_AWARE = (
     "e88c3863fe1ef6502c530408d7d7a5f277d1a9b73bb64efd916fbfc6c0b4cc26",
 )
 
+# The stateful GBrain wrapper pairs the scheduler with a boot-specific
+# verification gate. Preserve the old pair only for the prior wrapper.
+BACKUP_GBRAIN_VERIFIED = (
+    "fb40fafb04950294ece939c8396d430a29bcde54",
+    "4269b3d34752e8ddcde914c972b0cf19898e6235c0d5e0b688434fe1c7d42004",
+)
+
 
 def recovery_helper_failures(app: str, path: Path) -> list[str]:
     """Catch mismatched helper pins and the legacy GBrain socket-copy failure."""
@@ -413,6 +420,8 @@ def recovery_helper_failures(app: str, path: Path) -> list[str]:
     allowed = {BACKUP_SOCKET_AWARE}
     if app == "honcho-aio":
         allowed.add(BACKUP_LEGACY)
+    elif (path / "rootfs/usr/local/lib/gbrain_schema.py").is_file():
+        allowed = {BACKUP_GBRAIN_VERIFIED}
     sources = re.findall(
         r"https://raw\.githubusercontent\.com/wgross19/aio-fleet/([a-f0-9]{40})/infra/runtime/backup\.py(?=\s)",
         text,
@@ -421,7 +430,7 @@ def recovery_helper_failures(app: str, path: Path) -> list[str]:
     if (len(sources) != 1 or len(digests) != 1 or
             (sources[0], digests[0]) not in allowed or
             "COPY --from=aio-diagnostics /build/backup.py /usr/local/lib/aio-backup.py" not in text):
-        return [f"{app}: package a reviewed recovery helper and matching checksum. GBrain requires support for live service sockets."]
+        return [f"{app}: package a reviewed recovery helper and matching checksum. GBrain requires the matching live-socket and startup checks."]
     return []
 
 
