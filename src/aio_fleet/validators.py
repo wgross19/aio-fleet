@@ -404,8 +404,8 @@ BACKUP_SOCKET_AWARE = (
 # The stateful GBrain wrapper pairs the scheduler with a boot-specific
 # verification gate. Preserve the old pair only for the prior wrapper.
 BACKUP_GBRAIN_VERIFIED = (
-    "fb40fafb04950294ece939c8396d430a29bcde54",
-    "4269b3d34752e8ddcde914c972b0cf19898e6235c0d5e0b688434fe1c7d42004",
+    "ac0b37cd2a56e56858e422734503bcfbad1cc027",
+    "de0a7bbb4234d651d9d1aedbc7598605ca267572776ac2a5886dc43d32f215f4",
 )
 
 
