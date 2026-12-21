@@ -19,6 +19,7 @@ from aio_fleet import release_retirement as retirement
 from aio_fleet import release_rollback as rollback
 from aio_fleet import release_smoke as smoke
 from aio_fleet.evidence_store import EvidenceStore
+from aio_fleet.field_evidence import GB_RESERVATION
 from aio_fleet.hosted_receipts import positive
 from aio_fleet.journal import transaction
 from aio_fleet.manifest import load_manifest
@@ -281,14 +282,49 @@ def observe(repo, req):
             print("::warning::Legacy publisher drain unverified. Hold cutover.")
 
 
+def migration_pin(req, fleet, run, head, pin):
+    """Bind the release-control approval to one run and one inventory."""
+    return transaction(
+        {
+            "purpose": "gbrain-migration-review-v1",
+            "app": req.app,
+            "reservation": req.key,
+            "report": transaction(req.report),
+            "fleet": fleet,
+            "run": run,
+            "ledger": head,
+            "preflight": pin,
+        }
+    )
+
+
+def migration_gate(stage, req, doc, fleet, run):
+    # guard.gate checks registry-publish and the first-attempt workflow identity.
+    # The additional environment has no credentials exposed in this job.
+    guard.environment(
+        guard.CONTROL,
+        doc["controller"]["environment"],
+        None if stage == "preflight" else run,
+    )
+    if stage in {"stage", "transfer"}:
+        expected = migration_pin(
+            req, fleet, run, os.environ["REVIEWED_HEAD"], os.environ["REVIEWED_PIN"]
+        )
+        if os.getenv("GBRAIN_DECISION") != expected:
+            raise Hold("Missing or changed protected GBrain migration decision")
+
+
 def main(stage):
     req = request(os.environ)
     repo = load_manifest(Path("fleet.yml")).repo(req.app)
     if stage == "preflight" and req.op in OBSERVE:
         observe(repo, req)
         return
+    migration = (
+        req.app == "gbrain-aio" and req.op == "promote" and req.key == GB_RESERVATION
+    )
     if req.op in OBSERVE or stage not in (
-        {"preflight", "stage", "transfer"}
+        {"preflight", "stage", "transfer"} | ({"migration"} if migration else set())
         if req.op == "promote"
         else (
             {"preflight", "rollback"}
@@ -299,9 +335,24 @@ def main(stage):
         raise Hold("Unexpected dispatch stage")
     purpose = "read" if req.op in {"promote", "rollback"} else "control"
     doc, fleet, run = guard.gate(
-        req.app, WORKFLOW, purpose, approved=stage != "preflight"
+        req.app, WORKFLOW, purpose, approved=stage not in {"preflight", "migration"}
     )
+    if migration:
+        migration_gate(stage, req, doc, fleet, run)
     drained(req.app)
+    if stage == "migration":
+        ledger = Ledger(repo)
+        expected = check_approval(ledger, req)
+        if (
+            preflight(ledger, doc, fleet, req) != expected
+            or ledger._remote() != ledger.head
+        ):
+            raise Hold("GBrain migration inventory or ledger changed")
+        decision = migration_pin(req, fleet, run, ledger.head, expected)
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+            print("decision=" + decision, file=out)
+        print("Protected GBrain migration review", decision)
+        return
     if stage == "preflight":
         ledger = Ledger(repo)
         print(json.dumps(summary(ledger, doc), sort_keys=True))

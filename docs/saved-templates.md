@@ -33,7 +33,11 @@ without AIO_APPDATA. When the saved parent reservation is missing, existing
 records must remain readable and a rejected write must leave no row or file.
 Preserve the original reservation and writer state. Never invent a replacement. Test the prior two stable images,
 custom host mappings, credential preservation and recovery independently.
-Hold the stable tag if migration needs manual intervention or proof is missing.
+Hold the stable tag whenever proof is missing. Hold manual migrations except
+for the [protected GBrain .607 procedure](production.md#gbrain-assisted-postgresql-migration)
+on its one reserved AMD64 release. It requires a verified unchanged refusal,
+a separate offline migration, independent matching-image recovery and a
+public warning before approval. It grants no saved-template exemption.
 
 ## FastCRW anonymous storage rehearsal
 

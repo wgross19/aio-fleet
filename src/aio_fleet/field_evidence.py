@@ -109,8 +109,85 @@ def _honcho_recovery(source, arm):
     }
 
 
-def upgrade_plan(app, source, platform):
-    """Pin direct tests and the single reviewed exception for this target CPU."""
+# The origin covers both registries, all historical platforms, the signed PR
+# chain and release state. A different controller run still needs fresh proof.
+GB_OLD = "v0.60.607.0-aio.1"
+GB_OLD_PIN = "sha256:5e0cd5de45f4dfeb5a97ac8c571f619400712a92545164282b733be82177adc8"
+GB_ORIGIN = "sha256:f2d60c819a59f10d5a9ab80508fcf35afa9bedcd728dee5d1ec6ec16643a4cda"
+GB_SOURCE = "bd5f9312db2ed273a76daa7a89af829e81a2ea36"
+GB_RESERVATION = "2294b340bd2dbb8ed61138c9c356bd7879194c7154a9aaeb36486189541eda81"
+GB_PRIOR_CONTROLLER = "cc13b2a2bae4a431fcd8d6e7cf0e2a1cf596b89d"
+GB_CPU = "linux/amd64"
+GB_CHECKS = {
+    "safeguards": (
+        "advisory_published",
+        "unattended_migration_blocked",
+        "arm64_pin_checked",
+        "legacy_paths_preserved",
+        "independent_review",
+    ),
+    "refusal": (
+        "home_writable",
+        "pgdata_owner_verified",
+        "before_migration",
+        "copy_unchanged",
+        "original_unchanged",
+    ),
+    "prepared": (
+        *CONTINUITY,
+        "separate_stopped_copy",
+        "pgdata_only",
+        "inventory_verified",
+        "grants_and_credentials",
+        "documents_graph_vectors",
+        "source_writer_preserved",
+        "original_unchanged",
+    ),
+    "restore": (
+        *CONTINUITY,
+        "independent_backup",
+        "original_owners",
+        "original_schema",
+        "grants_and_credentials",
+        "documents_graph_vectors",
+        "source_writer_preserved",
+    ),
+}
+
+
+def _gbrain_plan(source, platform, subject, upgrades):
+    if (
+        platform != "linux/amd64"
+        or not DIGEST.fullmatch(subject)
+        or subject
+        in {pin for pins in source["history"].values() for pin in pins.values()}
+        or source["state"]["main_sha"] != GB_SOURCE
+        or source["state"]["version"] != "v0.60.862.0-aio.1"
+        or source["history"].get(GB_OLD, {}).get(platform) != GB_OLD_PIN
+        or digest(_canonical(source)) != GB_ORIGIN
+    ):
+        raise Hold("Unreviewed GBrain assisted migration pair")
+    upgrades[GB_OLD] = {
+        "from": GB_OLD_PIN,
+        "assisted": {
+            "mode": "offline-copy-only",
+            "target": subject,
+            "first_observation": None,
+            "postgres": "17",
+            "owner_change": "100:102->997:997",
+            "schema_change": "294->355",
+            "restore_image": GB_OLD_PIN,
+            **{
+                k: dict.fromkeys((*fields, "receipt"))
+                for k, fields in GB_CHECKS.items()
+            },
+        },
+    }
+    upgrades[GB_OLD]["assisted"]["refusal"]["reason"] = None
+
+
+def upgrade_plan(app, source, platform, subject):
+    """Require direct tests except for reviewed platform-specific cases."""
     plan = {
         "upgrades": {
             tag: {
@@ -124,6 +201,11 @@ def upgrade_plan(app, source, platform):
     }
     if app == "honcho-aio" and platform == "linux/arm64":
         _honcho_recovery(source, plan)
+    if app == "gbrain-aio" and (
+        source["state"]["version"] == "v0.60.862.0-aio.1"
+        or source["state"]["main_sha"] == GB_SOURCE
+    ):
+        _gbrain_plan(source, platform, subject, plan["upgrades"])
     return plan
 
 
@@ -184,6 +266,31 @@ def signed(key, doc, signature, namespace=NAMESPACE):
     return fingerprint
 
 
+def assisted_identity(build):
+    """Only a new, independently inspected run for this reservation may qualify."""
+    issuer = build["identity"]
+    fleet = issuer.get("fleet")
+    facts = build.get("facts", {}).get(GB_CPU, {})
+    subject = build["platforms"][GB_CPU]
+    if (
+        build["reservation"] != GB_RESERVATION
+        or build["build_run"] == "50573091108"
+        or not isinstance(fleet, str)
+        or not SHA.fullmatch(fleet)
+        or fleet == GB_PRIOR_CONTROLLER
+        or facts.get("subject") != subject
+        or not DIGEST.fullmatch(str(facts.get("config")))
+        or set(build["platforms"]) != {GB_CPU}
+    ):
+        raise Hold("Assisted migration requires a fresh reserved native build")
+    return {"controller": fleet, "config": facts["config"]}
+
+
+def assisted_decision(doc):
+    """Commit to every field, including the hash of the entire hosted build."""
+    return digest(_canonical({"purpose": "gbrain-offline-607-v1", "report": doc}))
+
+
 def challenge(repo, source, build):
     """The empty form cannot provide any positive evidence."""
     state = source["state"]
@@ -223,7 +330,7 @@ def challenge(repo, source, build):
             raise Hold("Invalid platform subject")
         matrix[platform] = {
             "subject": subject,
-            **upgrade_plan(repo.name, source, platform),
+            **upgrade_plan(repo.name, source, platform, subject),
             "workload": {
                 "records": None,
                 "concurrency": None,
@@ -234,6 +341,9 @@ def challenge(repo, source, build):
                 "receipt": None,
             },
         }
+        exception = matrix[platform]["upgrades"].get(GB_OLD, {}).get("assisted")
+        if exception is not None:
+            exception.update(assisted_identity(build))
         if repo.name != "fastcrw-aio":
             matrix[platform]["stateful"] = {
                 "interrupted_migration": None,
@@ -268,6 +378,71 @@ def _outcome(data, fields):
         str(data.get("receipt"))
     ):
         raise Hold("Independent test failed, skipped or missing its receipt")
+
+
+def check_assisted_plan(plan, row, host, proof, envelope):
+    """Apply the same bound shape and outcomes during rollback escrow replay."""
+    expected = plan["upgrades"].get(GB_OLD, {})
+    if "assisted" not in expected:
+        if any("assisted" in entry for entry in row["upgrades"].values()):
+            raise Hold("Unexpected assisted upgrade")
+        return
+    build = retained_build(proof)
+    doc = proof["attestation"]["document"]
+    if (
+        doc["evidence"] != digest(_canonical(build))
+        or build["platforms"] != envelope["qualification"]["candidate"]
+        or build["index"] != envelope["index"]
+        or doc["index"] != build["index"]
+        or doc["reservation"] != build["reservation"]
+        or doc["build_run"] != build["build_run"]
+        or doc["source"] != GB_SOURCE
+        or build["source"] != GB_SOURCE
+    ):
+        raise Hold("Assisted recovery build identity changed")
+    expected["assisted"].update(assisted_identity(build))
+    _same(plan["upgrades"], row["upgrades"])
+    if row.get("subject") != expected["assisted"]["target"]:
+        raise Hold("Unexpected assisted target")
+    for tag, entry in row["upgrades"].items():
+        if tag != GB_OLD:
+            _outcome(entry, ["upgrade", "rollback"])
+    record = _verify_assisted(row, host)
+    _assisted_dates(record, build, doc)
+    return record
+
+
+def _assisted_dates(record, build, doc, now=None):
+    try:
+        completed = datetime.fromisoformat(build["identity"]["completed"])
+        first = datetime.fromisoformat(record["first_observation"])
+        when = datetime.fromisoformat(doc["measured_at"])
+        end = when if now is None else now
+        valid = (
+            completed.tzinfo
+            and completed <= first <= when <= end
+            and end - first <= timedelta(hours=72)
+        )
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
+        raise Hold("Missing, stale or premature assisted observation")
+
+
+def _verify_assisted(row, host):
+    # _same already requires the exact plan, pins and field sets.
+    record = row["upgrades"][GB_OLD]["assisted"]
+    if record["refusal"]["reason"] != "Check existing database and home ownership":
+        raise Hold("Unexpected GBrain refusal")
+    seen = {host["receipt"], row["workload"]["receipt"], row["stateful"]["receipt"]}
+    seen.update(v["receipt"] for k, v in row["upgrades"].items() if k != GB_OLD)
+    for part, fields in GB_CHECKS.items():
+        result = record[part]
+        _outcome(result, fields)
+        if result["receipt"] in seen:
+            raise Hold("GBrain assisted stages require independent receipts")
+        seen.add(result["receipt"])
+    return record
 
 
 def _verify_recovery(row):
@@ -338,7 +513,8 @@ def measurements(repo, source, build, doc, now, provenance):
     for platform, row in doc["platforms"].items():
         tests = CASES | NATIVE | IMAGE_CASES[repo.name]
         for check in row["upgrades"].values():
-            _outcome(check, ["upgrade", "rollback"])
+            if "assisted" not in check:
+                _outcome(check, ["upgrade", "rollback"])
         workload = row["workload"]
         _outcome(workload, [])
         if (
@@ -376,6 +552,13 @@ def measurements(repo, source, build, doc, now, provenance):
             "tests": dict.fromkeys(sorted(tests), "passed"),
             **provenance,
         }
+        if "assisted" in row["upgrades"].get(GB_OLD, {}):
+            if provenance.get("review") != "registry-publish":
+                raise Hold("Protected review required for assisted migration")
+            record = _verify_assisted(row, host)
+            _assisted_dates(record, build, doc, now)
+            receipts[platform]["assisted"] = record
+            receipts[platform]["decision"] = assisted_decision(doc)
         if "recovery" in row:
             _verify_recovery(row)
             receipts[platform]["recovery"] = row["recovery"]
