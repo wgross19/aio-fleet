@@ -238,6 +238,58 @@ from `v3.3.0-aio.2` need their own receipt. Both AMD64 predecessors still
 require direct upgrade and rollback. The saved-template, Docker Manager,
 stateful and workload checks remain mandatory.
 
+### GBrain assisted PostgreSQL migration
+
+This exception applies only to the reserved v0.60.862.0-aio.1 source
+`bd5f9312db2ed273a76daa7a89af829e81a2ea36` on AMD64. Check
+[the exact reservation and predecessor](../src/aio_fleet/field_evidence.py)
+against the ledger. Stop on any drift. Never retire a source merely to
+refresh a build. Use a newly authorized build from this controller, verify
+both original Actions ZIPs and reconstruct the blank form. The prior run
+50573091108 cannot qualify. A new run needs new evidence even if the image
+bytes match. Keep all private material off GitHub.
+
+Only v0.60.607.0-aio.1 may use the assisted section. Record the earliest
+field observation in `first_observation` and finish in `measured_at` with
+explicit zones. Both must follow build completion. Allow at most 72 hours
+from the first observation to fresh authorization and respect shorter
+artifact lifetimes. Use separate disposable data. Collect four independent
+receipts with the checks specified by the generated form.
+
+1. **Refusal.** Check PostgreSQL 17 schema 294, owner 100:102 and a writable
+   GBrain home independently. On a cold copy confirm the exact ownership
+   refusal before migration and compare the unchanged copy and original.
+   An inaccessible home can give the same error. Stop if the cause is ambiguous.
+2. **Preparation.** On another verified stopped copy change only the verified
+   PostgreSQL subtree to 997:997. Compare inventory, modes, bytes and the
+   untouched original. Reject links, mixed owners and incomplete storage.
+   Verify schema 355, client permissions, document ownership, Git history,
+   credentials, relationships and vectors. Read, edit and reread after recreation.
+3. **Restore.** On independent pre-upgrade storage use the original pinned
+   .607 image, schema and owners in isolation. Repeat continuity checks.
+   Never boot an old image on migrated storage.
+4. **Safeguards.** Independently review the above records, confirm the
+   published warning and verified ARM64 recovery pin, test refusal of unattended
+   migration and verify preserved legacy paths. Obtain separate authorization
+   before public communication. Keep the private review record with the
+   advisory URL, measurements and hashes. A hash alone cannot verify a claim.
+
+Require direct upgrade and recovery for both remaining predecessors. Require
+all saved-template cases in Docker Manager, including an existing matching
+registration for each /my-brain case. Changed-path refusals and simulated
+writer status cannot pass those fields. Earlier schemas 131 and 149 remain
+unsupported. Never generate ownership records or redate evidence.
+
+For this reservation only, compare the preflight inventory, report hash and
+`assisted_decision` against independent observations before approving
+`release-control`. Its read-only job repeats preflight and binds the decision
+to that dispatch, ledger head and reviewed pin. Then separately review
+`registry-publish` below. Both environments require the same owner.
+Independent technical review is a separate obligation. The first claim
+binds the exact inventory and decision in custody. Recovery of a bound
+transfer requires fresh approvals for the identical evidence. Any changed
+report or build must stop. These approvals never authorize another release.
+
 ### Review and promote
 
 For `promote` supply the app, reservation and **qualification** as the completed

@@ -107,9 +107,42 @@ jobs:
           FLEET_EDITOR_KEY: ${{ contains(fromJSON('["source-pr","merge-source","release-pr","merge-release","release","catalog-pr","merge-catalog"]'), inputs.operation) && secrets.AIO_FLEET_APP_PRIVATE_KEY || '' }}
           FLEET_EDITOR_INSTALLATION: ${{ inputs.operation != 'retire' && secrets.AIO_FLEET_APP_INSTALLATION_ID || '' }}
         run: python -P -m aio_fleet.release_dispatch control
-  promote:
+  gbrain-review:
     needs: preflight
-    if: inputs.operation == 'promote' && needs.preflight.outputs.pin != ''
+    if: inputs.operation == 'promote' && inputs.app == 'gbrain-aio' && inputs.reservation == '2294b340bd2dbb8ed61138c9c356bd7879194c7154a9aaeb36486189541eda81' && needs.preflight.outputs.pin != '' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release-control
+    permissions:
+      contents: read
+      actions: read
+    env:
+      REVIEWED_HEAD: ${{ needs.preflight.outputs.head }}
+      REVIEWED_PIN: ${{ needs.preflight.outputs.pin }}
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Recheck the owner-reviewed GBrain migration and release evidence
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -P -m aio_fleet.release_dispatch migration
+  promote:
+    needs: [preflight, gbrain-review]
+    if: >-
+      ( !cancelled() ) && github.run_attempt == 1 && needs.preflight.result == 'success' &&
+      inputs.operation == 'promote' && needs.preflight.outputs.pin != '' &&
+      ((inputs.app == 'gbrain-aio' && inputs.reservation == '2294b340bd2dbb8ed61138c9c356bd7879194c7154a9aaeb36486189541eda81' && needs.gbrain-review.result == 'success' && needs.gbrain-review.outputs.decision != '') ||
+      ((inputs.app != 'gbrain-aio' || inputs.reservation != '2294b340bd2dbb8ed61138c9c356bd7879194c7154a9aaeb36486189541eda81') && needs.gbrain-review.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     environment: registry-publish
@@ -120,6 +153,7 @@ jobs:
     env:
       REVIEWED_HEAD: ${{ needs.preflight.outputs.head }}
       REVIEWED_PIN: ${{ needs.preflight.outputs.pin }}
+      GBRAIN_DECISION: ${{ needs.gbrain-review.outputs.decision }}
     concurrency:
       group: aio-fleet-publish-${{ inputs.app }}
       cancel-in-progress: false

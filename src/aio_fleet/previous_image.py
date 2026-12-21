@@ -13,8 +13,13 @@ from types import SimpleNamespace
 from aio_fleet import registry_transport as registry
 from aio_fleet.archive_audit import MAX_TAR
 from aio_fleet.evidence_store import _canonical
-from aio_fleet.field_evidence import upgrade_plan
+from aio_fleet.field_evidence import (
+    assisted_decision,
+    check_assisted_plan,
+    upgrade_plan,
+)
 from aio_fleet.image_statements import LIMIT
+from aio_fleet.journal import transaction
 from aio_fleet.promotion import Hold, verify
 from aio_fleet.public_release import DIGEST, VERSION
 from aio_fleet.qualified_transfer import digest, hash_file
@@ -238,7 +243,7 @@ def from_bundle(store, envelope, proof, pins, *, output=None):
         raise Hold("Inconsistent previous release history")
     app = envelope["repo"].split("/")[-1]
     for platform, report in evidence.items():
-        plan = upgrade_plan(app, source, platform)
+        plan = upgrade_plan(app, source, platform, expected[platform])
         actual = {tag: row["from"] for tag, row in report["upgrades"].items()}
         required = {tag: row["from"] for tag, row in plan["upgrades"].items()}
         if (
@@ -247,6 +252,28 @@ def from_bundle(store, envelope, proof, pins, *, output=None):
             or ("recovery" in report) != ("recovery" in plan)
         ):
             raise Hold("Inconsistent tested histories")
+        assisted = check_assisted_plan(
+            plan,
+            report,
+            proof["attestation"]["document"].get("docker_man"),
+            proof,
+            envelope,
+        )
+        receipt = envelope["qualification"].get("receipts", {}).get(platform, {})
+        if ("assisted" in receipt) != (assisted is not None) or receipt.get(
+            "assisted"
+        ) != assisted:
+            raise Hold("Inconsistent assisted recovery receipt")
+        if assisted is not None and receipt.get("decision") != assisted_decision(
+            proof["attestation"]["document"]
+        ):
+            raise Hold("Assisted decision changed")
+        if assisted is not None and (
+            receipt.get("review") != "registry-publish"
+            or receipt.get("evidence")
+            != "sha256:" + transaction(proof["attestation"]["document"])
+        ):
+            raise Hold("Assisted review provenance changed")
     return replay(store, previous, dict(pins), [item["history"]], output=output)
 
 

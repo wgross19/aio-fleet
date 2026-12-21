@@ -461,3 +461,328 @@ def test_signed_escrow_restores_the_same_qualified_graph(tmp_path, keys):
     recovered["qualification"]["version"] = "v1.2.4-aio.1"
     with pytest.raises(Hold):
         field.recheck(repo, previous, recovered, observed, key)
+
+
+def assisted(monkeypatch):
+    from aio_fleet.checks import check_external_id
+
+    repo, source, build = setup("gbrain-aio")
+    state = source["state"]
+    state["version"] = build["version"] = "v0.60.862.0-aio.1"
+    sha = field.GB_SOURCE
+    state["main_sha"] = state["merged_check_sha"] = build["source"] = sha
+    state["release_pr"].update(
+        merged_sha=sha,
+        merged_check_sha=sha,
+        merged_external_id=check_external_id(repo, sha=sha, event="push"),
+    )
+    build["platforms"] = {AMD: field.digest(b"fresh-subject")}
+    source["history"] = {
+        field.GB_OLD: {AMD: field.GB_OLD_PIN, ARM: DIGEST},
+        "v0.60.764.0-aio.1": {AMD: DIGEST, ARM: DIGEST},
+        "sha-17b447a07dae69a60b79d58376404eccccb03086": {AMD: DIGEST, ARM: DIGEST},
+    }
+    source["indexes"] = {k: field.digest(k.encode()) for k in source["history"]}
+    source["indexes"]["latest"] = source["indexes"]["v0.60.764.0-aio.1"]
+    source["previous"] = dict.fromkeys(
+        ("dockerhub", "ghcr"), source["indexes"]["latest"]
+    )
+    build["identity"]["fleet"] = "b" * 40
+    build["reservation"] = field.GB_RESERVATION
+    build["facts"] = {
+        AMD: {"subject": build["platforms"][AMD], "config": field.digest(b"config")}
+    }
+    # Only the synthetic origin is substituted. Its hash is fixed before mutations.
+    monkeypatch.setattr(field, "GB_ORIGIN", field.digest(_canonical(source)))
+    doc = filled(repo, source, build)
+    entry = doc["platforms"][AMD]["upgrades"][field.GB_OLD]
+    for key in ("upgrade", "rollback", "receipt"):
+        del entry[key]
+    record = entry["assisted"]
+    for part, keys in field.GB_CHECKS.items():
+        record[part].update(dict.fromkeys(keys, "passed"))
+        record[part]["receipt"] = field.digest(part.encode())
+    record["first_observation"] = NOW.isoformat()
+    record["refusal"]["reason"] = "Check existing database and home ownership"
+    return repo, source, build, doc
+
+
+def test_assisted_replay_and_escrow(monkeypatch):
+    from aio_fleet import previous_image as old
+    from aio_fleet import production_publish as pub
+
+    repo, source, build, doc = assisted(monkeypatch)
+    monkeypatch.setattr(pub, "current_time", lambda: NOW)
+    result = pub.reviewed_state(repo, source, build, doc, recovering=False)
+    assert pub.reviewed_state(repo, source, build, doc, recovering=True) == result
+    assert field.decide(repo, result).action == "stage_dockerhub"
+    row = doc["platforms"][AMD]
+    assert (
+        result["receipts"][AMD]["assisted"] == row["upgrades"][field.GB_OLD]["assisted"]
+    )
+    envelope = {
+        "index": build["index"],
+        "repo": repo.github_repo,
+        "qualification": result,
+        "previous": source["previous"],
+    }
+    proof = {**build, "approved_source": source, "attestation": {"document": doc}}
+    monkeypatch.setattr(old, "replay", lambda *a, **kw: True)
+    assert old.from_bundle(None, envelope, proof, [])
+    changed = deepcopy(envelope)
+    changed["qualification"]["receipts"][AMD]["assisted"]["restore"]["receipt"] = (
+        field.digest(b"other")
+    )
+    with pytest.raises(Hold, match="Inconsistent assisted recovery receipt"):
+        old.from_bundle(None, changed, proof, [])
+    del changed["qualification"]["receipts"][AMD]["assisted"]
+    with pytest.raises(Hold, match="Inconsistent assisted recovery receipt"):
+        old.from_bundle(None, changed, proof, [])
+    altered = deepcopy(proof)
+    altered["attestation"]["document"]["platforms"][AMD]["upgrades"][field.GB_OLD][
+        "assisted"
+    ]["prepared"]["receipt"] = field.digest(b"other")
+    with pytest.raises(Hold, match="Inconsistent assisted recovery receipt"):
+        old.from_bundle(None, envelope, altered, [])
+    del row["upgrades"][field.GB_OLD]["assisted"]
+    with pytest.raises(Hold):
+        old.from_bundle(None, envelope, proof, [])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "main_sha",
+        "version",
+        "manifest",
+        "history",
+        "alias",
+        "removed",
+        "platform",
+        "subject",
+    ],
+)
+def test_assisted_identity_drift(monkeypatch, fault):
+    _, source, _, _ = assisted(monkeypatch)
+    platform, subject = AMD, field.digest(b"fresh-subject")
+    if fault in ("main_sha", "version"):
+        source["state"][fault] = "other"
+    elif fault == "manifest":
+        source["history"][field.GB_OLD][AMD] = DIGEST
+    elif fault == "history":
+        source["history"][field.GB_OLD][ARM] = field.GB_OLD_PIN
+    elif fault == "alias":
+        source["history"]["old"] = source["history"].pop(field.GB_OLD)
+    elif fault == "removed":
+        del source["history"][field.GB_OLD]
+    elif fault == "platform":
+        platform = ARM
+    else:
+        subject = DIGEST
+    with pytest.raises(Hold):
+        field.upgrade_plan("gbrain-aio", source, platform, subject)
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("refusal.reason", "timeout"),
+        ("refusal.receipt", "garbage"),
+        ("prepared.receipt", field.digest(b"refusal")),
+        ("restore.receipt", DIGEST),
+        ("restore_image", DIGEST),
+        ("schema_change", "294->356"),
+        ("owner_change", "0:0->997:997"),
+        ("postgres", 17),
+        ("mode", "automatic"),
+        *(
+            (stage + "." + name, "failed")
+            for stage, names in field.GB_CHECKS.items()
+            for name in names
+        ),
+    ],
+)
+def test_assisted_evidence_rejections(monkeypatch, path, value):
+    repo, source, build, doc = assisted(monkeypatch)
+    node = doc["platforms"][AMD]["upgrades"][field.GB_OLD]["assisted"]
+    parts = path.split(".")
+    for k in parts[:-1]:
+        node = node[k]
+    node[parts[-1]] = value
+    with pytest.raises(Hold):
+        field.measurements(
+            repo, source, build, doc, NOW, {"review": "registry-publish"}
+        )
+
+
+def test_no_direct_substitution(monkeypatch):
+    repo, source, build, doc = assisted(monkeypatch)
+    row = doc["platforms"][AMD]["upgrades"]
+    for tag in row:
+        bad = deepcopy(doc)
+        check = bad["platforms"][AMD]["upgrades"][tag]
+        if tag == field.GB_OLD:
+            del check["assisted"]
+            check.update(upgrade="passed", rollback="passed", receipt=DIGEST)
+        else:
+            check["rollback"] = "failed"
+        with pytest.raises(Hold):
+            field.measurements(
+                repo, source, build, bad, NOW, {"review": "registry-publish"}
+            )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "reservation",
+        "old-run",
+        "prior-controller",
+        "config",
+        "subject",
+        "controller",
+        "altered-evidence",
+        "signature-route",
+        "expired-first",
+        "future-first",
+        "no-first",
+        "timezone",
+        "before-build",
+        "other-run",
+    ],
+)
+def test_assisted_bound_decision(monkeypatch, fault):
+    repo, source, build, doc = assisted(monkeypatch)
+    provenance = {"review": "registry-publish"}
+    when = NOW
+    item = doc["platforms"][AMD]["upgrades"][field.GB_OLD]["assisted"]
+    if fault == "reservation":
+        build["reservation"] = doc["reservation"] = "c" * 64
+    elif fault == "old-run":
+        build["identity"]["id"] = 50573091108
+        build["build_run"] = doc["build_run"] = "50573091108"
+    elif fault == "prior-controller":
+        build["identity"]["fleet"] = field.GB_PRIOR_CONTROLLER
+    elif fault == "config":
+        build["facts"][AMD]["config"] = DIGEST
+    elif fault == "subject":
+        build["platforms"][AMD] = build["facts"][AMD]["subject"] = field.digest(b"new")
+    elif fault == "controller":
+        build["identity"]["fleet"] = "d" * 40
+    elif fault == "altered-evidence":
+        doc["evidence"] = DIGEST
+    elif fault == "signature-route":
+        provenance = {"attestor": "fixture"}
+    elif fault == "expired-first":
+        item["first_observation"] = (NOW - timedelta(minutes=30)).isoformat()
+        when += timedelta(hours=72)
+    elif fault == "future-first":
+        item["first_observation"] = (NOW + timedelta(seconds=1)).isoformat()
+    elif fault == "no-first":
+        item["first_observation"] = None
+    elif fault == "timezone":
+        item["first_observation"] = NOW.replace(tzinfo=None).isoformat()
+    elif fault == "before-build":
+        item["first_observation"] = (NOW - timedelta(hours=2)).isoformat()
+    else:
+        build["identity"]["id"] = 43
+        build["build_run"] = "43"
+    with pytest.raises(Hold):
+        field.measurements(repo, source, build, doc, when, provenance)
+
+
+def test_assisted_exact_rebuild_and_decision(monkeypatch):
+    from aio_fleet import previous_image as old
+    from aio_fleet import production_publish as pub
+
+    repo, source, build, doc = assisted(monkeypatch)
+    monkeypatch.setattr(pub, "current_time", lambda: NOW)
+    state = pub.reviewed_state(repo, source, build, doc, recovering=False)
+    digest = state["receipts"][AMD]["decision"]
+    assert digest == field.assisted_decision(doc)
+    proof = {**build, "approved_source": source, "attestation": {"document": doc}}
+    envelope = {
+        "index": build["index"],
+        "repo": repo.github_repo,
+        "qualification": state,
+        "previous": source["previous"],
+    }
+    monkeypatch.setattr(old, "replay", lambda *a, **kw: True)
+    for key in ["config", "decision", "peer"]:
+        changed = deepcopy(proof)
+        other = deepcopy(envelope)
+        if key == "config":
+            changed["facts"][AMD]["config"] = DIGEST
+        elif key == "decision":
+            other["qualification"]["receipts"][AMD]["decision"] = DIGEST
+        else:
+            changed["attestation"]["document"]["docker_man"]["receipt"] = field.digest(
+                b"replacement"
+            )
+        with pytest.raises(Hold):
+            old.from_bundle(None, other, changed, [])
+    fresh = deepcopy(build)
+    fresh["platforms"][AMD] = fresh["facts"][AMD]["subject"] = field.digest(b"rebuild")
+    blank = field.challenge(repo, source, fresh)
+    assert (
+        blank["platforms"][AMD]["upgrades"][field.GB_OLD]["assisted"]["target"]
+        == fresh["platforms"][AMD]
+    )
+    assert blank["evidence"] != doc["evidence"]
+    with pytest.raises(Hold):
+        pub.reviewed_state(repo, source, fresh, doc, recovering=False)
+
+
+@pytest.mark.parametrize("fault", ["review", "evidence", "expired", "missing", "naive"])
+def test_assisted_escrow_checks_provenance(monkeypatch, fault):
+    from aio_fleet import previous_image as old
+    from aio_fleet import production_publish as pub
+    from aio_fleet.journal import transaction
+
+    repo, source, build, doc = assisted(monkeypatch)
+    monkeypatch.setattr(pub, "current_time", lambda: NOW)
+    state = pub.reviewed_state(repo, source, build, doc, recovering=False)
+    proof = {**build, "approved_source": source, "attestation": {"document": doc}}
+    envelope = {
+        "index": build["index"],
+        "repo": repo.github_repo,
+        "qualification": state,
+        "previous": source["previous"],
+    }
+    receipt = state["receipts"][AMD]
+    if fault in {"review", "evidence"}:
+        del receipt[fault]
+    else:
+        record = doc["platforms"][AMD]["upgrades"][field.GB_OLD]["assisted"]
+        record["first_observation"] = {
+            "expired": (NOW - timedelta(days=5)).isoformat(),
+            "missing": None,
+            "naive": NOW.replace(tzinfo=None).isoformat(),
+        }[fault]
+        receipt["decision"] = field.assisted_decision(doc)
+        receipt["evidence"] = "sha256:" + transaction(doc)
+    monkeypatch.setattr(old, "replay", lambda *a, **kw: pytest.fail("unsafe replay"))
+    with pytest.raises(Hold):
+        old.from_bundle(None, envelope, proof, [])
+
+
+def test_assisted_lease_renews_both_approvals(monkeypatch):
+    from aio_fleet import production_publish as pub
+
+    repo, _, _, _ = assisted(monkeypatch)
+    policy = {"controller": {"environment": 77}}
+    auth = pub.MigrationAuthority(repo, "read", policy, "a" * 40, 123)
+    seen = []
+    monkeypatch.setattr(pub.control, "gate", lambda *a, **kw: (policy, "a" * 40, 123))
+
+    def check(*args):
+        assert args == ("release-control", 77, 123)
+        if seen:
+            raise Hold("review revoked")
+        seen.append(args)
+
+    monkeypatch.setattr(pub.guard, "environment", check)
+    auth.full()
+    auth.checked -= 31
+    with pytest.raises(Hold, match="review revoked"):
+        auth()

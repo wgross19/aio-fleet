@@ -49,7 +49,7 @@ def test_permissions_and_input_contract():
     assert set(ops["options"]) == rd.OBSERVE | rd.VERSIONED | rc.PREPARE
     assert doc["permissions"] == {"actions": "read", "contents": "read"}
     jobs = doc["jobs"]
-    assert set(jobs) == {"preflight", "control", "promote", "rollback"}
+    assert set(jobs) == {"preflight", "control", "promote", "rollback", "gbrain-review"}
     assert "inputs.operation != 'rollback'" in jobs["control"]["if"]
     assert "inputs.operation == 'rollback'" in jobs["rollback"]["if"]
     assert jobs["rollback"]["permissions"] == {
@@ -69,7 +69,10 @@ def test_permissions_and_input_contract():
         ("rollback", "registry-publish"),
     ):
         job = jobs[name]
-        assert job["environment"] == role and job["needs"] == "preflight"
+        assert job["environment"] == role
+        assert job["needs"] == (
+            ["preflight", "gbrain-review"] if name == "promote" else "preflight"
+        )
         assert job["concurrency"] == {
             "group": "aio-fleet-publish-$" + "{{ inputs.app }}",
             "queue": "max",
@@ -394,3 +397,130 @@ def test_observing_legacy_does_not_clear_or_require_a_drained_queue(
     rd.observe(repo, rd.request(inputs("status")))
     text = capsys.readouterr().out
     assert "Hold cutover" in text and "internal state" not in text
+
+
+def test_gbrain_protected_job():
+    jobs = yaml.safe_load((ROOT / rd.WORKFLOW).read_text())["jobs"]
+    review = jobs["gbrain-review"]
+    assert review["environment"] == "release-control"
+    assert review["needs"] == "preflight"
+    assert review["permissions"] == {"contents": "read", "actions": "read"}
+    assert "secrets." not in str(review)
+    assert "inputs.operation == 'promote' && inputs.app == 'gbrain-aio'" in review["if"]
+    assert (
+        review["steps"][-1]["run"]
+        == "python -P -m aio_fleet.release_dispatch migration"
+    )
+    assert review["outputs"] == {"decision": "${{ steps.plan.outputs.decision }}"}
+    assert review["env"] == {
+        k: jobs["promote"]["env"][k] for k in ("REVIEWED_HEAD", "REVIEWED_PIN")
+    }
+    assert (
+        jobs["promote"]["env"]["GBRAIN_DECISION"]
+        == "${{ needs.gbrain-review.outputs.decision }}"
+    )
+    condition = jobs["promote"]["if"]
+    for clause in (
+        "github.run_attempt == 1",
+        "!cancelled()",
+        "needs.preflight.result == 'success'",
+        f"inputs.app == 'gbrain-aio' && inputs.reservation == '{rd.GB_RESERVATION}' && needs.gbrain-review.result == 'success' && needs.gbrain-review.outputs.decision != ''",
+        f"(inputs.app != 'gbrain-aio' || inputs.reservation != '{rd.GB_RESERVATION}') && needs.gbrain-review.result == 'skipped'",
+    ):
+        assert clause in condition
+
+
+def migration_fixture(monkeypatch, tmp_path):
+    values = dict(
+        inputs("promote"),
+        APP="gbrain-aio",
+        RESERVATION=rd.GB_RESERVATION,
+        QUALIFICATION=json.dumps(
+            {"build_run": "123", "reservation": rd.GB_RESERVATION}
+        ),
+        REVIEWED_HEAD=BASE,
+        REVIEWED_PIN=KEY,
+        GITHUB_OUTPUT=str(tmp_path / "output"),
+    )
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("GBRAIN_DECISION", raising=False)
+    calls = []
+
+    def gate(app, workflow, purpose, *, approved):
+        assert (app, workflow, purpose) == ("gbrain-aio", rd.WORKFLOW, "read")
+        calls.append(("registry", approved))
+        return {"controller": {"environment": 42}}, FLEET, 88
+
+    monkeypatch.setattr(rd.guard, "gate", gate)
+    monkeypatch.setattr(
+        rd.guard,
+        "environment",
+        lambda name, identifier, run: calls.append((name, identifier, run)),
+    )
+    monkeypatch.setattr(rd, "drained", lambda app: None)
+    monkeypatch.setattr(
+        rd,
+        "Ledger",
+        lambda repo: SimpleNamespace(head=BASE, data={}, _remote=lambda: BASE),
+    )
+    monkeypatch.setattr(rd, "preflight", lambda *args: KEY)
+    monkeypatch.setattr(
+        rd.api, "ledger_access", lambda *args: pytest.fail("unexpected write access")
+    )
+    monkeypatch.setattr(rd, "store", lambda: pytest.fail("unexpected stage"))
+    return calls
+
+
+def test_gbrain_readonly_review(monkeypatch, tmp_path):
+    calls = migration_fixture(monkeypatch, tmp_path)
+    rd.main("migration")
+    assert calls == [("registry", False), ("release-control", 42, 88)]
+    req = rd.request(rd.os.environ)
+    expected = rd.migration_pin(req, FLEET, 88, BASE, KEY)
+    assert (tmp_path / "output").read_text() == f"decision={expected}\n"
+    monkeypatch.setenv("GBRAIN_DECISION", expected)
+    for stage in ("stage", "transfer"):
+        rd.migration_gate(stage, req, {"controller": {"environment": 42}}, FLEET, 88)
+        assert calls[-1] == ("release-control", 42, 88)
+    monkeypatch.setattr(rd, "preflight", lambda *args: "a" * 64)
+    with pytest.raises(Hold, match="inventory or ledger changed"):
+        rd.main("migration")
+    assert (tmp_path / "output").read_text() == f"decision={expected}\n"
+
+
+@pytest.mark.parametrize("app", ["honcho-aio", "fastcrw-aio"])
+def test_review_unavailable_elsewhere(monkeypatch, tmp_path, app):
+    calls = migration_fixture(monkeypatch, tmp_path)
+    monkeypatch.setenv("APP", app)
+    with pytest.raises(Hold, match="dispatch stage"):
+        rd.main("migration")
+    assert not calls
+
+
+@pytest.mark.parametrize("stage", ["stage", "transfer"])
+@pytest.mark.parametrize(
+    "fault", ["missing", "run", "ledger", "fleet", "pin", "report", "key"]
+)
+def test_missing_or_reused_decision(monkeypatch, tmp_path, stage, fault):
+    calls = migration_fixture(monkeypatch, tmp_path)
+    if fault != "missing":
+        env = dict(rd.os.environ)
+        if fault == "report":
+            env["QUALIFICATION"] = env["QUALIFICATION"].replace("123", "124")
+        if fault == "key":
+            env["RESERVATION"] = "e" * 64
+            env["QUALIFICATION"] = env["QUALIFICATION"].replace(
+                rd.GB_RESERVATION, env["RESERVATION"]
+            )
+        stale = rd.migration_pin(
+            rd.request(env),
+            "f" * 40 if fault == "fleet" else FLEET,
+            89 if fault == "run" else 88,
+            "f" * 40 if fault == "ledger" else BASE,
+            "f" * 64 if fault == "pin" else KEY,
+        )
+        monkeypatch.setenv("GBRAIN_DECISION", stale)
+    with pytest.raises(Hold, match="protected GBrain migration decision"):
+        rd.main(stage)
+    assert calls == [("registry", True), ("release-control", 42, 88)]

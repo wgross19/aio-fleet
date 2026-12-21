@@ -9,6 +9,7 @@ from aio_fleet import field_evidence as field
 from aio_fleet import previous_image, release_bundle
 from aio_fleet import release_chain as chain
 from aio_fleet import release_controller as control
+from aio_fleet import release_gate as guard
 from aio_fleet import release_origin as origin
 from aio_fleet import sealed_transfer as transfer
 from aio_fleet.hosted_receipts import positive
@@ -146,6 +147,9 @@ def receipt(store, ledger, policy, fleet, key, report):
         "proof": data["proof"],
         "envelope": data["envelope"],
     }
+    decision = state.get("receipts", {}).get(field.GB_CPU, {}).get("decision")
+    if decision is not None:
+        row["assisted_decision"] = decision
     check_records(ledger, row)
     store.bind(f"production-{repo.name}-{key}", *envelope)
     store.bind(f"approval-{repo.name}-{key}", *store.receipt(row))
@@ -195,12 +199,24 @@ def verify_local(store, repo, key, source, policy, row, report, *, recovering):
         raise Hold("Staged content differs from the authorized inventory")
     state = reviewed_state(repo, source, build, report, recovering=recovering)
     if (
-        transaction(state) != transaction(envelope["qualification"])
+        row.get("assisted_decision")
+        != state.get("receipts", {}).get(field.GB_CPU, {}).get("decision")
+        or transaction(state) != transaction(envelope["qualification"])
         or source["previous"] != envelope["previous"]
         or build["size"] != envelope["size"]
     ):
         raise Hold("Unqualified inventory")
     return {"custody": row, "state": state, "index": envelope["index"]}
+
+
+class MigrationAuthority(control.Authority):
+    """Renew both protected reviews throughout this one promotion."""
+
+    def full(self):
+        guard.environment(
+            guard.CONTROL, self.policy["controller"]["environment"], self.run
+        )
+        super().full()
 
 
 def grants(repo):
@@ -228,9 +244,12 @@ def publish(ledger, policy, fleet, run, key, report, recover, expected, store):
     if prior is not None and transaction(prior) != transaction(build):
         raise Hold("Bound qualification changed")
     check_live(repo, row)
-    live = control.Authority(
-        repo, "read", policy, fleet, run, source["state"]["main_sha"]
+    authority = (
+        MigrationAuthority
+        if repo.name == "gbrain-aio" and key == field.GB_RESERVATION
+        else control.Authority
     )
+    live = authority(repo, "read", policy, fleet, run, source["state"]["main_sha"])
     live.full()
     if "build" not in ledger.data["active"]["records"]:
         # A changed source must not consume the one-time build slot.
