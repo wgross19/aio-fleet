@@ -16,8 +16,8 @@ def replay(monkeypatch):
 
 
 def test_contiguous_checkpoints(replay):
-    assert replay.TARGETS == (350, 351, 354, 355)
-    assert list(replay.PENDING) == list(range(344, 356))
+    assert replay.TARGETS == (350, 351, 354, 355, 358)
+    assert list(replay.PENDING) == list(range(344, 359))
     for v in replay.PENDING:
         assert f"'{v}'" in replay.INSTRUMENT
         assert replay.marker(v) == ["--tmpfs", f"/fleet-stamp-{v}:ro"]
@@ -284,6 +284,9 @@ fresh_copy() { echo "$1"; }
         (355, None),
         (355, "advanced"),
         (355, "marker"),
+        (358, None),
+        (358, "advanced"),
+        (358, "marker"),
         (356, "unknown"),
     ],
 )
@@ -347,7 +350,7 @@ def test_interrupted_archive_never_reuses_a_failed_copy(
         ]
 
 
-@pytest.mark.parametrize("revision", [343, 356, "344", 344.0, None])
+@pytest.mark.parametrize("revision", [343, 359, "344", 344.0, None])
 def test_invalid_target(replay, revision):
     with pytest.raises(RuntimeError, match="checkpoint"):
         replay.witness(revision)
@@ -376,7 +379,7 @@ def test_kill_only_on_specific_witness(replay, monkeypatch, hit):
 
 
 @pytest.mark.parametrize("bad", [None, 0, 1, 2, 3, 4, 5])
-@pytest.mark.parametrize("version", [343, 350, 351, 354, 355])
+@pytest.mark.parametrize("version", [343, 350, 351, 354, 355, 358])
 def test_missing_index_table_or_leftover_trigger(replay, monkeypatch, bad, version):
     rows = [
         str(version),
@@ -384,7 +387,8 @@ def test_missing_index_table_or_leftover_trigger(replay, monkeypatch, bad, versi
         "0",
         "t" if version >= 351 else "f",
         *(["3", "t"] if version >= 354 else ["t"]),
-        *(["t"] if version == 355 else []),
+        *(["t"] if version >= 355 else []),
+        *(["t"] * 3 if version >= 358 else []),
     ]
     if bad is not None:
         rows[bad] = {"t": "f", "f": "t", "3": "2"}.get(rows[bad], "1")
@@ -561,6 +565,11 @@ def test_trial_permissions():
             "schema": 355,
             "commit": "0ea2ef9700f1f7451ae6262267ceeb5c8fba7656",
         },
+        {
+            "version": "v0.60.873.0",
+            "schema": 358,
+            "commit": "90bae465609f05fedd7cfbed23b8727c5342cd04",
+        },
     ]
     assert "matrix.fixture.version" in job["name"]
     assert all(
@@ -590,13 +599,13 @@ def test_clock_is_read_only_after_recreation(replay, monkeypatch, result):
     assert calls == [replay.READ_CLOCK]
 
 
-@pytest.mark.parametrize("target", [349, 352, 353, 356, 354.0, "350", None])
+@pytest.mark.parametrize("target", [349, 352, 353, 356, 357, 359, 354.0, "350", None])
 def test_unknown_target_refused_before_boot(replay, target):
     with pytest.raises(RuntimeError, match="Invalid schema"):
         replay.trial("amd64", None, target)
 
 
-@pytest.mark.parametrize("target", [350, 351, 354, 355])
+@pytest.mark.parametrize("target", [350, 351, 354, 355, 358])
 def test_replay_keeps_rollback_and_original_off_new_image(replay, monkeypatch, target):
     events = Mock()
     for name in (
@@ -683,3 +692,35 @@ def test_replay_keeps_rollback_and_original_off_new_image(replay, monkeypatch, t
         call("rollback", 343),
         call("original", 343),
     ]
+
+
+@pytest.mark.parametrize(
+    "index, reason",
+    [(0, "receipt acknowledgments"), (1, "continuity ledger"), (2, "derived coverage")],
+)
+@pytest.mark.parametrize("bad", ["f", "", "t\nf", "1"])
+def test_durable_schema_failures_stop_replay(replay, monkeypatch, index, reason, bad):
+    checks = [replay.ACKNOWLEDGMENTS, replay.CONTINUITY, replay.DERIVED_COVERAGE]
+    results = iter(["358", "6", "6", "0", "t", "3", "t", "t", *(["t"] * index), bad])
+    calls = []
+
+    def query(cid, sql, db):
+        assert (cid, db) == ("fixture", "gbrain")
+        calls.append(sql)
+        return next(results)
+
+    monkeypatch.setattr(replay, "query", query)
+    monkeypatch.setattr(replay, "projection_preview", lambda _: None)
+    with pytest.raises(RuntimeError, match=reason):
+        replay.verify("fixture", 358, named=True)
+    assert calls[7:] == [replay.EPISODES, *checks[: index + 1]]
+    assert "acknowledged_revision IS NOT NULL" in checks[0]
+    assert "indisunique" in checks[1] and "acl.grantee=0" in checks[1]
+    for marker in (
+        "convalidated",
+        "indisvalid AND indisready AND indislive",
+        "page_extraction_state_due_idx",
+        "page_extraction_state_authority_req_idx",
+        "derived.facts_durable_since_at",
+    ):
+        assert marker in checks[2]

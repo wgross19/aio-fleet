@@ -17,6 +17,9 @@ from stateful import (
     copy_restore,
     diagnostics,
     docker,
+)
+from stateful import gbrain_refusal as refusal
+from stateful import (
     gcli,
     require,
     seed_brain,
@@ -26,10 +29,9 @@ from stateful import (
     wait_for_snapshot_source,
     wait_for_snapshot_storage,
 )
-from stateful import gbrain_refusal as refusal
 
 OLD = 343
-TARGETS = (350, 351, 354, 355)
+TARGETS = (350, 351, 354, 355, 358)
 NEW = max(TARGETS)
 PENDING = range(OLD + 1, NEW + 1)
 VERSION = "SELECT value FROM public.config WHERE key='version'"
@@ -165,6 +167,79 @@ AND NOT EXISTS (SELECT FROM public.episode_enrollments)
 AND NOT EXISTS (SELECT FROM public.episode_source_cleanup_claims)
 AND NOT EXISTS (SELECT FROM public.episode_replay_seals)
 AND NOT EXISTS (SELECT FROM public.episode_evidence)
+"""
+
+# A replay must not infer an owner acknowledgment or create an intent.
+ACKNOWLEDGMENTS = """
+SELECT 3 = (
+ SELECT count(*) FROM pg_attribute
+ WHERE attrelid='public.write_gate_receipts'::regclass
+ AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
+ AND ((attname='acknowledged_at' AND atttypid='timestamptz'::regtype)
+   OR (attname IN ('acknowledged_by','acknowledged_revision') AND atttypid='text'::regtype))
+)
+AND NOT EXISTS (
+ SELECT FROM public.write_gate_receipts
+ WHERE acknowledged_at IS NOT NULL OR acknowledged_by IS NOT NULL OR acknowledged_revision IS NOT NULL
+)
+"""
+CONTINUITY = """
+SELECT 3 = (
+ SELECT count(*) FROM pg_class t
+ WHERE t.relnamespace='public'::regnamespace AND t.relkind='r'
+ AND t.relname IN ('tasks','task_corrections','action_intents')
+ AND NOT EXISTS (
+   SELECT FROM aclexplode(COALESCE(t.relacl, acldefault('r',t.relowner))) acl
+   WHERE acl.grantee=0
+ )
+)
+AND 2 = (
+ SELECT count(DISTINCT conrelid) FROM pg_constraint
+ WHERE conrelid IN ('public.task_corrections'::regclass,'public.action_intents'::regclass)
+ AND contype='f' AND confrelid='public.tasks'::regclass AND confdeltype='c' AND convalidated
+)
+AND EXISTS (
+ SELECT FROM pg_index WHERE indrelid='public.action_intents'::regclass
+ AND indexrelid='public.idx_action_intents_active_effect_slot'::regclass
+ AND indisvalid AND indisready AND indislive AND indisunique
+ AND pg_get_indexdef(indexrelid) LIKE '%(owner_id, task_id, effect_slot)%'
+ AND pg_get_expr(indpred, indrelid) LIKE '%approved%claiming%confirmed%uncertain_reconciling%'
+)
+AND NOT EXISTS (SELECT FROM public.tasks)
+AND NOT EXISTS (SELECT FROM public.task_corrections)
+AND NOT EXISTS (SELECT FROM public.action_intents)
+"""
+# v358 creates both partial indexes concurrently, outside the version transaction.
+DERIVED_COVERAGE = """
+SELECT 21 = (
+ SELECT count(*) FROM pg_attribute
+ WHERE attrelid='public.page_extraction_state'::regclass AND NOT attisdropped
+ AND attname IN ('covered_revision','covered_extractable_hash','policy_hash','lineage_hash',
+ 'outcome','first_pending_at','last_attempted_revision','last_attempted_at','next_retry_at',
+ 'consecutive_failures','failure_budget_spent','last_error_code','authority_request_id',
+ 'write_policy','in_flight_attempt_id','in_flight_owner','in_flight_lease_expires_at',
+ 'dispatched_at','in_flight_idempotency_key','provider_batch_ref','watermark_updated_at')
+)
+AND 2 = (
+ SELECT count(*) FROM pg_constraint
+ WHERE conrelid='public.page_extraction_state'::regclass AND contype='c' AND convalidated
+ AND ((conname='page_extraction_state_pipeline_check'
+       AND pg_get_constraintdef(oid) LIKE '%facts_backstop%embeddings%dream_summary%')
+   OR (conname='page_extraction_state_outcome_check'
+       AND pg_get_constraintdef(oid) LIKE '%deferred%covered_populated%ambiguous_held%'))
+)
+AND 2 = (
+ SELECT count(*) FROM pg_index
+ WHERE indrelid='public.page_extraction_state'::regclass AND indisvalid AND indisready AND indislive
+ AND ((indexrelid='public.page_extraction_state_due_idx'::regclass
+       AND pg_get_indexdef(indexrelid) LIKE '%(pipeline, first_pending_at, last_attempted_at)%'
+       AND pg_get_expr(indpred, indrelid) LIKE '%pending%deferred%failed%uncertain_reconciling%')
+   OR (indexrelid='public.page_extraction_state_authority_req_idx'::regclass
+       AND pg_get_indexdef(indexrelid) LIKE '%(authority_request_id)%'
+       AND pg_get_expr(indpred, indrelid) LIKE '%authority_request_id IS NOT NULL%'))
+)
+AND EXISTS (SELECT FROM public.config WHERE key='derived.facts_durable_since_at'
+            AND isfinite(value::timestamptz))
 """
 
 # A cold copy of a cleanly stopped generated predecessor is the rollback
@@ -482,6 +557,14 @@ def verify(cid, version, *, named=False):
             query(cid, EPISODES, "gbrain") == "t",
             "Unexpected episode schema or enrollment",
         )
+
+    if version >= 358:
+        for sql, name in (
+            (ACKNOWLEDGMENTS, "receipt acknowledgments"),
+            (CONTINUITY, "continuity ledger"),
+            (DERIVED_COVERAGE, "derived coverage"),
+        ):
+            require(query(cid, sql, "gbrain") == "t", f"Unexpected {name}")
 
 
 def projection_preview(cid):
