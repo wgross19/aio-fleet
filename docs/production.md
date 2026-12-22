@@ -240,8 +240,8 @@ stateful and workload checks remain mandatory.
 
 ### GBrain assisted PostgreSQL migration
 
-This exception applies only to the reserved v0.60.862.0-aio.1 source
-`bd5f9312db2ed273a76daa7a89af829e81a2ea36` on AMD64. Check
+This exception applies only to the reserved v0.60.873.0-aio.1 source
+`a75b5c9d38eadcad73822996de2c7ab906cf12bc` on AMD64. Check
 [the exact reservation and predecessor](../src/aio_fleet/field_evidence.py)
 against the ledger. Stop on any drift. Never retire a source merely to
 refresh a build. Use a newly authorized build from this controller, verify
@@ -263,7 +263,7 @@ receipts with the checks specified by the generated form.
 2. **Preparation.** On another verified stopped copy change only the verified
    PostgreSQL subtree to 997:997. Compare inventory, modes, bytes and the
    untouched original. Reject links, mixed owners and incomplete storage.
-   Verify schema 355, client permissions, document ownership, Git history,
+   Verify schema 358, client permissions, document ownership, Git history,
    credentials, relationships and vectors. Read, edit and reread after recreation.
 3. **Restore.** On independent pre-upgrade storage use the original pinned
    .607 image, schema and owners in isolation. Repeat continuity checks.
