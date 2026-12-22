@@ -113,9 +113,9 @@ def _honcho_recovery(source, arm):
 # chain and release state. A different controller run still needs fresh proof.
 GB_OLD = "v0.60.607.0-aio.1"
 GB_OLD_PIN = "sha256:5e0cd5de45f4dfeb5a97ac8c571f619400712a92545164282b733be82177adc8"
-GB_ORIGIN = "sha256:f2d60c819a59f10d5a9ab80508fcf35afa9bedcd728dee5d1ec6ec16643a4cda"
-GB_SOURCE = "bd5f9312db2ed273a76daa7a89af829e81a2ea36"
-GB_RESERVATION = "2294b340bd2dbb8ed61138c9c356bd7879194c7154a9aaeb36486189541eda81"
+GB_ORIGIN = "sha256:443baccab04bd8709d1470d997088e19324f415260820e1d4f5e3ca4021206bb"
+GB_SOURCE = "a75b5c9d38eadcad73822996de2c7ab906cf12bc"
+GB_RESERVATION = "46084abd69e9dff906edc517fb4ae944dd42f4c0a897dd1db0bb62748295c2d1"
 GB_PRIOR_CONTROLLER = "cc13b2a2bae4a431fcd8d6e7cf0e2a1cf596b89d"
 GB_CPU = "linux/amd64"
 GB_CHECKS = {
@@ -162,7 +162,7 @@ def _gbrain_plan(source, platform, subject, upgrades):
         or subject
         in {pin for pins in source["history"].values() for pin in pins.values()}
         or source["state"]["main_sha"] != GB_SOURCE
-        or source["state"]["version"] != "v0.60.862.0-aio.1"
+        or source["state"]["version"] != "v0.60.873.0-aio.1"
         or source["history"].get(GB_OLD, {}).get(platform) != GB_OLD_PIN
         or digest(_canonical(source)) != GB_ORIGIN
     ):
@@ -175,7 +175,7 @@ def _gbrain_plan(source, platform, subject, upgrades):
             "first_observation": None,
             "postgres": "17",
             "owner_change": "100:102->997:997",
-            "schema_change": "294->355",
+            "schema_change": "294->358",
             "restore_image": GB_OLD_PIN,
             **{
                 k: dict.fromkeys((*fields, "receipt"))
@@ -202,7 +202,7 @@ def upgrade_plan(app, source, platform, subject):
     if app == "honcho-aio" and platform == "linux/arm64":
         _honcho_recovery(source, plan)
     if app == "gbrain-aio" and (
-        source["state"]["version"] == "v0.60.862.0-aio.1"
+        source["state"]["version"] == "v0.60.873.0-aio.1"
         or source["state"]["main_sha"] == GB_SOURCE
     ):
         _gbrain_plan(source, platform, subject, plan["upgrades"])
