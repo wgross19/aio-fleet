@@ -1,15 +1,104 @@
 """Retire one failed source before any publishing claim, preserving the open window."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from hashlib import sha256
 
 from aio_fleet import production_publish as publish
+from aio_fleet import release_chain as chain
 from aio_fleet import release_controller as control
 from aio_fleet import release_listing as listing
 from aio_fleet import release_origin as origin
+from aio_fleet.daily_release import EASTERN
 from aio_fleet.journal import transaction
+from aio_fleet.nightly import discover
 from aio_fleet.promotion import Hold, immutable_tags
 from aio_fleet.qualified_transfer import digest
 from aio_fleet.release_ledger import RETIREMENT, validate_retired
+from aio_fleet.upstream import http_json
+
+# One failed, never published source. The stable .881 release joined the
+# frozen Eastern window after reservation. Neither plan may drift again.
+FAILED_GBRAIN = "3760d7bcfbdf29262ab0bf6e8ef7eff3247b7900193e96b3ffc65ce2ba407a4e"
+ORIGINAL_PLAN = "d1e2f688978c59bc983fc7eb940ed956db43053a77bf82925bb4603ff7503d03"
+REVIEWED_PLAN = "deaba6cdc0155a8255531ad123ba14220ea1bb56819d7f09e436136099238516"
+ORIGINAL_HEAD = "8d5445a5035531d19128951b25b540c719af7ca4"
+ORIGINAL_SOURCE = "8d4b64df00f650bfe3f04259729ff0767fcf910e"
+ORIGINAL_SNAPSHOT = "990afaa70254b64317f70e61a14cd311586ebd1c985bcbf51acf46a54254be9b"
+ORIGINAL_POLICY = "395245f4a7419cb17a94f50f7a2c679937fbc8cf01459f940149e8c94c4b9351"
+
+
+def _verify_gbrain_window(repo, entry):
+    """Reconstruct the reserved plan from the live window and original release."""
+    old = entry["plan"]
+    if entry["id"] != ORIGINAL_PLAN or transaction(old) != ORIGINAL_PLAN:
+        raise Hold("Unexpected GBrain reservation plan")
+    start = date.fromisoformat(old["window_start"])
+    end = date.fromisoformat(old["window_end"])
+    fresh = discover(
+        repo, datetime.combine(end, time(12), EASTERN), start - timedelta(days=1)
+    )
+    fresh.update(window_start=start.isoformat(), window_end=end.isoformat())
+    if transaction(fresh) != REVIEWED_PLAN:
+        raise Hold("The reviewed GBrain window changed again")
+
+    # Discovery resolves only the winning tag. Independently check the
+    # displaced release and ref, then remove exactly the reviewed suffix.
+    base = "https://api.github.com/repos/garrytan/gbrain"
+    release = http_json(base + "/releases/tags/v0.60.879.0")
+    ref = http_json(base + "/git/ref/tags/v0.60.879.0")
+    latest = fresh["candidate"]
+    if (
+        release["id"] != 491668051
+        or release["tag_name"] != "v0.60.879.0"
+        or not isinstance(release["body"], str)
+        or sha256(release["body"].encode()).hexdigest()
+        != old["candidate"]["history"][-1]["notes_sha256"]
+        or release["draft"] is not False
+        or release["prerelease"] is not False
+        or ref["ref"] != "refs/tags/v0.60.879.0"
+        or ref["object"]["type"] != "commit"
+        or latest["tag"] != "v0.60.881.0"
+        or latest["history"][-1]["tag"] != latest["tag"]
+        or latest["included_tags"][-1] != latest["tag"]
+    ):
+        raise Hold("Unexpected GBrain release or tag")
+    original = dict(
+        latest,
+        tag=release["tag_name"],
+        published_at=datetime.fromisoformat(release["published_at"]).isoformat(),
+        upstream_sha=ref["object"]["sha"],
+        history=latest["history"][:-1],
+        included_tags=latest["included_tags"][:-1],
+    )
+    if transaction(dict(fresh, candidate=original)) != ORIGINAL_PLAN:
+        raise Hold("Original GBrain history or source changed")
+
+
+def _gbrain_source(ledger, policy, reviewed_head, snapshot):
+    repo = ledger.repo
+    if (
+        repo.github_repo != "wgross19/gbrain-aio"
+        or reviewed_head != ORIGINAL_HEAD
+        or snapshot != ORIGINAL_SNAPSHOT
+        or transaction(policy) != ORIGINAL_POLICY
+    ):
+        raise Hold("Unexpected GBrain retirement inputs")
+    entry, source = publish.source_record(ledger, policy, FAILED_GBRAIN)
+    _verify_gbrain_window(repo, entry)
+    state = source["state"]
+    observed = chain.collect(
+        repo,
+        entry,
+        source["base"],
+        state["source_pr"]["number"],
+        state["release_pr"]["number"],
+    )
+    if state["main_sha"] != ORIGINAL_SOURCE or transaction(observed) != transaction(
+        state
+    ):
+        raise Hold("Signed source, checks or catalog changed")
+    origin.validate(repo, source)
+    return source
 
 
 def unpublished(repo, entry, source):
@@ -92,7 +181,11 @@ def _review(ledger, policy, fleet, key, reviewed_head):
         raise Hold("Reservation diverged from the published window")
 
     # Recollect both signed PRs, four checks, catalog assets and public history.
-    source = publish.refresh(ledger, policy, key)
+    snapshot = transaction({k: v for k, v in data.items() if k != "writer"})
+    if key == FAILED_GBRAIN:
+        source = _gbrain_source(ledger, policy, reviewed_head, snapshot)
+    else:
+        source = publish.refresh(ledger, policy, key)
     unpublished(repo, control.entry(repo, active, key), source)
     return {
         "reason": RETIREMENT,
@@ -103,7 +196,7 @@ def _review(ledger, policy, fleet, key, reviewed_head):
         "source": source["state"]["main_sha"],
         "base": source["base"],
         "ledger": reviewed_head,
-        "snapshot": transaction({k: v for k, v in data.items() if k != "writer"}),
+        "snapshot": snapshot,
         "policy": transaction(policy),
         "fleet": fleet,
     }

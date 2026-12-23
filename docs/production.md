@@ -421,6 +421,19 @@ responsible for confirming the failed qualification and preserving its report.
    response, inspect the receipt before following [recovery](#stop-and-resume).
    Never retry retirement to clear a writer.
 
+### GBrain .879 retirement review
+
+Only the failed GBrain reservation `3760d7bc` at ledger `8d5445a5` has a
+second reviewed selection. Stable .881 entered the same frozen Eastern window
+after .879 was reserved. During retirement, verify the complete reviewed .881
+plan and reconstruct the original .879 plan using its live release time and
+Git ref. The [retirement checks](../src/aio_fleet/release_retirement.py)
+pin both plans, the original signed source, policy and ledger snapshot. Any
+further change requires another review. All unpublished checks and the
+protected approval still apply, including verification under the writer lock.
+Building or publishing the displaced selection remains blocked. A replacement
+must pass fresh selection and qualification.
+
 ### Prepare a corrected source
 
 Retirement leaves app main, public releases, registry tags and the catalog
