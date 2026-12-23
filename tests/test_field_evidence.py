@@ -468,7 +468,7 @@ def assisted(monkeypatch):
 
     repo, source, build = setup("gbrain-aio")
     state = source["state"]
-    state["version"] = build["version"] = "v0.60.873.0-aio.1"
+    state["version"] = build["version"] = "v0.60.879.0-aio.1"
     sha = field.GB_SOURCE
     state["main_sha"] = state["merged_check_sha"] = build["source"] = sha
     state["release_pr"].update(
