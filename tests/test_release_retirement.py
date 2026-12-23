@@ -63,9 +63,11 @@ def channel(tmp_path, monkeypatch):
     )
     root = "/repos/" + case.repo.github_repo
     floor = inventory["floor"]
-    data.github["/releases/tags/" + floor] = dict(
-        tag_name=floor, draft=False, prerelease=False
-    )
+    data.github["/releases/tags/" + floor] = {
+        "tag_name": floor,
+        "draft": False,
+        "prerelease": False,
+    }
     data.github["/git/ref/tags/" + floor] = {"ref": "refs/tags/" + floor}
 
     def github(token, method, path, payload=None, *, missing=False):
@@ -403,7 +405,9 @@ def test_low_level_retirement_cannot_alter_the_window_or_change_proof(channel):
         c.ledger._save({**before, "active": None})
     with pytest.raises(Hold, match="transition"):
         c.ledger._save({**before, "active": None, "retired": history})
-    with own(c.ledger, run=RUN, attempt=1, fleet=FLEET, authorized=lambda: True) as owner:
+    with own(
+        c.ledger, run=RUN, attempt=1, fleet=FLEET, authorized=lambda: True
+    ) as owner:
         with pytest.raises(Hold, match="Cannot drop"):
             owner.save(None)
         allowed = {**c.ledger.data, "active": None, "retired": history}
@@ -444,3 +448,134 @@ def test_receipt_tampering_or_replay_is_rejected(channel):
         changed["retired"][c.key].update(edit)
         with pytest.raises(Hold, match="retirement"):
             validate_retired(changed)
+
+
+@pytest.fixture
+def joined_release(monkeypatch):
+    from test_release_chain import first_gbrain_cutover
+
+    repo, entry = first_gbrain_cutover()
+    original = entry["plan"]["candidate"]
+    original.update(
+        tag="v0.60.879.0",
+        published_at="2026-12-21T18:38:11+00:00",
+        included_tags=["v0.60.879.0"],
+    )
+    original["history"][0]["tag"] = original["tag"]
+    original["history"][0]["notes_sha256"] = retire.sha256(b"notes").hexdigest()
+    entry["id"] = transaction(entry["plan"])
+    live = deepcopy(entry["plan"])
+    winner = live["candidate"]
+    winner.update(tag="v0.60.881.0", upstream_sha="c" * 40)
+    winner["history"].append(dict(original["history"][0], tag=winner["tag"]))
+    winner["included_tags"].append(winner["tag"])
+    release = {
+        "id": 491668051,
+        "body": "notes",
+        "tag_name": original["tag"],
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-12-21T18:38:11Z",
+    }
+    ref = {
+        "ref": "refs/tags/v0.60.879.0",
+        "object": {"type": "commit", "sha": original["upstream_sha"]},
+    }
+
+    def read(url):
+        return {
+            "https://api.github.com/repos/garrytan/gbrain/releases/tags/v0.60.879.0": release,
+            "https://api.github.com/repos/garrytan/gbrain/git/ref/tags/v0.60.879.0": ref,
+        }[url]
+
+    monkeypatch.setattr(retire, "ORIGINAL_PLAN", entry["id"])
+    monkeypatch.setattr(retire, "REVIEWED_PLAN", transaction(live))
+    monkeypatch.setattr(retire, "http_json", read)
+    monkeypatch.setattr(retire, "discover", lambda *args: deepcopy(live))
+    monkeypatch.setattr(control.chain, "discover", lambda *args: deepcopy(live))
+    return repo, entry, live, release, ref
+
+
+def test_displaced_release_is_retirement_only(joined_release):
+    repo, entry, *_ = joined_release
+    retire._verify_gbrain_window(repo, entry)
+    with pytest.raises(ValueError, match="Frozen upstream"):
+        control.chain.refresh(repo, entry)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "notes",
+        "body",
+        "suffix",
+        "prior",
+        "head",
+        "draft",
+        "tag",
+        "time",
+        "old",
+        "preview",
+        "ref",
+    ],
+)
+def test_retirement_refuses_further_changes(joined_release, change):
+    repo, entry, live, release, ref = joined_release
+    if change == "notes":
+        live["candidate"]["history"][0]["notes_sha256"] = "d" * 64
+    elif change == "suffix":
+        live["candidate"]["included_tags"].append("v0.60.882.0")
+    elif change == "prior":
+        live["previous"].reverse()
+    elif change == "head":
+        ref["object"]["sha"] = "e" * 40
+    elif change == "draft":
+        release["draft"] = True
+    elif change == "tag":
+        release["tag_name"] = "v0.60.881.0"
+    elif change == "body":
+        release["body"] = "edited"
+    elif change == "time":
+        release["published_at"] = "2026-12-21T18:38:12Z"
+    elif change == "old":
+        entry["plan"]["candidate"]["upstream_sha"] = "f" * 40
+    elif change == "preview":
+        release["prerelease"] = True
+    else:
+        ref["ref"] = "refs/heads/v0.60.879.0"
+    with pytest.raises(Hold):
+        retire._verify_gbrain_window(repo, entry)
+
+
+def test_retire_only_exact_gbrain_inputs(joined_release, monkeypatch):
+    repo, entry, *_ = joined_release
+    ledger = SimpleNamespace(repo=repo)
+    policy = settings()
+    monkeypatch.setattr(retire, "ORIGINAL_POLICY", transaction(policy))
+    state = {
+        "main_sha": retire.ORIGINAL_SOURCE,
+        "source_pr": {"number": 151},
+        "release_pr": {"number": 152},
+    }
+    source = {"base": BASE, "state": state}
+    seen = []
+
+    def original_record(current, doc, key):
+        assert current is ledger and doc is policy and key == retire.FAILED_GBRAIN
+        return entry, source
+
+    monkeypatch.setattr(retire.publish, "source_record", original_record)
+    monkeypatch.setattr(
+        control.chain, "collect", lambda *args: seen.append(args) or deepcopy(state)
+    )
+    monkeypatch.setattr(control.origin, "validate", lambda *args: seen.append(args))
+    call = retire._gbrain_source
+    head, snap = retire.ORIGINAL_HEAD, retire.ORIGINAL_SNAPSHOT
+    assert call(ledger, policy, head, snap) == source
+    assert seen == [(repo, entry, BASE, 151, 152), (repo, source)]
+    for args in [(policy, MAIN, snap), (policy, head, "0" * 64), ({}, head, snap)]:
+        with pytest.raises(Hold):
+            call(ledger, *args)
+    monkeypatch.setattr(control.chain, "collect", lambda *args: {})
+    with pytest.raises(Hold, match="Signed source"):
+        call(ledger, policy, head, snap)
