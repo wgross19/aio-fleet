@@ -109,7 +109,7 @@ jobs:
         run: python -P -m aio_fleet.release_dispatch control
   gbrain-review:
     needs: preflight
-    if: inputs.operation == 'promote' && inputs.app == 'gbrain-aio' && inputs.reservation == '3760d7bcfbdf29262ab0bf6e8ef7eff3247b7900193e96b3ffc65ce2ba407a4e' && needs.preflight.outputs.pin != '' && github.run_attempt == 1
+    if: inputs.operation == 'promote' && inputs.app == 'gbrain-aio' && inputs.reservation == '94d04531a74907ff35aa730c915a43982b31d14e685ff732f6fba4550beeedc8' && needs.preflight.outputs.pin != '' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release-control
@@ -141,8 +141,8 @@ jobs:
     if: >-
       ( !cancelled() ) && github.run_attempt == 1 && needs.preflight.result == 'success' &&
       inputs.operation == 'promote' && needs.preflight.outputs.pin != '' &&
-      ((inputs.app == 'gbrain-aio' && inputs.reservation == '3760d7bcfbdf29262ab0bf6e8ef7eff3247b7900193e96b3ffc65ce2ba407a4e' && needs.gbrain-review.result == 'success' && needs.gbrain-review.outputs.decision != '') ||
-      ((inputs.app != 'gbrain-aio' || inputs.reservation != '3760d7bcfbdf29262ab0bf6e8ef7eff3247b7900193e96b3ffc65ce2ba407a4e') && needs.gbrain-review.result == 'skipped'))
+      ((inputs.app == 'gbrain-aio' && inputs.reservation == '94d04531a74907ff35aa730c915a43982b31d14e685ff732f6fba4550beeedc8' && needs.gbrain-review.result == 'success' && needs.gbrain-review.outputs.decision != '') ||
+      ((inputs.app != 'gbrain-aio' || inputs.reservation != '94d04531a74907ff35aa730c915a43982b31d14e685ff732f6fba4550beeedc8') && needs.gbrain-review.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     environment: registry-publish

@@ -240,8 +240,8 @@ stateful and workload checks remain mandatory.
 
 ### GBrain assisted PostgreSQL migration
 
-This exception applies only to the reserved v0.60.879.0-aio.1 source
-`8d4b64df00f650bfe3f04259729ff0767fcf910e` on AMD64. Check
+This exception applies only to the reserved v0.60.881.0-aio.1 source
+`69b22e3bbdb2f5b5701524c5bd3d10581481ea6d` on AMD64. Check
 [the exact reservation and predecessor](../src/aio_fleet/field_evidence.py)
 against the ledger. Stop on any drift. Never retire a source merely to
 refresh a build. Use a newly authorized build from this controller, verify
