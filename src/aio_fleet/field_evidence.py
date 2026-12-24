@@ -113,9 +113,9 @@ def _honcho_recovery(source, arm):
 # chain and release state. A different controller run still needs fresh proof.
 GB_OLD = "v0.60.607.0-aio.1"
 GB_OLD_PIN = "sha256:5e0cd5de45f4dfeb5a97ac8c571f619400712a92545164282b733be82177adc8"
-GB_ORIGIN = "sha256:d3f0c720b5fc8321f0fd9d9ae1aa57b7ce7fe1c172c51e519bbd10a1b3c8e5c1"
-GB_SOURCE = "8d4b64df00f650bfe3f04259729ff0767fcf910e"
-GB_RESERVATION = "3760d7bcfbdf29262ab0bf6e8ef7eff3247b7900193e96b3ffc65ce2ba407a4e"
+GB_ORIGIN = "sha256:38662cccdaf1cd1c6e8d8671ef7dd6874e4da630d721b59263c1edc31ae6a931"
+GB_SOURCE = "69b22e3bbdb2f5b5701524c5bd3d10581481ea6d"
+GB_RESERVATION = "94d04531a74907ff35aa730c915a43982b31d14e685ff732f6fba4550beeedc8"
 GB_PRIOR_CONTROLLER = "cc13b2a2bae4a431fcd8d6e7cf0e2a1cf596b89d"
 GB_CPU = "linux/amd64"
 GB_CHECKS = {
@@ -162,7 +162,7 @@ def _gbrain_plan(source, platform, subject, upgrades):
         or subject
         in {pin for pins in source["history"].values() for pin in pins.values()}
         or source["state"]["main_sha"] != GB_SOURCE
-        or source["state"]["version"] != "v0.60.879.0-aio.1"
+        or source["state"]["version"] != "v0.60.881.0-aio.1"
         or source["history"].get(GB_OLD, {}).get(platform) != GB_OLD_PIN
         or digest(_canonical(source)) != GB_ORIGIN
     ):
@@ -202,7 +202,7 @@ def upgrade_plan(app, source, platform, subject):
     if app == "honcho-aio" and platform == "linux/arm64":
         _honcho_recovery(source, plan)
     if app == "gbrain-aio" and (
-        source["state"]["version"] == "v0.60.879.0-aio.1"
+        source["state"]["version"] == "v0.60.881.0-aio.1"
         or source["state"]["main_sha"] == GB_SOURCE
     ):
         _gbrain_plan(source, platform, subject, plan["upgrades"])
