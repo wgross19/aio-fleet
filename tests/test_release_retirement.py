@@ -579,3 +579,136 @@ def test_retire_only_exact_gbrain_inputs(joined_release, monkeypatch):
     monkeypatch.setattr(control.chain, "collect", lambda *args: {})
     with pytest.raises(Hold, match="Signed source"):
         call(ledger, policy, head, snap)
+
+
+@pytest.fixture
+def unbound(channel, monkeypatch):
+    """A separate synthetic GBrain ledger in the local bare remote."""
+    c = channel
+    c.app = BASE
+    c.repo = SimpleNamespace(name="gbrain-aio", github_repo="wgross19/gbrain-aio")
+    data = deepcopy(c.ledger.data)
+    data["repo"] = c.repo.github_repo
+    data["last"] = {"records": {"source": {"state": {"main_sha": BASE}}}}
+    del data["active"]["records"]
+    c.ledger = Ledger(c.repo)
+    c.ledger._save(data)
+    monkeypatch.setattr(control, "inspect", lambda *args: c.checked.append(args[2]))
+    monkeypatch.setattr(
+        retire.listing,
+        "reader",
+        lambda method, path, **kw: c.github.get(path.split(c.repo.github_repo)[1]),
+    )
+    floor = data["floor"]
+    c.github["/git/ref/tags/" + floor]["object"] = {"type": "commit", "sha": BASE}
+    client = control.origin.Anonymous(c.repo.name)
+    for image in ("docker.io/" + client.images[0], client.images[1]):
+        c.published[image + ":sha-" + BASE] = b"known latest"
+    for phase in ("source", "release"):
+        branch = control.api.branch(c.key, phase)
+        c.github["/pulls?state=all&head=wgross19:" + branch] = []
+    monkeypatch.setitem(c.doc["channels"], c.repo.name, {"route": "sealed"})
+    for k, v in {
+        "reservation": c.key,
+        "version": data["active"]["claim"]["version"],
+        "floor": floor,
+        "source": BASE,
+        "base": BASE,
+        "ledger": c.ledger.head,
+        "policy": transaction(c.doc),
+        "snapshot": transaction({k: v for k, v in data.items() if k != "writer"}),
+    }.items():
+        monkeypatch.setitem(retire.UNBOUND_GBRAIN, k, v)
+    return c
+
+
+def test_retire_before_source_only_once(unbound):
+    c = unbound
+    before = deepcopy(c.ledger.data)
+    review = prepare(c)
+    assert review == dict(retire.UNBOUND_GBRAIN, fleet=FLEET)
+    execute(c, transaction(review))
+    after = Ledger(c.repo).data
+    assert c.checked == ["source-pr"] * 3
+    assert after == dict(
+        before,
+        active=None,
+        retired={c.key: {"review": review, "pin": transaction(review), "run": RUN}},
+    )
+    with pytest.raises(Hold):
+        prepare(c)
+    with pytest.raises(Hold):
+        validate_retired(dict(after, active=before["active"]))
+    receipt = after["retired"][c.key]
+    receipt["review"]["reason"] = "failed-qualification"
+    receipt["pin"] = transaction(receipt["review"])
+    with pytest.raises(Hold):
+        validate_retired(after)
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "ledger",
+        "policy",
+        "snapshot",
+        "source",
+        "writer",
+        "image",
+        "verified",
+        "ref",
+        "pr",
+        "tag",
+        "release",
+        "prior",
+        "latest",
+        "sha",
+        "version",
+        "short",
+        "tip",
+    ],
+)
+def test_unbound_stops_on_drift(unbound, drift, monkeypatch):
+    c = unbound
+    d = c.ledger.data
+    version = d["active"]["claim"]["version"]
+    branch = control.api.branch(c.key, "source")
+    image = "docker.io/" + control.origin.Anonymous(c.repo.name).images[0]
+    if drift == "ledger":
+        c.ledger.head = MAIN
+    elif drift == "policy":
+        c.doc["drift"] = True
+    elif drift == "snapshot":
+        d["closed"] = "2026-01-01"
+    elif drift == "source":
+        d["active"]["records"] = {}
+    elif drift == "writer":
+        d["writer"] = {}
+    elif drift in ("image", "verified"):
+        d["active"][drift] = ["unexpected"]
+    elif drift == "ref":
+        c.github["/git/ref/heads/" + branch] = {"ref": branch}
+    elif drift == "pr":
+        c.github["/pulls?state=all&head=wgross19:" + branch] = [{"state": "closed"}]
+    elif drift == "tag":
+        c.github["/git/ref/tags/" + version] = {"sha": MAIN}
+    elif drift == "release":
+        c.github["/releases/tags/" + version] = {"draft": True}
+    elif drift == "prior":
+        c.github["/git/ref/tags/" + d["floor"]]["object"]["sha"] = MAIN
+    elif drift == "tip":
+
+        def moved(*args):
+            raise Hold("Application main moved")
+
+        monkeypatch.setattr(control, "inspect", moved)
+    else:
+        name = {
+            "latest": "latest",
+            "sha": "sha-" + BASE,
+            "version": version,
+            "short": version.rpartition("-aio.")[0],
+        }[drift]
+        c.published[image + ":" + name] = b"unexpected"
+    with pytest.raises(Hold):
+        prepare(c)

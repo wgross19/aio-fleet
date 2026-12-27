@@ -13,7 +13,12 @@ from aio_fleet.journal import transaction
 from aio_fleet.nightly import discover
 from aio_fleet.promotion import Hold, immutable_tags
 from aio_fleet.qualified_transfer import digest
-from aio_fleet.release_ledger import RETIREMENT, validate_retired
+from aio_fleet.release_ledger import (
+    RETIREMENT,
+    UNBOUND_GBRAIN,
+    unbound_gbrain,
+    validate_retired,
+)
 from aio_fleet.upstream import http_json
 
 # One failed, never published source. The stable .881 release joined the
@@ -128,10 +133,89 @@ def unpublished(repo, entry, source):
                 raise Hold("Release tag already visible on " + image)
 
 
+def _before_source(ledger, policy, fleet, key, reviewed_head):
+    repo, data = ledger.repo, ledger.data
+    active = data["active"]
+    base = active["origin"]["base"]
+    review = {
+        "reason": "failed-before-source",
+        "repo": repo.github_repo,
+        "reservation": key,
+        "version": active["claim"]["version"],
+        "floor": data["floor"],
+        "source": base,
+        "base": base,
+        "ledger": reviewed_head,
+        "snapshot": transaction({k: v for k, v in data.items() if k != "writer"}),
+        "policy": transaction(policy),
+        "fleet": fleet,
+    }
+    if (
+        repo.name != "gbrain-aio"
+        or not unbound_gbrain(review)
+        or active["image"] is not None
+        or active["verified"] != []
+        or data["last"]["records"]["source"]["state"]["main_sha"] != base
+    ):
+        raise Hold("Unexpected pre-source retirement inputs")
+
+    # Repeat the read-only source preflight, including upstream and both registries.
+    control.inspect(ledger, policy, "source-pr", key, None, None)
+    root = "/repos/" + repo.github_repo
+    for phase in ("source", "release"):
+        name = control.api.branch(key, phase)
+        if (
+            listing.reader("GET", root + "/git/ref/heads/" + name, missing=True)
+            is not None
+            or listing.reader("GET", root + "/pulls?state=all&head=wgross19:" + name)
+            != []
+        ):
+            raise Hold("Existing proposal for unbound reservation")
+
+    floor, version = data["floor"], review["version"]
+    tag = listing.reader("GET", root + "/git/ref/tags/" + floor)
+    prior = listing.reader("GET", root + "/releases/tags/" + floor)
+    if (
+        tag["ref"] != "refs/tags/" + floor
+        or tag["object"]["type"] != "commit"
+        or tag["object"]["sha"] != base
+        or prior["tag_name"] != floor
+        or prior["draft"] is not False
+        or prior["prerelease"] is not False
+        or listing.reader("GET", root + "/git/ref/tags/" + version, missing=True)
+        is not None
+        or listing.reader("GET", root + "/releases/tags/" + version, missing=True)
+        is not None
+    ):
+        raise Hold("Changed floor or published proposal")
+
+    # No new commit exists. The SHA tag belongs to the released .881 image.
+    client = origin.Anonymous(repo.name)
+    for image in ("docker.io/" + client.images[0], client.images[1]):
+        for name in ("latest", "sha-" + base):
+            index = client.read(image + ":" + name)
+            if not index or digest(index) != active["origin"]["indexes"]["latest"]:
+                raise Hold("Published GBrain image changed")
+        for name in (version, version.rpartition("-aio.")[0]):
+            if client.read(image + ":" + name) is not None:
+                raise Hold("Proposed image already published")
+    return review
+
+
 def _review(ledger, policy, fleet, key, reviewed_head):
     repo, data = ledger.repo, ledger.data
     active = data.get("active")
     validate_retired(data)
+    if key == UNBOUND_GBRAIN["reservation"]:
+        if (
+            not isinstance(active, dict)
+            or active.get("id") != key
+            or set(active) != {"claim", "id", "image", "origin", "verified"}
+            or data["repo"] != repo.github_repo
+            or policy["channels"][repo.name]["route"] != "sealed"
+        ):
+            raise Hold("Expected the unbound GBrain reservation")
+        return _before_source(ledger, policy, fleet, key, reviewed_head)
     if (
         policy["channels"][repo.name]["route"] != "sealed"
         or data["repo"] != repo.github_repo
