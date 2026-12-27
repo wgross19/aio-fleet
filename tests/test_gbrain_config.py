@@ -249,6 +249,37 @@ def test_complete_keyword_seed_before_saved_mount_replay(
             replay.wait_for_saved_source("fixture", paths)
 
 
+@pytest.mark.parametrize("settles", [False, True])
+def test_881_history_requires_first_boot_before_seeding(trial, monkeypatch, settles):
+    import migration_replay as replay
+
+    script = (RUNTIME / "gbrain-history.sh").read_text()
+    before, rest = script.split("    verify_vector seed", 1)
+    guard = before.split('    test "$(schema)" = "$initial_schema"\n')[-1]
+    assert 'if [[ "$initial_schema" == 358 ]]; then' in guard
+    assert "wait_for_upgrade(sys.argv[1])" in rest.split('  start "$candidate"')[0]
+    assert 'wait_for_saved_source(sys.argv[1], {"/data/aio"})' in guard
+    receipt = '{"state":"keyword_only","source":"default"}'
+    replies = iter(["", "", receipt, ""] if settles else [])
+    calls = []
+
+    def docker(*args):
+        assert args[:2] == ("exec", "fixture")
+        calls.append(args)
+        return next(replies, "")
+
+    monkeypatch.setattr(replay, "docker", docker)
+    monkeypatch.setattr(replay.time, "sleep", lambda _: None)
+    if settles:
+        replay.wait_for_saved_source("fixture", {"/data/aio"})
+        assert calls[2][-2:] == ("/data/aio/gbrain-home/.gbrain", "empty")
+        assert calls[3][-1] == "/data/aio/gbrain-home/.gbrain/need-first-sync"
+    else:
+        with pytest.raises(RuntimeError, match="did not settle"):
+            replay.wait_for_saved_source("fixture", {"/data/aio"})
+        assert len(calls) == 100
+
+
 def test_snapshot_reads_packaged_inventory_and_rejects_links(trial, tmp_path):
     import stateful
 

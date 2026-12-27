@@ -264,6 +264,16 @@ prepare_arm607(*sys.argv[1:])
   old_identity=""
   if [[ "$1" != v0.60.607.0-aio.1 || "$arch" != arm64 ]]; then
     test "$(schema)" = "$initial_schema"
+    if [[ "$initial_schema" == 358 ]]; then
+      # HTTPS starts before .881 finishes indexing and its first doctor run.
+      # Require the empty-root receipt before writing any fixture data.
+      PYTHONPATH=infra/runtime python3 -c '
+import sys
+from migration_replay import wait_for_saved_source
+wait_for_saved_source(sys.argv[1], {"/data/aio"})
+' "$name"
+      echo "Verified .881 first boot before seeding"
+    fi
     initial_vector="$(sql "SELECT installed_version FROM pg_available_extensions WHERE name='vector'")"
     verify_vector seed
     grant="$(PYTHONPATH=infra/runtime python3 -c '
