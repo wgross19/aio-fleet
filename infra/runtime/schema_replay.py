@@ -17,9 +17,6 @@ from stateful import (
     copy_restore,
     diagnostics,
     docker,
-)
-from stateful import gbrain_refusal as refusal
-from stateful import (
     gcli,
     require,
     seed_brain,
@@ -29,9 +26,10 @@ from stateful import (
     wait_for_snapshot_source,
     wait_for_snapshot_storage,
 )
+from stateful import gbrain_refusal as refusal
 
 OLD = 343
-TARGETS = (350, 351, 354, 355, 358)
+TARGETS = (350, 351, 354, 355, 358, 362)
 NEW = max(TARGETS)
 PENDING = range(OLD + 1, NEW + 1)
 VERSION = "SELECT value FROM public.config WHERE key='version'"
@@ -242,6 +240,48 @@ AND EXISTS (SELECT FROM public.config WHERE key='derived.facts_durable_since_at'
             AND isfinite(value::timestamptz))
 """
 
+# v359 may keep fp32 alone on a small populated library. Never require an
+# optional halfvec build, but reject a missing or invalid advertised index.
+VECTOR_INDEX = """
+SELECT EXISTS (
+ SELECT FROM pg_index WHERE indrelid='public.content_chunks'::regclass
+ AND indexrelid=to_regclass('public.idx_chunks_embedding')
+ AND indisvalid AND indisready AND indislive
+)
+AND NOT EXISTS (
+ SELECT FROM pg_index WHERE indexrelid=to_regclass('public.idx_chunks_embedding_halfvec')
+ AND NOT (indrelid='public.content_chunks'::regclass AND indisvalid AND indisready
+ AND indislive AND pg_get_indexdef(indexrelid) LIKE '%halfvec_cosine_ops%')
+)
+AND (NOT EXISTS (SELECT FROM public.config
+ WHERE key='search.vector_halfvec_state' AND value='ready')
+ OR to_regclass('public.idx_chunks_embedding_halfvec') IS NOT NULL)
+"""
+LIBRARIES = """
+SELECT NOT EXISTS (SELECT library_id, access_epoch, disconnect_epoch FROM public.libraries)
+AND NOT EXISTS (SELECT library_id, principal, revoked_at FROM public.library_grants)
+AND NOT EXISTS (SELECT session_id, library_slug FROM public.library_session_taint)
+AND 3 = (SELECT count(*) FROM pg_index WHERE indisvalid AND indisready AND indislive
+ AND indexrelid IN ('public.idx_libraries_status'::regclass,
+ 'public.idx_library_grants_principal_active'::regclass,
+ 'public.idx_library_session_taint_slug'::regclass))
+"""
+CLOSING_MARKS = """
+SELECT EXISTS (SELECT FROM pg_trigger
+ WHERE tgrelid='public.access_pending_coverage'::regclass
+ AND tgname='access_pending_coverage_keep_closing_marks'
+ AND tgfoid='public.gbrain_access_keep_closing_marks()'::regprocedure
+ AND NOT tgisinternal AND tgenabled IN ('O','A') AND tgtype=31)
+"""
+KEPT_PAGES = """
+SELECT NOT EXISTS (SELECT source_id, slug, page_id, closed, limited, restored_at FROM public.kept_pages)
+AND NOT EXISTS (SELECT kept_id, tbl, data FROM public.kept_page_rows)
+AND 3 = (SELECT count(*) FROM pg_index WHERE indisvalid AND indisready AND indislive
+ AND indexrelid IN ('public.idx_kept_pages_slug'::regclass, 'public.idx_kept_pages_page'::regclass,
+ 'public.idx_kept_page_rows_kept'::regclass))
+"""
+
+
 # A cold copy of a cleanly stopped generated predecessor is the rollback
 # source. Never start the old image on a database touched by its successor.
 # The one reviewed UID change is confined to a second, offline copy of PGDATA.
@@ -368,7 +408,7 @@ def require_accounts(old, candidate):
 
 def prepare_history(old, candidate, schema, original, branch, env):
     if schema != 294:
-        require(schema in (331, 343), "Unreviewed predecessor")
+        require(schema in (331, 343, 358), "Unreviewed predecessor")
         cold_copy(candidate, original, branch)
         return
     require_accounts(old, candidate)
@@ -386,10 +426,55 @@ def prepare_history(old, candidate, schema, original, branch, env):
     )
 
 
-def archive_interruptions(old, candidate, target, original, env):
-    """Each failure starts from a new recovery copy of the manual image."""
+def instrument_358(old, data):
+    """Instrument only a disposable PG copy. Never start a relocated .881 writer."""
     require(
-        type(target) is int and target in (OLD, *TARGETS), "Unreviewed archive schema"
+        re.fullmatch("sha256:[0-9a-f]{64}", old) and re.fullmatch("[0-9a-f]{64}", data),
+        "Expected disposable .881 copy",
+    )
+    result = docker(
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--cpus",
+        "2",
+        "--memory",
+        "3g",
+        "--memory-swap",
+        "3g",
+        "-v",
+        data + ":/data/aio",
+        "--entrypoint",
+        "gosu",
+        old,
+        "postgres",
+        "sh",
+        "-ec",
+        """
+        export PGDATA=/data/aio/data/postgres
+        ctl=/usr/lib/postgresql/17/bin/pg_ctl
+        test "$(cat "$PGDATA/PG_VERSION")" = 17
+        "$ctl" -s -w -l /tmp/fixture.log -o "-c listen_addresses= -k /tmp" start
+        trap '"$ctl" -s -w -m fast stop' EXIT
+        psql -XAtq -h /tmp -v ON_ERROR_STOP=1 -d gbrain
+        """,
+        stdin=VERSION + ";\n" + INSTRUMENT + ";\n",
+    )
+    require(result == "358", "Wrong .881 recovery point")
+
+
+def archive_interruptions(old, candidate, target, original, env, *, start=OLD):
+    """Each interruption starts from a new stopped copy of its predecessor."""
+    require(
+        type(target) is int
+        and type(start) is int
+        and (
+            (start == OLD and target in (OLD, *TARGETS))
+            or (start, target) == (358, 362)
+        ),
+        "Unreviewed archive schema",
     )
     if target == OLD:
         print(
@@ -397,16 +482,19 @@ def archive_interruptions(old, candidate, target, original, env):
             flush=True,
         )
         return
-    for revision in range(OLD + 1, target + 1):
+    for revision in range(start + 1, target + 1):
         with ExitStack() as stack:
             failed = volumes(stack, MOUNTS[GBRAIN])
             cold_copy(candidate, original, failed)
-            with boot(GBRAIN, old, failed, env) as cid:
-                require(
-                    query(cid, VERSION, "gbrain") == str(OLD),
-                    "Wrong clean recovery point",
-                )
-                query(cid, INSTRUMENT, "gbrain")
+            if start == 358:
+                instrument_358(old, failed["/data/aio"])
+            else:
+                with boot(GBRAIN, old, failed, env) as cid:
+                    require(
+                        query(cid, VERSION, "gbrain") == str(OLD),
+                        "Wrong clean recovery point",
+                    )
+                    query(cid, INSTRUMENT, "gbrain")
             with boot(
                 GBRAIN, candidate, failed, env, extra=marker(revision), pause=True
             ) as cid:
@@ -420,7 +508,7 @@ def archive_interruptions(old, candidate, target, original, env):
                 docker("exec", cid, "test", "!", "-L", hold)
                 require(
                     json.loads(docker("exec", cid, "cat", hold))
-                    == {"from": OLD, "to": target}
+                    == {"from": start, "to": target}
                     and query(cid, VERSION, "gbrain") == str(revision - 1),
                     "Failed migration advanced or lost its hold",
                 )
@@ -461,15 +549,17 @@ def prepare_arm607(old, candidate, schema, *ids):
 
 
 def archive_history(action, old, candidate, schema, *ids):
+    interrupt = action in ("interrupt", "interrupt-358")
     require(
         platform.machine() == "x86_64"
-        and action in ("prepare", "restore", "interrupt")
-        and len(ids) == (2 if action == "interrupt" else 4),
+        and (interrupt or action in ("prepare", "restore"))
+        and len(ids) == (2 if interrupt else 4),
         "Expected a disposable native AMD64 recovery trial",
     )
     original, env = history_inputs(old, candidate, ids)
-    if action == "interrupt":
-        archive_interruptions(old, candidate, int(schema), original, env)
+    if interrupt:
+        start = 358 if action == "interrupt-358" else OLD
+        archive_interruptions(old, candidate, int(schema), original, env, start=start)
         return
     branch = dict(zip(MOUNTS[GBRAIN], ids[2:], strict=True))
     if action == "restore":
@@ -563,6 +653,15 @@ def verify(cid, version, *, named=False):
             (ACKNOWLEDGMENTS, "receipt acknowledgments"),
             (CONTINUITY, "continuity ledger"),
             (DERIVED_COVERAGE, "derived coverage"),
+        ):
+            require(query(cid, sql, "gbrain") == "t", f"Unexpected {name}")
+
+    if version == 362:
+        for sql, name in (
+            (VECTOR_INDEX, "vector indexes"),
+            (LIBRARIES, "libraries"),
+            (CLOSING_MARKS, "closing marks"),
+            (KEPT_PAGES, "kept pages"),
         ):
             require(query(cid, sql, "gbrain") == "t", f"Unexpected {name}")
 

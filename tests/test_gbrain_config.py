@@ -1034,7 +1034,7 @@ def test_refuses_arbitrary_or_supported_schema_mutation(trial, version, monkeypa
 
 def test_history_validates_native_schema_and_gbrain_database():
     script = (RUNTIME / "gbrain-history.sh").read_text()
-    for revision in (294, 331, 343):
+    for revision in (294, 331, 343, 358):
         assert f"initial_schema={revision}" in script
     assert "apply-migrations --list --json --require-db" in script
     assert ".schemaVer == $actual and .latest == $actual" in script
@@ -1323,3 +1323,53 @@ docker() {
     else:
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines()[-1] == "3"
+
+
+@pytest.mark.parametrize(
+    "mode", ["release", "arm64", "diagnostic", "old", "native", "label", "revision"]
+)
+def test_history_881_only_on_exact_native_archive(mode):
+    script = (RUNTIME / "gbrain-history.sh").read_text()
+    harness = r"""
+set -euo pipefail
+arch=amd64
+archive_verified=true
+candidate=new
+original=old
+preflight=patched
+mode=$1
+if [[ $mode == arm64 ]]; then arch=arm64; fi
+if [[ $mode == diagnostic ]]; then archive_verified=false; fi
+docker() {
+ case "$*" in
+  *org.opencontainers.image.version*) if [[ $mode == old || $mode == label ]];then echo trial;else echo v0.60.890.0-aio.1;fi;;
+  */VERSION) if [[ $mode == old || $mode == native ]];then echo 0.60.881.0;else echo 0.60.890.0;fi;;
+  */HEAD) if [[ $mode == revision ]];then echo wrong;else echo dc67a8c6836fd441179ebedc775574fc519bbb01;fi;;
+  *) exit 70;;
+ esac
+}
+trial(){ echo "$*"; }
+"""
+    result = subprocess.run(
+        ["bash", "-c", harness + script[script.index("failed=0") :], "_", mode],
+        env={},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if mode in ("native", "label", "revision"):
+        assert result.returncode != 0 and not result.stdout
+        return
+    assert result.returncode == 0, result.stderr
+    rows = result.stdout.splitlines()
+    if mode == "release":
+        assert (
+            rows.pop(0)
+            == "v0.60.881.0-aio.1 c33c976c71af47b2829a8f591e830288c47ca3720270ac0ff2fbfaaff0fb8b5f"
+        )
+    assert [r.split()[0] for r in rows] == [
+        "sha-17b447a07dae69a60b79d58376404eccccb03086",
+        "v0.60.764.0-aio.1",
+        "v0.60.607.0-aio.1",
+    ]
+    assert all(re.fullmatch("[a-f0-9]{64}", r.split()[1]) for r in rows)

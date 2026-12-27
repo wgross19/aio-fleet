@@ -32,6 +32,13 @@ jobs:
           - schema: 358
             version: v0.60.873.0
             commit: 90bae465609f05fedd7cfbed23b8727c5342cd04
+        # .890 is published for AMD64 only. This remains an isolated replay.
+        include:
+          - runner: ubuntu-24.04
+            fixture:
+              schema: 362
+              version: v0.60.890.0
+              commit: dc67a8c6836fd441179ebedc775574fc519bbb01
     name: schema ${{ matrix.fixture.schema }} ${{ matrix.fixture.version }} (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30

@@ -16,8 +16,8 @@ def replay(monkeypatch):
 
 
 def test_contiguous_checkpoints(replay):
-    assert replay.TARGETS == (350, 351, 354, 355, 358)
-    assert list(replay.PENDING) == list(range(344, 359))
+    assert replay.TARGETS == (350, 351, 354, 355, 358, 362)
+    assert list(replay.PENDING) == list(range(344, 363))
     for v in replay.PENDING:
         assert f"'{v}'" in replay.INSTRUMENT
         assert replay.marker(v) == ["--tmpfs", f"/fleet-stamp-{v}:ro"]
@@ -141,7 +141,7 @@ def test_offline_preparation_only_on_stopped_matching_pg(
         assert (dst / "state").read_text() == (src / "state").read_text()
 
 
-@pytest.mark.parametrize("schema", [294, 331, 343, 330])
+@pytest.mark.parametrize("schema", [294, 331, 343, 358, 330])
 def test_assisted_upgrade_is_a_separate_stopped_copy(replay, monkeypatch, schema):
     events = Mock()
     for name in ("cold_copy", "refusal", "volumes", "boot", "docker"):
@@ -287,6 +287,9 @@ fresh_copy() { echo "$1"; }
         (358, None),
         (358, "advanced"),
         (358, "marker"),
+        (362, None),
+        (362, "marker"),
+        (362, "advanced"),
         (356, "unknown"),
     ],
 )
@@ -350,7 +353,7 @@ def test_interrupted_archive_never_reuses_a_failed_copy(
         ]
 
 
-@pytest.mark.parametrize("revision", [343, 359, "344", 344.0, None])
+@pytest.mark.parametrize("revision", [343, 363, "344", 344.0, None])
 def test_invalid_target(replay, revision):
     with pytest.raises(RuntimeError, match="checkpoint"):
         replay.witness(revision)
@@ -379,7 +382,7 @@ def test_kill_only_on_specific_witness(replay, monkeypatch, hit):
 
 
 @pytest.mark.parametrize("bad", [None, 0, 1, 2, 3, 4, 5])
-@pytest.mark.parametrize("version", [343, 350, 351, 354, 355, 358])
+@pytest.mark.parametrize("version", [343, 350, 351, 354, 355, 358, 362])
 def test_missing_index_table_or_leftover_trigger(replay, monkeypatch, bad, version):
     rows = [
         str(version),
@@ -389,6 +392,7 @@ def test_missing_index_table_or_leftover_trigger(replay, monkeypatch, bad, versi
         *(["3", "t"] if version >= 354 else ["t"]),
         *(["t"] if version >= 355 else []),
         *(["t"] * 3 if version >= 358 else []),
+        *(["t"] * 4 if version >= 362 else []),
     ]
     if bad is not None:
         rows[bad] = {"t": "f", "f": "t", "3": "2"}.get(rows[bad], "1")
@@ -571,6 +575,16 @@ def test_trial_permissions():
             "commit": "90bae465609f05fedd7cfbed23b8727c5342cd04",
         },
     ]
+    assert job["strategy"]["matrix"]["include"] == [
+        {
+            "runner": "ubuntu-24.04",
+            "fixture": {
+                "schema": 362,
+                "version": "v0.60.890.0",
+                "commit": "dc67a8c6836fd441179ebedc775574fc519bbb01",
+            },
+        }
+    ]
     assert "matrix.fixture.version" in job["name"]
     assert all(
         s["with"]["persist-credentials"] is False
@@ -599,13 +613,15 @@ def test_clock_is_read_only_after_recreation(replay, monkeypatch, result):
     assert calls == [replay.READ_CLOCK]
 
 
-@pytest.mark.parametrize("target", [349, 352, 353, 356, 357, 359, 354.0, "350", None])
+@pytest.mark.parametrize(
+    "target", [349, 352, 353, 356, 357, 359, 360, 361, 363, 354.0, "350", None]
+)
 def test_unknown_target_refused_before_boot(replay, target):
     with pytest.raises(RuntimeError, match="Invalid schema"):
         replay.trial("amd64", None, target)
 
 
-@pytest.mark.parametrize("target", [350, 351, 354, 355, 358])
+@pytest.mark.parametrize("target", [350, 351, 354, 355, 358, 362])
 def test_replay_keeps_rollback_and_original_off_new_image(replay, monkeypatch, target):
     events = Mock()
     for name in (
@@ -724,3 +740,83 @@ def test_durable_schema_failures_stop_replay(replay, monkeypatch, index, reason,
         "derived.facts_durable_since_at",
     ):
         assert marker in checks[2]
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        ("VECTOR_INDEX", "vector indexes"),
+        ("LIBRARIES", "libraries"),
+        ("CLOSING_MARKS", "closing marks"),
+        ("KEPT_PAGES", "kept pages"),
+    ],
+)
+def test_890_object_checks_are_mandatory(replay, monkeypatch, name, reason):
+    rows = iter(["362", "6", "6", "0", "t", "3"])
+
+    def query(cid, sql, db):
+        if sql == getattr(replay, name):
+            return "f"
+        return next(rows, "t")
+
+    monkeypatch.setattr(replay, "query", query)
+    monkeypatch.setattr(replay, "projection_preview", lambda _: None)
+    with pytest.raises(RuntimeError, match=reason):
+        replay.verify("fixture", 362, named=True)
+
+
+@pytest.mark.parametrize("bad", [None, "schema", "marker", "stamp"])
+def test_881_fresh_copy_for_each_interruption(replay, monkeypatch, bad):
+    old, new = ["sha256:" + x * 64 for x in "ab"]
+    data = ["c" * 64, "d" * 64]
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    for k in ("DOCKER_CONTEXT", "DOCKER_HOST"):
+        monkeypatch.delenv(k, raising=False)
+    for k in ("POSTGRES_PASSWORD", "GBRAIN_ADMIN_BOOTSTRAP_TOKEN"):
+        monkeypatch.setenv(k, "synthetic")
+    monkeypatch.setattr(replay.platform, "machine", lambda: "x86_64")
+    copies, checks, stops = [], [], []
+
+    def fresh(stack, keys):
+        return dict(
+            zip(keys, (f"{len(copies) * 2 + i:064x}" for i in (1, 2)), strict=True)
+        )
+
+    def copy(config, src, dst):
+        assert list(src.values()) == data and config == new and dst not in copies
+        copies.append(dst)
+
+    def docker(*args, stdin=None):
+        if args[0] == "run":
+            assert "--network" in args and "none" in args and old in args
+            assert copies[-1]["/data/aio"] + ":/data/aio" in args
+            assert all(name not in " ".join(args) for name in data)
+            assert replay.INSTRUMENT in stdin
+            checks.append(copies[-1])
+            return "357" if bad == "schema" else "358"
+        assert args[0] == "exec" and args[-1].endswith("aio-migration.json")
+        return json.dumps({"from": 343 if bad == "marker" else 358, "to": 362})
+
+    def boot(app, config, paths, env, extra=(), pause=False):
+        assert config == new and paths == checks[-1] and pause
+        return nullcontext("trial")
+
+    monkeypatch.setattr(replay, "volumes", fresh)
+    monkeypatch.setattr(replay, "cold_copy", copy)
+    monkeypatch.setattr(replay, "boot", boot)
+    monkeypatch.setattr(replay, "docker", docker)
+    monkeypatch.setattr(replay, "stop_at", lambda cid, v: stops.append(v))
+    monkeypatch.setattr(replay, "refusal", Mock())
+    monkeypatch.setattr(replay, "query", lambda *_: str(stops[-1] - (bad != "stamp")))
+    for wrong in ("358", "361", "363"):
+        with pytest.raises(RuntimeError, match="Unreviewed"):
+            replay.archive_history("interrupt-358", old, new, wrong, *data)
+    assert not copies
+    if bad:
+        with pytest.raises(RuntimeError):
+            replay.archive_history("interrupt-358", old, new, "362", *data)
+        assert len(copies) == 1
+        return
+    replay.archive_history("interrupt-358", old, new, "362", *data)
+    assert checks == copies and len(copies) == 4 and stops == [359, 360, 361, 362]
+    assert replay.refusal.call_count == 4

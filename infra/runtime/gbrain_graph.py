@@ -1,5 +1,6 @@
 """Replay the historical split /my-brain graph hold on new disposable volumes."""
 
+import hashlib
 import json
 import os
 import platform
@@ -10,11 +11,27 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from gbrain_config import QUIET_SQL, client, connect, edit_known_page, verify_runtime
-from migration_replay import boot, certificate, query
+from gbrain_config import (
+    QUIET_SQL,
+    client,
+    connect,
+    edit_known_page,
+    seed_pages,
+    verify_runtime,
+    writer_snapshot,
+)
+from migration_replay import (
+    boot,
+    certificate,
+    private_digest,
+    query,
+    saved_client,
+    wait_for_saved_source,
+)
 from schema_replay import SPLIT, VERSION, cold_copy, require_accounts
-from stateful import GBRAIN, ORIGIN, Brain, docker, request, require, volumes
+from stateful import GBRAIN, ORIGIN, Brain, docker, gcli, request, require, volumes
 
+PRIOR = "sha256:a441ee882e1bfc62f9e749c4150cfa97ec6fb7dfd1baab367f6b984a05319c8b"
 PG, HOME, _, _ = SPLIT
 CERT = certificate(SPLIT)
 LEGACY_SYNC = """
@@ -182,10 +199,223 @@ def edit_default(cid, writer, phase):
     raise RuntimeError("Missing new fact job for the committed MCP edit")
 
 
+def saved_split(old, candidate, env):
+    """Schema 358 created a registered default writer, not a legacy graph job."""
+    with ExitStack() as stack:
+        alias = volumes(stack, SPLIT)
+        normal = dict(alias)
+        normal["/source/brain"] = normal.pop("/my-brain")
+        with boot(GBRAIN, old, normal, {**env, "EMBEDDING_MODEL": "none"}) as cid:
+            wait_for_saved_source(cid, normal)
+            verify_runtime(cid, HOME)
+            require(query(cid, VERSION, "gbrain") == "358", "Wrong saved predecessor")
+            cert = docker("exec", cid, "sha256sum", CERT)
+            seed_pages(cid, HOME)
+            keys = client(cid)
+            digest = private_digest(cid, normal)
+            saved_client(cid, keys, normal, "before", digest)
+            for _ in range(40):
+                if query(cid, QUIET_SQL, "gbrain") == "t":
+                    time.sleep(2)
+                    if query(cid, QUIET_SQL, "gbrain") == "t":
+                        break
+                time.sleep(2)
+            else:
+                raise RuntimeError("Saved source has unfinished writes")
+        # A changed path must fence writes twice. Return to the real path
+        # before exercising both original-client edits on the new image.
+        for paths, phase in (
+            (alias, "after"),
+            (alias, "again"),
+            (normal, "after"),
+            (normal, "again"),
+        ):
+            with boot(GBRAIN, candidate, paths, env) as cid:
+                verify_runtime(cid, HOME)
+                require(
+                    query(cid, VERSION, "gbrain") == "362"
+                    and query(cid, "SHOW data_directory", "gbrain") == PG
+                    and docker("exec", cid, "sha256sum", CERT) == cert,
+                    "Wrong saved cluster, schema or certificate",
+                )
+                saved_client(cid, keys, paths, phase, digest)
+    print(
+        "Verified split saved .881 writer, fenced alias and recreation 358", flush=True
+    )
+
+
+def writer_state(name, state):
+    doc = writer_snapshot(name, "default")
+    (item,) = doc["bindings"]
+    require(
+        doc["enabled"] is True
+        and doc["local_host_id"]
+        and item["worktree_id"]
+        and item["state"] == state
+        and item["source_id"] == "default"
+        and item["local_path"] == "/source/brain"
+        and item["owner_host_id"] == doc["local_host_id"]
+        and not doc["admin_lock"]["locked"]
+        and re.fullmatch("[a-f0-9]{64}", doc["admin_state"])
+        and re.fullmatch("[0-9]+", str(item["owner_epoch"])),
+        "Unexpected default writer",
+    )
+    return doc, item
+
+
+def relocate_default(name):
+    """Explicit native self-transfer on a fenced, disposable .881 copy only."""
+
+    def transfer(*args):
+        return json.loads(gcli(name, "sources", "writer", "transfer", *args, "--json"))
+
+    records = """
+        set -- /source/.gbrain-owner-*.json
+        dest=/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
+        test "$#" = 1 || exit 1
+        for f in "$1" "$dest"; do
+          test -f "$f" && test ! -L "$f" && test "$(stat -c '%u:%g:%a:%h' "$f")" = 99:100:600:1 || exit 1
+        done
+    """
+    doc, old = writer_state(name, "active")
+    require(
+        [
+            r["state"]
+            for r in doc["onboarding"]["sources"]
+            if r["source_id"] == "default"
+        ]
+        == ["recovery_required"],
+        "Expected a fenced copy",
+    )
+    docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        records
+        + """
+        cmp -s "$1" "$dest" || exit 1
+        for flag in ready scheduled verified;do test ! -e "/run/gbrain-aio/$flag" || exit 1;done
+    """,
+    )
+    flags = ("default", "--self-transfer", "--confirm-relocated-root")
+    preview = transfer("prepare", *flags, "--dry-run")
+    require(preview["relocated"] is True, "Missing relocation preview")
+    plan = transfer(
+        "prepare",
+        *flags,
+        "--admin-intent",
+        "writer_transfer_prepare",
+        "--expected-state",
+        doc["admin_state"],
+    )
+    mid, current = writer_state(name, "draining")
+    digest = plan["manifest"]["digest"]
+    epoch = str(plan["owner_epoch"])
+    require(
+        plan["prepared"] is True
+        and plan["source_id"] == "default"
+        and not plan.get("untracked_files", 0)
+        and old["worktree_id"] == plan["worktree_id"] == current["worktree_id"]
+        and str(old["owner_epoch"]) == epoch == str(current["owner_epoch"])
+        and re.fullmatch("[a-f0-9]{64}", digest)
+        and preview["manifest"]["digest"] == digest == current["manifest_digest"],
+        "Wrong transfer manifest",
+    )
+    accept = (
+        "accept",
+        *flags,
+        "--path",
+        "/source/brain",
+        "--expected-epoch",
+        epoch,
+        "--manifest",
+        digest,
+    )
+    require(
+        transfer(*accept, "--dry-run")["manifest_matches"] is True,
+        "Wrong relocation preview",
+    )
+    result = transfer(
+        *accept,
+        "--admin-intent",
+        "writer_transfer_accept",
+        "--expected-state",
+        mid["admin_state"],
+    )
+    _, active = writer_state(name, "active")
+    require(
+        result["transferred"] is True
+        and old["worktree_id"] == active["worktree_id"]
+        and int(active["owner_epoch"]) == int(epoch) + 1,
+        "Writer transfer failed",
+    )
+    # Preserve only the exact newly issued native parent bytes, as in stateful.py.
+    docker(
+        "exec",
+        name,
+        "gosu",
+        "gbrain",
+        "sh",
+        "-ec",
+        records + 'install -m 600 "$1" "$dest" && cmp -s "$1" "$dest"',
+    )
+
+
+def check_writer(name, phase, old, candidate):
+    archive(candidate, old)
+    require(
+        old == PRIOR
+        and re.fullmatch("history-[0-9a-f]{20}", name)
+        and phase in ("seed", "direct", "relocate", "restored")
+        and docker("inspect", "-f", "{{.Image}} {{.HostConfig.NetworkMode}}", name)
+        == (candidate if phase == "direct" else old) + " none",
+        "Unexpected history container",
+    )
+    if phase == "relocate":
+        relocate_default(name)
+    doc, binding = writer_state(name, "active")
+    if phase != "relocate":
+        require(
+            [
+                r["state"]
+                for r in doc["onboarding"]["sources"]
+                if r["source_id"] == "default"
+            ]
+            == ["ready"],
+            "Writer not ready",
+        )
+    records = docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        """
+        set -- /source/.gbrain-owner-*.json
+        dest=/data/aio/gbrain-home/.gbrain/persistence/source-parent-reservation.json
+        test "$#" = 1 && test -s "$1" && test ! -L "$1" && cmp -s "$1" "$dest" || exit 1
+        sha256sum "$dest" /source/brain/.gbrain-owner.json
+        """,
+    )
+    value = [
+        doc["brain_id"],
+        binding["source_incarnation"],
+        binding["worktree_id"],
+        binding["owner_host_id"],
+    ]
+    print(
+        hashlib.sha256(json.dumps(value).encode()).hexdigest()
+        + ":"
+        + hashlib.sha256(records.encode()).hexdigest()
+        + ":"
+        + str(binding["owner_epoch"])
+    )
+
+
 def split_trial(old, candidate, schema):
     require(
         type(schema) is int
-        and schema in (294, 331, 343)
+        and (schema in (294, 331, 343) or (schema == 358 and old == PRIOR))
         and old != candidate
         and all(re.fullmatch("sha256:[a-f0-9]{64}", v) for v in (old, candidate)),
         "Wrong split fixture",
@@ -194,6 +424,8 @@ def split_trial(old, candidate, schema):
         require_accounts(old, candidate)
     env = {**Brain().env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
     del env["AIO_APPDATA"]
+    if schema == 358:
+        return saved_split(old, candidate, env)
     started = time.monotonic()
     with ExitStack() as stack:
         original, branch, clone = [volumes(stack, SPLIT) for _ in range(3)]
@@ -249,7 +481,7 @@ def split_trial(old, candidate, schema):
     )
 
 
-def main(old, candidate, schema):
+def archive(candidate, old):
     require(
         os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
         and not os.getenv("DOCKER_HOST")
@@ -266,6 +498,11 @@ def main(old, candidate, schema):
         and re.fullmatch("[a-f0-9]{40}", facts["revision"]),
         "Split trial differs from verified archive",
     )
+    require(old != candidate, "Expected distinct historical image")
+
+
+def main(old, candidate, schema):
+    archive(candidate, old)
     split_trial(old, candidate, int(schema))
 
 
