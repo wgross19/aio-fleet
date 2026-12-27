@@ -16,6 +16,25 @@ from aio_fleet.upstream import version_sort_key
 
 RETIREMENT = "failed-qualification"
 
+# Before any source PR, the protected tip is the published base itself.
+# Only this exact pre-claim ledger may be retired without a source binding.
+UNBOUND_GBRAIN = {
+    "reason": "failed-before-source",
+    "repo": "wgross19/gbrain-aio",
+    "reservation": "618a508adffbd3c07e178335775b0509cbaf805d97856df22af7b73b7a845b5a",
+    "version": "v0.60.890.0-aio.1",
+    "floor": "v0.60.881.0-aio.1",
+    "source": "69b22e3bbdb2f5b5701524c5bd3d10581481ea6d",
+    "base": "69b22e3bbdb2f5b5701524c5bd3d10581481ea6d",
+    "ledger": "b8a315a8adea4ad90e46d71c6f4e35e69b626578",
+    "snapshot": "3ca155b1a1e04186ba048fbfd8b1a44b7bf8efe00080de5ddb80e7ab2fb46f44",
+    "policy": "395245f4a7419cb17a94f50f7a2c679937fbc8cf01459f940149e8c94c4b9351",
+}
+
+
+def unbound_gbrain(review):
+    return {k: v for k, v in review.items() if k != "fleet"} == UNBOUND_GBRAIN
+
 
 def validate_retired(data):
     """A retired reservation or source can never become active again."""
@@ -46,7 +65,11 @@ def validate_retired(data):
                 "policy",
                 "fleet",
             }
-            or review["reason"] != RETIREMENT
+            or (
+                not unbound_gbrain(review)
+                if key == UNBOUND_GBRAIN["reservation"]
+                else review["reason"] != RETIREMENT
+            )
             or review["repo"] != data["repo"]
             or review["reservation"] != key
             or not all(isinstance(v, str) for v in review.values())
@@ -169,12 +192,17 @@ class Ledger:
         writer = before.get("writer") or {}
         key = active.get("id")
         receipt = data["retired"].get(key)
+        unbound = key == UNBOUND_GBRAIN["reservation"]
         if (
             not receipt
             or key in before.get("retired", {})
             or receipt["run"] != writer.get("run")
             or receipt["review"]["fleet"] != writer.get("fleet")
-            or set(active.get("records", {})) != {"source"}
+            or (
+                "records" in active or not unbound_gbrain(receipt["review"])
+                if unbound
+                else set(active.get("records", {})) != {"source"}
+            )
             or active.get("image") is not None
             or active.get("verified") != []
             or data
@@ -191,7 +219,12 @@ class Ledger:
             review["snapshot"] != transaction(original)
             or review["ledger"] != git("rev-parse", self.head + "^")
             or review["floor"] != before["floor"]
-            or review["source"] != active["records"]["source"]["state"]["main_sha"]
+            or review["source"]
+            != (
+                active["origin"]["base"]
+                if unbound
+                else active["records"]["source"]["state"]["main_sha"]
+            )
             or review["base"] != active["origin"]["base"]
             or review["version"] != active["claim"]["version"]
         ):

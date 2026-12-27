@@ -388,7 +388,8 @@ registries cannot provide an atomic cross-registry update.
 
 ## Retire an unpublished source
 
-Use `retire` only when qualification failed and the bound source must change.
+Use `retire` only when qualification failed and the source must change.
+For the one failure before a source PR, see [GBrain .890](#gbrain-890-before-source).
 A temporary build or runner failure can be retried against the same source
 with fresh evidence. Never replace a binding in place. The operator is
 responsible for confirming the failed qualification and preserving its report.
@@ -420,6 +421,23 @@ responsible for confirming the failed qualification and preserving its report.
    earlier receipts are unchanged. Confirm the writer is clear. On a lost
    response, inspect the receipt before following [recovery](#stop-and-resume).
    Never retry retirement to clear a writer.
+
+### GBrain .890 before source
+
+The first .890 reservation failed the isolated upgrade check from .881
+before either proposal. Reject the waiting source job and verify its final
+state. Review the exact key, ledger head, snapshot, policy and published
+base in [the pinned exception](../src/aio_fleet/release_ledger.py).
+Follow the same protected retirement and receipt checks above. For this
+key only, require no records, no proposal branches or PRs, and the original
+.881 tip. Repeat source preflight, verify .881 on both registries including
+its SHA tag, and require absence of both .890 version tags on each registry
+and of the GitHub tag and release. No .890 source SHA exists.
+
+The `failed-before-source` receipt records the unchanged base in both
+source and base fields. Do not revert the released .881 files. After
+verified retirement, merge the reviewed upgrade fix separately and require
+a fresh reservation, both signed proposals, build and qualification.
 
 ### GBrain .879 retirement review
 
