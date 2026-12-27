@@ -259,6 +259,7 @@ python3() {
   [[ "$mode" != invalid ]]
 }
 fresh_copy() { echo "copy $1"; }
+note() { :; }
 archive() { echo "$*"; }
 verify_recovered() { echo "recover $1"; }
 start() { test "$1" = source; }
@@ -311,3 +312,213 @@ def test_history_rejects_non_hosted_context_before_inspection(override):
         check=False,
     )
     assert result.returncode == 1 and not result.stdout
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "nickname", "version", "schema", "cert", "quiet"]
+)
+def test_saved_358_keeps_split_writer_on_its_real_path(graph, monkeypatch, fault):
+    calls = Mock()
+    for fn in (
+        "boot",
+        "volumes",
+        "wait_for_saved_source",
+        "verify_runtime",
+        "query",
+        "client",
+        "seed_pages",
+        "private_digest",
+        "saved_client",
+        "docker",
+        "settled",
+    ):
+        monkeypatch.setattr(graph, fn, getattr(calls, fn))
+    monkeypatch.setattr(graph.time, "sleep", lambda _: None)
+    storage = paths(graph, 0)
+    original = {**storage, "/source/brain": storage["/my-brain"]}
+    del original["/my-brain"]
+    calls.volumes.return_value = storage
+    calls.boot.side_effect = [nullcontext(i) for i in range(5)]
+    calls.client.return_value = "grant"
+    calls.private_digest.return_value = "private"
+    calls.docker.side_effect = lambda action, cid, *args: (
+        "changed" if cid and fault == "cert" else "cert"
+    )
+
+    def query(cid, sql, db):
+        assert db == "gbrain"
+        if sql == graph.VERSION:
+            if not cid:
+                return "343" if fault == "version" else "358"
+            return "358" if fault == "schema" else "362"
+        if sql == graph.QUIET_SQL:
+            return "f" if fault == "quiet" else "t"
+        assert sql == "SHOW data_directory"
+        return graph.PG
+
+    calls.query.side_effect = query
+    if fault:
+        with pytest.raises(RuntimeError):
+            graph.split_trial(OLD if fault == "nickname" else graph.PRIOR, NEW, 358)
+        return
+    graph.split_trial(graph.PRIOR, NEW, 358)
+    calls.settled.assert_not_called()
+    assert [c.args[1:3] for c in calls.boot.call_args_list] == [
+        (graph.PRIOR, original),
+        (NEW, storage),
+        (NEW, storage),
+        (NEW, original),
+        (NEW, original),
+    ]
+    assert all("AIO_APPDATA" not in c.args[3] for c in calls.boot.call_args_list)
+    assert calls.saved_client.call_args_list == [
+        call(i, "grant", vol, phase, "private")
+        for i, (vol, phase) in enumerate(
+            (
+                (original, "before"),
+                (storage, "after"),
+                (storage, "again"),
+                (original, "after"),
+                (original, "again"),
+            )
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "ready", "untracked", "drift", "mismatch", "epoch"]
+)
+def test_copied_default_transfer_fails_closed(graph, monkeypatch, fault):
+    digest = "d" * 64
+
+    def state(status, epoch):
+        return {
+            "enabled": True,
+            "admin_lock": {"locked": False},
+            "admin_state": "e" * 64,
+            "local_host_id": "host",
+            "onboarding": {
+                "sources": [
+                    {
+                        "source_id": "default",
+                        "state": "ready" if fault == "ready" else "recovery_required",
+                    }
+                ]
+            },
+            "bindings": [
+                {
+                    "state": status,
+                    "owner_host_id": "host",
+                    "source_id": "default",
+                    "local_path": "/source/brain",
+                    "owner_epoch": str(epoch),
+                    "worktree_id": "tree",
+                    "manifest_digest": digest,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(
+        graph,
+        "writer_snapshot",
+        Mock(
+            side_effect=[
+                state("active", 1),
+                state("draining", 1),
+                state("active", 1 if fault == "epoch" else 2),
+            ]
+        ),
+    )
+    cli = Mock(
+        side_effect=[
+            json.dumps(r)
+            for r in [
+                {
+                    "relocated": True,
+                    "manifest": {"digest": "z" * 64 if fault == "drift" else digest},
+                },
+                {
+                    "prepared": True,
+                    "source_id": "default",
+                    "manifest": {"digest": digest},
+                    "worktree_id": "tree",
+                    "owner_epoch": 1,
+                    "untracked_files": int(fault == "untracked"),
+                },
+                {"manifest_matches": fault != "mismatch"},
+                {"transferred": True},
+            ]
+        ]
+    )
+    monkeypatch.setattr(graph, "gcli", cli)
+    execute = Mock()
+    monkeypatch.setattr(graph, "docker", execute)
+    if fault:
+        with pytest.raises(RuntimeError):
+            graph.relocate_default("fixture")
+        assert all("install -m" not in c.args[-1] for c in execute.call_args_list)
+    else:
+        graph.relocate_default("fixture")
+        assert [c.args[4] for c in cli.call_args_list] == [
+            "prepare",
+            "prepare",
+            "accept",
+            "accept",
+        ]
+        assert all(c.args[5] == "default" for c in cli.call_args_list)
+        assert 'install -m 600 "$1" "$dest"' in execute.call_args.args[-1]
+
+
+@pytest.mark.parametrize("fault", ["", "target", "epoch", "binding", "unchanged"])
+def test_358_archive_preserves_original_roots_and_uses_independent_copy(fault):
+    script = Path("infra/runtime/gbrain-history.sh").read_text()
+    branch = script[
+        script.index("  # The named diagnostic") : script.index(
+            '  if [[ "$1" == v0.60.607.0-aio.1 &&'
+        )
+    ]
+    harness = r"""
+set -euo pipefail
+fault=$1
+initial_schema=358 arch=amd64 archive_verified=true preflight=new original=old
+data=app brain=docs old_config=cfg candidate=new source_image=old old_identity=seed
+baseline=stable:original:1 name=fixture
+fresh_copy() {
+ echo "$1 $original_data $original_brain"
+ data="$1-app";brain="$1-docs"
+}
+start() { echo "boot $1 $data $brain"; booted=$1; }
+verify_identity(){ :; }
+sql(){ case "$1" in SELECT*) echo "${proof:-301}";;*) proof=603;;esac; }
+original_file(){ :; }
+note(){ :; }
+stop(){ :; }
+schema(){ if [[ $booted == cfg ]];then echo 358;elif [[ $fault == target ]];then echo 358;else echo 362;fi; }
+archive(){ echo "$* $original_data $original_brain"; }
+verify_recovered(){ echo "check $1"; }
+identity(){ echo seed; }
+writer(){ case "$fault" in binding)echo changed:copy:2;;epoch)echo stable:copy:1;;unchanged)echo stable:original:2;;*)echo stable:copy:2;;esac; }
+docker(){ :; }
+python3(){ echo "$*"; }
+"""
+    result = subprocess.run(
+        ["bash", "-c", harness + branch, "_", fault],
+        capture_output=True,
+        text=True,
+        env={},
+        check=False,
+    )
+    if fault:
+        assert result.returncode != 0 and "check 301" not in result.stdout
+        return
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:6] == [
+        "prepare app docs",
+        "boot new app docs",
+        "boot new app docs",
+        "interrupt-358 362 prepare-app prepare-docs",
+        "restore prepare-app prepare-docs",
+        "boot cfg restore-app restore-docs",
+    ]
+    assert result.stdout.count("boot old restore-app restore-docs") == 2
+    assert result.stdout.endswith("infra/runtime/gbrain_graph.py cfg new 358\n")
