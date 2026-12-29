@@ -256,7 +256,9 @@ def test_881_history_requires_first_boot_before_seeding(trial, monkeypatch, sett
     script = (RUNTIME / "gbrain-history.sh").read_text()
     before, rest = script.split("    verify_vector seed", 1)
     guard = before.split('    test "$(schema)" = "$initial_schema"\n')[-1]
-    assert 'if [[ "$initial_schema" == 358 ]]; then' in guard
+    assert (
+        'if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then' in guard
+    )
     assert "wait_for_upgrade(sys.argv[1])" in rest.split('  start "$candidate"')[0]
     assert 'wait_for_saved_source(sys.argv[1], {"/data/aio"})' in guard
     receipt = '{"state":"keyword_only","source":"default"}'
@@ -1065,7 +1067,7 @@ def test_refuses_arbitrary_or_supported_schema_mutation(trial, version, monkeypa
 
 def test_history_validates_native_schema_and_gbrain_database():
     script = (RUNTIME / "gbrain-history.sh").read_text()
-    for revision in (294, 331, 343, 358):
+    for revision in (294, 331, 343, 358, 362):
         assert f"initial_schema={revision}" in script
     assert "apply-migrations --list --json --require-db" in script
     assert ".schemaVer == $actual and .latest == $actual" in script
@@ -1359,7 +1361,8 @@ docker() {
 @pytest.mark.parametrize(
     "mode", ["release", "arm64", "diagnostic", "old", "native", "label", "revision"]
 )
-def test_history_881_only_on_exact_native_archive(mode):
+@pytest.mark.parametrize("release", ["890", "893"])
+def test_registered_history_only_on_exact_native_archive(mode, release):
     script = (RUNTIME / "gbrain-history.sh").read_text()
     harness = r"""
 set -euo pipefail
@@ -1381,6 +1384,11 @@ docker() {
 }
 trial(){ echo "$*"; }
 """
+    if release == "893":
+        harness = harness.replace("0.60.890.0", "0.60.893.0").replace(
+            "dc67a8c6836fd441179ebedc775574fc519bbb01",
+            "7a75cc05bfc7e82435feeac5cd20de68948e4ca4",
+        )
     result = subprocess.run(
         ["bash", "-c", harness + script[script.index("failed=0") :], "_", mode],
         env={},
@@ -1394,6 +1402,11 @@ trial(){ echo "$*"; }
     assert result.returncode == 0, result.stderr
     rows = result.stdout.splitlines()
     if mode == "release":
+        if release == "893":
+            assert rows.pop(0) == (
+                "v0.60.890.0-aio.1 "
+                "5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8"
+            )
         assert (
             rows.pop(0)
             == "v0.60.881.0-aio.1 c33c976c71af47b2829a8f591e830288c47ca3720270ac0ff2fbfaaff0fb8b5f"

@@ -317,7 +317,10 @@ def test_history_rejects_non_hosted_context_before_inspection(override):
 @pytest.mark.parametrize(
     "fault", ["", "nickname", "version", "schema", "cert", "quiet"]
 )
-def test_saved_358_keeps_split_writer_on_its_real_path(graph, monkeypatch, fault):
+@pytest.mark.parametrize("schema,target", [(358, 362), (358, 364), (362, 364)])
+def test_split_writer_on_its_real_path(graph, monkeypatch, fault, schema, target):
+    monkeypatch.setenv("WRITER_TARGET", str(target))
+    prior = graph.PRIOR if schema == 358 else graph.PUBLISHED_890
     calls = Mock()
     for fn in (
         "boot",
@@ -349,8 +352,8 @@ def test_saved_358_keeps_split_writer_on_its_real_path(graph, monkeypatch, fault
         assert db == "gbrain"
         if sql == graph.VERSION:
             if not cid:
-                return "343" if fault == "version" else "358"
-            return "358" if fault == "schema" else "362"
+                return "343" if fault == "version" else str(schema)
+            return str(schema) if fault == "schema" else str(target)
         if sql == graph.QUIET_SQL:
             return "f" if fault == "quiet" else "t"
         assert sql == "SHOW data_directory"
@@ -359,12 +362,12 @@ def test_saved_358_keeps_split_writer_on_its_real_path(graph, monkeypatch, fault
     calls.query.side_effect = query
     if fault:
         with pytest.raises(RuntimeError):
-            graph.split_trial(OLD if fault == "nickname" else graph.PRIOR, NEW, 358)
+            graph.split_trial(OLD if fault == "nickname" else prior, NEW, schema)
         return
-    graph.split_trial(graph.PRIOR, NEW, 358)
+    graph.split_trial(prior, NEW, schema)
     calls.settled.assert_not_called()
     assert [c.args[1:3] for c in calls.boot.call_args_list] == [
-        (graph.PRIOR, original),
+        (prior, original),
         (NEW, storage),
         (NEW, storage),
         (NEW, original),
@@ -470,7 +473,10 @@ def test_copied_default_transfer_fails_closed(graph, monkeypatch, fault):
 
 
 @pytest.mark.parametrize("fault", ["", "target", "epoch", "binding", "unchanged"])
-def test_358_archive_preserves_original_roots_and_uses_independent_copy(fault):
+@pytest.mark.parametrize("schema,target", [(358, 362), (358, 364), (362, 364)])
+def test_archive_preserves_original_roots_and_uses_independent_copy(
+    fault, schema, target
+):
     script = Path("infra/runtime/gbrain-history.sh").read_text()
     branch = script[
         script.index("  # The named diagnostic") : script.index(
@@ -480,7 +486,7 @@ def test_358_archive_preserves_original_roots_and_uses_independent_copy(fault):
     harness = r"""
 set -euo pipefail
 fault=$1
-initial_schema=358 arch=amd64 archive_verified=true preflight=new original=old
+initial_schema=$2 writer_target=$3 arch=amd64 archive_verified=true preflight=new original=old
 data=app brain=docs old_config=cfg candidate=new source_image=old old_identity=seed
 baseline=stable:original:1 name=fixture
 fresh_copy() {
@@ -493,7 +499,7 @@ sql(){ case "$1" in SELECT*) echo "${proof:-301}";;*) proof=603;;esac; }
 original_file(){ :; }
 note(){ :; }
 stop(){ :; }
-schema(){ if [[ $booted == cfg ]];then echo 358;elif [[ $fault == target ]];then echo 358;else echo 362;fi; }
+schema(){ if [[ $booted == cfg ]];then echo "$initial_schema";elif [[ $fault == target ]];then echo "$initial_schema";else echo "$writer_target";fi; }
 archive(){ echo "$* $original_data $original_brain"; }
 verify_recovered(){ echo "check $1"; }
 identity(){ echo seed; }
@@ -502,7 +508,7 @@ docker(){ :; }
 python3(){ echo "$*"; }
 """
     result = subprocess.run(
-        ["bash", "-c", harness + branch, "_", fault],
+        ["bash", "-c", harness + branch, "_", fault, str(schema), str(target)],
         capture_output=True,
         text=True,
         env={},
@@ -516,9 +522,16 @@ python3(){ echo "$*"; }
         "prepare app docs",
         "boot new app docs",
         "boot new app docs",
-        "interrupt-358 362 prepare-app prepare-docs",
+        f"interrupt-{schema} {target} prepare-app prepare-docs",
         "restore prepare-app prepare-docs",
         "boot cfg restore-app restore-docs",
     ]
     assert result.stdout.count("boot old restore-app restore-docs") == 2
-    assert result.stdout.endswith("infra/runtime/gbrain_graph.py cfg new 358\n")
+    assert result.stdout.endswith(f"infra/runtime/gbrain_graph.py cfg new {schema}\n")
+
+
+@pytest.mark.parametrize("target", ["362", "363", "365", ""])
+def test_890_split_rejects_other_destinations(graph, monkeypatch, target):
+    monkeypatch.setenv("WRITER_TARGET", target)
+    with pytest.raises(RuntimeError, match="Unreviewed split destination"):
+        graph.split_trial(graph.PUBLISHED_890, NEW, 362)
