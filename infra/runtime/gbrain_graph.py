@@ -31,6 +31,9 @@ from migration_replay import (
 from schema_replay import SPLIT, VERSION, cold_copy, require_accounts
 from stateful import GBRAIN, ORIGIN, Brain, docker, gcli, request, require, volumes
 
+PUBLISHED_890 = (
+    "sha256:7c20b6b0b8477a16c44f868dd83026053351cf3698a4e625a10630b4bb7b62c1"
+)
 PRIOR = "sha256:a441ee882e1bfc62f9e749c4150cfa97ec6fb7dfd1baab367f6b984a05319c8b"
 PG, HOME, _, _ = SPLIT
 CERT = certificate(SPLIT)
@@ -199,8 +202,8 @@ def edit_default(cid, writer, phase):
     raise RuntimeError("Missing new fact job for the committed MCP edit")
 
 
-def saved_split(old, candidate, env):
-    """Schema 358 created a registered default writer, not a legacy graph job."""
+def saved_split(old, candidate, env, schema, target):
+    """These releases created a registered default writer, not a legacy graph job."""
     with ExitStack() as stack:
         alias = volumes(stack, SPLIT)
         normal = dict(alias)
@@ -208,7 +211,9 @@ def saved_split(old, candidate, env):
         with boot(GBRAIN, old, normal, {**env, "EMBEDDING_MODEL": "none"}) as cid:
             wait_for_saved_source(cid, normal)
             verify_runtime(cid, HOME)
-            require(query(cid, VERSION, "gbrain") == "358", "Wrong saved predecessor")
+            require(
+                query(cid, VERSION, "gbrain") == str(schema), "Wrong saved predecessor"
+            )
             cert = docker("exec", cid, "sha256sum", CERT)
             seed_pages(cid, HOME)
             keys = client(cid)
@@ -233,14 +238,14 @@ def saved_split(old, candidate, env):
             with boot(GBRAIN, candidate, paths, env) as cid:
                 verify_runtime(cid, HOME)
                 require(
-                    query(cid, VERSION, "gbrain") == "362"
+                    query(cid, VERSION, "gbrain") == str(target)
                     and query(cid, "SHOW data_directory", "gbrain") == PG
                     and docker("exec", cid, "sha256sum", CERT) == cert,
                     "Wrong saved cluster, schema or certificate",
                 )
                 saved_client(cid, keys, paths, phase, digest)
     print(
-        "Verified split saved .881 writer, fenced alias and recreation 358", flush=True
+        f"Verified split saved writer, fenced alias and recreation {schema}", flush=True
     )
 
 
@@ -264,7 +269,7 @@ def writer_state(name, state):
 
 
 def relocate_default(name):
-    """Explicit native self-transfer on a fenced, disposable .881 copy only."""
+    """Explicit native self-transfer on a fenced, disposable registered copy only."""
 
     def transfer(*args):
         return json.loads(gcli(name, "sources", "writer", "transfer", *args, "--json"))
@@ -365,7 +370,7 @@ def relocate_default(name):
 def check_writer(name, phase, old, candidate):
     archive(candidate, old)
     require(
-        old == PRIOR
+        old in (PRIOR, PUBLISHED_890)
         and re.fullmatch("history-[0-9a-f]{20}", name)
         and phase in ("seed", "direct", "relocate", "restored")
         and docker("inspect", "-f", "{{.Image}} {{.HostConfig.NetworkMode}}", name)
@@ -415,7 +420,11 @@ def check_writer(name, phase, old, candidate):
 def split_trial(old, candidate, schema):
     require(
         type(schema) is int
-        and (schema in (294, 331, 343) or (schema == 358 and old == PRIOR))
+        and (
+            schema in (294, 331, 343)
+            or (schema == 358 and old == PRIOR)
+            or (schema == 362 and old == PUBLISHED_890)
+        )
         and old != candidate
         and all(re.fullmatch("sha256:[a-f0-9]{64}", v) for v in (old, candidate)),
         "Wrong split fixture",
@@ -424,8 +433,13 @@ def split_trial(old, candidate, schema):
         require_accounts(old, candidate)
     env = {**Brain().env, "POSTGRES_PASSWORD": secrets.token_hex(24)}
     del env["AIO_APPDATA"]
-    if schema == 358:
-        return saved_split(old, candidate, env)
+    if schema in (358, 362):
+        target = os.getenv("WRITER_TARGET")
+        require(
+            (schema, target) in {(358, "362"), (358, "364"), (362, "364")},
+            "Unreviewed split destination",
+        )
+        return saved_split(old, candidate, env, schema, target)
     started = time.monotonic()
     with ExitStack() as stack:
         original, branch, clone = [volumes(stack, SPLIT) for _ in range(3)]

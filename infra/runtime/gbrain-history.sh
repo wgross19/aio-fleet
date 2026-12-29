@@ -30,6 +30,9 @@ trial() (
   if [[ "$1" == v0.60.881.0-aio.1 ]]; then
     test "$old_config" = sha256:a441ee882e1bfc62f9e749c4150cfa97ec6fb7dfd1baab367f6b984a05319c8b
     options=(-e EMBEDDING_MODEL=none -e AIO_BACKGROUND_TASKS=false)
+  elif [[ "$1" == v0.60.890.0-aio.1 ]]; then
+    test "$old_config" = sha256:7c20b6b0b8477a16c44f868dd83026053351cf3698a4e625a10630b4bb7b62c1
+    options=(-e EMBEDDING_MODEL=none -e AIO_BACKGROUND_TASKS=false)
   fi
   name="history-$(openssl rand -hex 10)"
   data="$(docker volume create)"
@@ -142,6 +145,13 @@ from gbrain_config import verify_runtime
 verify_runtime(sys.argv[1])
 ' "$name"
     fi
+    if [[ "$current" == 364 ]]; then
+      PYTHONPATH=infra/runtime python3 -c '
+import sys
+from schema_replay import verify_lookup_indexes
+verify_lookup_indexes(sys.argv[1])
+' "$name"
+    fi
     echo "Verified schema $initial_schema to $current"
   }
   stop() {
@@ -180,8 +190,8 @@ connect(sys.argv[1], json.load(sys.stdin), read_only=True)
       test "$current" = "$old_identity"
       verify_grant
       verify_vector check
-      if [[ "$initial_schema" == 358 ]]; then
-        test "$(schema)" = 362
+      if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
+        test "$(schema)" = "$writer_target"
         test "$(writer direct)" = "$baseline"
       fi
       if [[ "$mounted" == 0 ]]; then
@@ -196,7 +206,7 @@ connect(sys.argv[1], json.load(sys.stdin), read_only=True)
   # The registered default writer must own every note before a cold transfer.
   # A raw file in that root would be untracked by the native manifest.
   note() {
-    if [[ "$initial_schema" == 358 ]]; then
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
       printf '%s\n' '---' "title: History $2" 'type: note' '---' '' "History proof $1." |
         docker exec -i "$name" gosu gbrain gbrain put "$2" --source-id default \
           --content-origin tool_output --request-id "$(cat /proc/sys/kernel/random/uuid)" >/dev/null
@@ -206,7 +216,7 @@ connect(sys.argv[1], json.load(sys.stdin), read_only=True)
     fi
   }
   original_file() {
-    if [[ "$initial_schema" == 358 ]]; then
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
       docker exec "$name" grep -Fxq "History proof $1." "/source/brain/$2.md"
       test "$(sql "SELECT count(*) FROM pages WHERE source_id='default' AND slug='$2' AND deleted_at IS NULL AND compiled_truth LIKE '%History proof $1.%'")" = 1
       return
@@ -248,7 +258,7 @@ prepare_arm607(*sys.argv[1:])
     verify_vector check
     test "$(sql 'SELECT sum(proof) FROM history_probe')" = "$1"
     original_file original history
-    if [[ "$initial_schema" == 358 ]]; then
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
       test "$(writer restored)" = "$recovered"
     fi
     docker exec "$name" test ! -e /source/brain/after.md
@@ -256,6 +266,7 @@ prepare_arm607(*sys.argv[1:])
   start "$source_image" "$1"
   case "$1" in
     v0.60.881.0-aio.1) initial_schema=358 ;;
+    v0.60.890.0-aio.1) initial_schema=362 ;;
     v0.60.607.0-aio.1) initial_schema=294 ;;
     v0.60.764.0-aio.1) initial_schema=331 ;;
     sha-17b447a07dae69a60b79d58376404eccccb03086) initial_schema=343 ;;
@@ -264,15 +275,15 @@ prepare_arm607(*sys.argv[1:])
   old_identity=""
   if [[ "$1" != v0.60.607.0-aio.1 || "$arch" != arm64 ]]; then
     test "$(schema)" = "$initial_schema"
-    if [[ "$initial_schema" == 358 ]]; then
-      # HTTPS starts before .881 finishes indexing and its first doctor run.
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
+      # HTTPS starts before a registered source finishes indexing and its first doctor run.
       # Require the empty-root receipt before writing any fixture data.
       PYTHONPATH=infra/runtime python3 -c '
 import sys
 from migration_replay import wait_for_saved_source
 wait_for_saved_source(sys.argv[1], {"/data/aio"})
 ' "$name"
-      echo "Verified .881 first boot before seeding"
+      echo "Verified $1 first boot before seeding"
     fi
     initial_vector="$(sql "SELECT installed_version FROM pg_available_extensions WHERE name='vector'")"
     verify_vector seed
@@ -286,7 +297,7 @@ print(json.dumps(client(sys.argv[1], read_only=True)))
     mounted="$(docker exec "$name" gosu postgres psql -AtqX -v ON_ERROR_STOP=1 -d gbrain \
       -c "SELECT count(*) FROM sources WHERE local_path='/source/brain'")"
     [[ "$mounted" == 0 || "$mounted" == 1 ]]
-    if [[ "$initial_schema" == 358 ]]; then
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
       test "$mounted" = 1
       baseline="$(writer seed)"
       test -n "$baseline"
@@ -307,7 +318,7 @@ print(json.dumps(client(sys.argv[1], read_only=True)))
     fi
   fi
   sql 'CREATE TABLE history_probe AS SELECT 301 AS proof'
-  if [[ "$initial_schema" == 358 ]]; then
+  if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
     note original history
   else
     docker exec "$name" gosu gbrain sh -ec 'echo original >/source/brain/history.md'
@@ -326,7 +337,7 @@ wait_for_upgrade(sys.argv[1])
     original_data="$data"
     original_brain="$brain"
     fresh_copy prepare
-    if [[ "$initial_schema" == 358 ]]; then
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
       # Preserve the independent stopped copy. Upgrade the original writer in place.
       frozen_data="$data"; frozen_brain="$brain"
       data="$original_data"; brain="$original_brain"
@@ -357,16 +368,16 @@ wait_for_upgrade(sys.argv[1])
   if "$staged"; then
     if [[ "$initial_schema" == 343 ]]; then
       archive interrupt "$migrated"
-    elif [[ "$initial_schema" == 358 ]]; then
-      test "$migrated" = 362
-      archive interrupt-358 "$migrated"
+    elif [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
+      test "$migrated" = "$writer_target"
+      archive "interrupt-$initial_schema" "$migrated"
     fi
     # Reconstitute another isolated copy with its original PG owners.
     # The historical image never sees the migrated database.
     fresh_copy restore
-    if [[ "$initial_schema" == 358 ]]; then
+    if [[ "$initial_schema" == 358 || "$initial_schema" == 362 ]]; then
       start "$old_config" relocated
-      test "$(schema)" = 358
+      test "$(schema)" = "$initial_schema"
       test "$(identity)" = "$old_identity"
       recovered="$(writer relocate)"
       test -n "$recovered"
@@ -388,7 +399,7 @@ wait_for_upgrade(sys.argv[1])
     # Only the AMD64 archive run has a verified candidate.json for the
     # split /my-brain trial. Both paths must complete cold recovery above.
     if [[ "$arch" == amd64 && "$archive_verified" == true ]]; then
-      python3 infra/runtime/gbrain_graph.py "$old_config" "$candidate" "$initial_schema"
+      WRITER_TARGET="${writer_target:-}" python3 infra/runtime/gbrain_graph.py "$old_config" "$candidate" "$initial_schema"
     fi
   fi
   if [[ "$1" == v0.60.607.0-aio.1 && "$arch" == arm64 ]]; then
@@ -402,16 +413,27 @@ wait_for_upgrade(sys.argv[1])
 failed=0
 while read -r version amd64 arm64; do
   # Run outside an if/|| chain so errexit remains active inside the trial.
-  if [[ "$version" == v0.60.881.0-aio.1 ]]; then
-    # No ARM64 publication. The pinned historical diagnostic is not a .890 archive.
+  if [[ "$version" == v0.60.881.0-aio.1 || "$version" == v0.60.890.0-aio.1 ]]; then
+    # Only a verified AMD64 archive may exercise a registered writer.
     [[ "$arch" == amd64 && "$archive_verified" == true ]] || continue
     label="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$candidate")"
     native="$(docker run --rm --network none --entrypoint cat "$candidate" /opt/gbrain/VERSION)"
-    [[ "$label" == v0.60.890.0-aio.1 || "$native" == 0.60.890.0 ]] || continue
-    test "$label" = v0.60.890.0-aio.1
-    test "$native" = 0.60.890.0
+    if [[ "$label" == v0.60.893.0-aio.1 || "$native" == 0.60.893.0 ]]; then
+      test "$label" = v0.60.893.0-aio.1
+      test "$native" = 0.60.893.0
+      revision=7a75cc05bfc7e82435feeac5cd20de68948e4ca4
+      writer_target=364
+    elif [[ "$label" == v0.60.890.0-aio.1 || "$native" == 0.60.890.0 ]]; then
+      test "$label" = v0.60.890.0-aio.1
+      test "$native" = 0.60.890.0
+      [[ "$version" == v0.60.881.0-aio.1 ]] || continue
+      revision=dc67a8c6836fd441179ebedc775574fc519bbb01
+      writer_target=362
+    else
+      continue
+    fi
     test "$preflight" != "$original"
-    test "$(docker run --rm --network none --entrypoint cat "$candidate" /opt/gbrain/.git/HEAD)" = dc67a8c6836fd441179ebedc775574fc519bbb01
+    test "$(docker run --rm --network none --entrypoint cat "$candidate" /opt/gbrain/.git/HEAD)" = "$revision"
   fi
   set +e
   digest="$amd64"
@@ -424,6 +446,7 @@ while read -r version amd64 arm64; do
     failed=1
   fi
 done <<'PINS'
+v0.60.890.0-aio.1 5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8 -
 v0.60.881.0-aio.1 c33c976c71af47b2829a8f591e830288c47ca3720270ac0ff2fbfaaff0fb8b5f -
 sha-17b447a07dae69a60b79d58376404eccccb03086 0a6567426e9fc7c5c3a0948973e09d1e3c7f75b8e8b6b015c7dfef4408a90843 b2ee4b25ad067985eb0fde15d4e1eb06f2b38a59302c3d16832bbad565e9c17a
 v0.60.764.0-aio.1 5b7c66558dbae87cc74940aaf04c08aab6fe0603eacb9355f3bd1d2e67c619b3 eabfa5493c82140704377b41f3afcc91cb9795796a71cf51d932771955906912

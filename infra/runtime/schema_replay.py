@@ -29,7 +29,7 @@ from stateful import (
 from stateful import gbrain_refusal as refusal
 
 OLD = 343
-TARGETS = (350, 351, 354, 355, 358, 362)
+TARGETS = (350, 351, 354, 355, 358, 362, 364)
 NEW = max(TARGETS)
 PENDING = range(OLD + 1, NEW + 1)
 VERSION = "SELECT value FROM public.config WHERE key='version'"
@@ -408,7 +408,7 @@ def require_accounts(old, candidate):
 
 def prepare_history(old, candidate, schema, original, branch, env):
     if schema != 294:
-        require(schema in (331, 343, 358), "Unreviewed predecessor")
+        require(schema in (331, 343, 358, 362), "Unreviewed predecessor")
         cold_copy(candidate, original, branch)
         return
     require_accounts(old, candidate)
@@ -426,11 +426,11 @@ def prepare_history(old, candidate, schema, original, branch, env):
     )
 
 
-def instrument_358(old, data):
-    """Instrument only a disposable PG copy. Never start a relocated .881 writer."""
+def instrument_writer(old, data, start):
+    """Instrument only a disposable PG copy. Never start a relocated writer."""
     require(
         re.fullmatch("sha256:[0-9a-f]{64}", old) and re.fullmatch("[0-9a-f]{64}", data),
-        "Expected disposable .881 copy",
+        "Expected disposable writer copy",
     )
     result = docker(
         "run",
@@ -462,7 +462,7 @@ def instrument_358(old, data):
         """,
         stdin=VERSION + ";\n" + INSTRUMENT + ";\n",
     )
-    require(result == "358", "Wrong .881 recovery point")
+    require(result == str(start), "Wrong writer recovery point")
 
 
 def archive_interruptions(old, candidate, target, original, env, *, start=OLD):
@@ -472,7 +472,7 @@ def archive_interruptions(old, candidate, target, original, env, *, start=OLD):
         and type(start) is int
         and (
             (start == OLD and target in (OLD, *TARGETS))
-            or (start, target) == (358, 362)
+            or (start, target) in {(358, 362), (358, 364), (362, 364)}
         ),
         "Unreviewed archive schema",
     )
@@ -486,8 +486,8 @@ def archive_interruptions(old, candidate, target, original, env, *, start=OLD):
         with ExitStack() as stack:
             failed = volumes(stack, MOUNTS[GBRAIN])
             cold_copy(candidate, original, failed)
-            if start == 358:
-                instrument_358(old, failed["/data/aio"])
+            if start in (358, 362):
+                instrument_writer(old, failed["/data/aio"], start)
             else:
                 with boot(GBRAIN, old, failed, env) as cid:
                     require(
@@ -549,7 +549,8 @@ def prepare_arm607(old, candidate, schema, *ids):
 
 
 def archive_history(action, old, candidate, schema, *ids):
-    interrupt = action in ("interrupt", "interrupt-358")
+    starts = {"interrupt": OLD, "interrupt-358": 358, "interrupt-362": 362}
+    interrupt = action in starts
     require(
         platform.machine() == "x86_64"
         and (interrupt or action in ("prepare", "restore"))
@@ -558,7 +559,7 @@ def archive_history(action, old, candidate, schema, *ids):
     )
     original, env = history_inputs(old, candidate, ids)
     if interrupt:
-        start = 358 if action == "interrupt-358" else OLD
+        start = starts[action]
         archive_interruptions(old, candidate, int(schema), original, env, start=start)
         return
     branch = dict(zip(MOUNTS[GBRAIN], ids[2:], strict=True))
@@ -656,7 +657,7 @@ def verify(cid, version, *, named=False):
         ):
             require(query(cid, sql, "gbrain") == "t", f"Unexpected {name}")
 
-    if version == 362:
+    if version >= 362:
         for sql, name in (
             (VECTOR_INDEX, "vector indexes"),
             (LIBRARIES, "libraries"),
@@ -664,6 +665,31 @@ def verify(cid, version, *, named=False):
             (KEPT_PAGES, "kept pages"),
         ):
             require(query(cid, sql, "gbrain") == "t", f"Unexpected {name}")
+
+    if version == 364:
+        verify_lookup_indexes(cid)
+
+
+# The native PG17 fixtures use UTF8. Require the v363 person lookup and all
+# three v364 indexes, including readiness after a concurrent index build.
+LOOKUP_INDEXES = """
+SELECT count(*) = 4 AND current_setting('server_encoding') = 'UTF8'
+FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+JOIN pg_am a ON a.oid=c.relam
+WHERE i.indisvalid AND i.indisready AND i.indislive
+AND c.relnamespace='public'::regnamespace
+AND (c.relname, i.indrelid, a.amname, i.indnkeyatts, i.indpred IS NOT NULL,
+     i.indexprs IS NOT NULL) IN (
+  ('idx_pages_person_keys', 'public.pages'::regclass, 'gin', 1, true, true),
+  ('idx_fact_withdrawals_hash', 'public.fact_withdrawals'::regclass, 'btree', 4, false, false),
+  ('idx_content_chunks_claim_key', 'public.content_chunks'::regclass, 'btree', 2, false, true),
+  ('idx_pages_facts_fence', 'public.pages'::regclass, 'btree', 2, true, false)
+)
+"""
+
+
+def verify_lookup_indexes(cid):
+    require(query(cid, LOOKUP_INDEXES, "gbrain") == "t", "Unexpected lookup indexes")
 
 
 def projection_preview(cid):
