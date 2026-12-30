@@ -1,4 +1,4 @@
-name: GBrain 893 offline shadow trial
+name: GBrain 893 isolated supplements
 on:
   push:
     branches: [test/gbrain-893-dind-shadow]
@@ -38,13 +38,15 @@ jobs:
       - name: Isolated lifecycle and cleanup
         env:
           SHADOW_HOST: ${{ runner.environment }}
-        run: bash infra/isolated-shadow/runner.sh
+        run: bash infra/isolated-shadow/supplement.sh
       - name: Keep only sanitized shadow measurements
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: shadow-893-${{ github.run_id }}-${{ github.run_attempt }}
+          name: supplement-893-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/shadow/observations.json
+            ${{ runner.temp }}/shadow/bridge.json
+            ${{ runner.temp }}/shadow/custom_owner.json
+            ${{ runner.temp }}/shadow/transaction.json
             ${{ runner.temp }}/shadow/telemetry
           if-no-files-found: error
           retention-days: 7
