@@ -165,10 +165,37 @@ def sample(char):
     image='sha256:'+char*64
     secret=char*48
     trace.__globals__.update(session=session,image=image)
-    rows={"none":[session+secret,[session,image],[{"Target":"POSTGRES_PASSWORD","Value":secret}]]}
+    timestamp="1800000001" if char=="a" else "1800000002"
+    xml=f"<Container><DateInstalled>{timestamp}</DateInstalled>{session}{secret}</Container>"
+    rows={"none":[xml,[session,image],[{"Target":"POSTGRES_PASSWORD","Value":secret}]]}
     d={"Mounts":[],"HostConfig":{"NetworkMode":"none","PortBindings":{},"Privileged":False},"Config":{"Env":["POSTGRES_PASSWORD="+secret],"User":"","Entrypoint":[],"Cmd":[]}}
     return trace(rows,d)
 assert sample('a')==sample('b')
+"""
+    subprocess.run(
+        [sys.executable, "-IB", "-c", code, str(ROOT / "check.py")], check=True
+    )
+
+
+def test_save_time_is_the_only_ignored_xml_change():
+    code = """
+import runpy,sys
+stable=runpy.run_path(sys.argv[1])['stable_xml']
+date='<DateInstalled>1800000001</DateInstalled>'
+def doc(inner):
+    return '<Container>'+inner+'<Config Mask="true">1800000001</Config></Container>'
+xml=doc(date)
+assert stable(xml)==stable(doc(date.replace('001','002')))
+assert stable(xml)!=stable(xml.replace('true','false'))
+assert stable(xml)!=stable(xml.replace('001</Config>', '002</Config>'))
+assert stable(xml)!=stable(xml.replace('<Config', ' <Config'))
+for bad in ('',date*2,'<Other>'+date+'</Other>',date.replace('1800000001',''),
+            date.replace('1800000001','180000000x'),date.replace('1800000001','0180000001'),
+            date.replace('1800000001','&#49;800000001'),date.replace('>1',' a="1">1'),
+            date.replace('>1','><Other/>1'),'<!--'+date+'-->'+date):
+    try: stable(doc(bad))
+    except (AssertionError,ValueError): continue
+    raise SystemExit('accepted ambiguous save time')
 """
     subprocess.run(
         [sys.executable, "-IB", "-c", code, str(ROOT / "check.py")], check=True

@@ -161,6 +161,19 @@ def unique(items):
     return obj
 
 
+def stable_xml(xml):
+    # postToXML writes time() on every save. The PHP driver checks the clock
+    # interval. Require a single literal root child and preserve all other bytes.
+    root = ET.fromstring(xml)
+    (date,) = root.iter("DateInstalled")
+    assert root.tag == "Container" and date in root
+    assert not date.attrib and not len(date)
+    assert re.fullmatch("[1-9][0-9]{9}", date.text or "")
+    tag = "<DateInstalled>" + date.text + "</DateInstalled>"
+    assert xml.count("<DateInstalled") == 1 and xml.count(tag) == 1
+    return xml.replace(tag, "<DateInstalled>@save-time@</DateInstalled>", 1)
+
+
 def normalized_trace(both, d):
     # Hash only the synthetic fixture. Normalize the two random sentinels,
     # deployment path and image ID after comparing every real value.
@@ -179,7 +192,12 @@ def normalized_trace(both, d):
         return "sha256:" + hashlib.sha256(data.encode()).hexdigest()
 
     result = {
-        name: checksum({net: row[index] for net, row in both.items()})
+        name: checksum(
+            {
+                net: stable_xml(row[0]) if index == 0 else row[index]
+                for net, row in both.items()
+            }
+        )
         for index, name in enumerate(("xml", "argv", "fields"))
     }
     result["engine"] = checksum(

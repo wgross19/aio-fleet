@@ -15,7 +15,13 @@ function save_form($a) {
     foreach ($a['Config'] as $row) {
         foreach ($row as $k=>$v) $post['conf'.$k][]=$v;
     }
-    return postToXML($post);
+    $before=time();
+    $xml=postToXML($post);
+    $after=time();
+    demand(preg_match_all('~<DateInstalled>([1-9][0-9]{9})</DateInstalled>~',$xml,$matches)===1,'install timestamp');
+    $installed=(int)$matches[1][0];
+    demand($before <= $installed && $installed <= $after,'install time outside save');
+    return $xml;
 }
 function trial($name,$net) {
     $xml=file_get_contents('/bundle/'.$name.'.xml');

@@ -32,6 +32,8 @@ bash run.sh
 
 PHP runs unprivileged and disconnected, without a Docker socket. The trusted Python checker compares both bridge and disconnected arguments before emitting NUL-delimited disconnected launch plans. The runner tests eight mutations per case. It checks 13 create/inspect operations and 38 actual starts, including four manual schema 343 predecessors, eight schema 362 predecessors and 26 candidate starts. Only the empty seed gets a storage selector in cases 04–07. Candidate launches preserve the historical omissions. The synthetic loopback responder cannot verify real model behavior.
 
+Unraid writes the current second to `DateInstalled` on each save. Check the timestamp against the save interval and require a single plain decimal element directly under `Container`. For the XML trace only, replace its value with `@save-time@` before hashing. Keep the original saved XML for reload, field checks and command generation. Use the same procedure for native calibration and isolated replay. A changed harness digest requires a new reference.
+
 Retain only reviewed, sanitized `observations.json` and independent monitoring evidence. Destroy the entire disposable daemon and private storage after verifying cleanup. Raw XML, command arguments, logs, client state and inspect output may contain generated credentials. A failure or interruption invalidates the run.
 
 ## Complete a selected compatibility packet
