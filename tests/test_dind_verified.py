@@ -1,4 +1,4 @@
-"""A DinD-only release still needs a new build, complete evidence and two reviews."""
+"""A DinD-only release still needs a new build, complete evidence and protected review."""
 
 import json
 from copy import deepcopy
@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_field_evidence import NOW, filled, generate, setup
+from test_field_evidence import NOW, filled, setup
 
 from aio_fleet import dind_policy as policy
 from aio_fleet import docker_manager as dm
@@ -21,11 +21,8 @@ RULE = policy.RULES[policy.SOURCE]
 CPU = policy.CPU
 
 
-def sign(doc, signer, namespace=policy.DOMAIN):
-    payload = dm.aggregate(doc)
-    host = doc["docker_man"]
-    host["receipt"] = dm.pin(payload)
-    host["signature"] = signer(payload, namespace)["signature"]
+def seal(doc):
+    doc["docker_man"]["receipt"] = dm.pin(dm.aggregate(doc))
 
 
 def reviewed(t, doc):
@@ -37,7 +34,6 @@ def reviewed(t, doc):
 @pytest.fixture(scope="module")
 def verified(tmp_path_factory):
     folder = tmp_path_factory.mktemp("dind")
-    public, signer = generate(tmp_path_factory.mktemp("synthetic-verifier"))
     repo, source, build = setup("gbrain-aio")
     native = filled(repo, source, build)
     source = json.loads(
@@ -58,15 +54,11 @@ def verified(tmp_path_factory):
     raw = _canonical({"rootfs": {"diff_ids": layers}})
     config, _size = store.receipt(json.loads(raw))
     build["facts"] = {CPU: {"config": config, "subject": build["platforms"][CPU]}}
-    rule = replace(RULE, origin=dm.pin(source))
-    enrollment = (
-        public,
-        (NOW - timedelta(days=1)).isoformat(),
-        (NOW + timedelta(days=3)).isoformat(),
+    rule = replace(
+        RULE, origin=dm.pin(source), valid_from=(NOW - timedelta(days=1)).isoformat()
     )
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(policy, "RULES", {policy.SOURCE: rule})
-        patch.setattr(policy, "VERIFIERS", {policy.SOURCE: enrollment})
         patch.setattr(production_publish, "current_time", lambda: NOW)
         form = field.challenge(repo, source, build)
         assert (
@@ -172,10 +164,9 @@ def verified(tmp_path_factory):
         for k in ("models", "restoration"):
             host[k] = dict.fromkeys(host[k], "passed")
             host[k]["receipt"] = dm.pin({"proof": k})
-        sign(doc, signer)
+        seal(doc)
         yield SimpleNamespace(
             doc=doc,
-            signer=signer,
             repo=repo,
             source=source,
             build=build,
@@ -183,13 +174,17 @@ def verified(tmp_path_factory):
             partial=partial,
             folder=folder,
             rule=rule,
-            enrollment=enrollment,
         )
 
 
-def test_source_only_transition_and_replay(verified):
+def test_source_only_transition_and_replay(verified, monkeypatch):
+    def unexpected_signer(*args):
+        pytest.fail("schema 3 requested a detached signature")
+
+    monkeypatch.setattr(field, "signed", unexpected_signer)
     t = verified
     policy.preflight(t.repo, t.source, RULE.reservation, RULE.ledger, NOW)
+    assert {"signature", "verifier"}.isdisjoint(t.doc["docker_man"])
     assert len(_canonical(t.doc)) <= 48000
     state = reviewed(t, t.doc)
     assert state["receipts"][CPU]["manager"]["mode"] == "dind_verified"
@@ -215,11 +210,11 @@ def test_source_only_transition_and_replay(verified):
 @pytest.mark.parametrize(
     "fault",
     [
-        "absent",
+        "naive",
         "invalid",
         "expired",
         "premature",
-        "too_long",
+        "wrong_cpu",
         "ledger",
         "origin",
         "reservation",
@@ -229,20 +224,23 @@ def test_source_only_transition_and_replay(verified):
 )
 def test_build_admission(verified, monkeypatch, fault):
     t = verified
-    key, start, end = t.enrollment
     source = deepcopy(t.source)
     ledger = RULE.ledger
     reservation = RULE.reservation
-    if fault == "absent":
-        monkeypatch.setattr(policy, "VERIFIERS", {})
-    elif fault == "invalid":
-        key = "invalid"
+    repo = t.repo
+    now = NOW
+    start, end = policy.window(t.rule)
+    if fault in ("invalid", "naive"):
+        stamp = "invalid" if fault == "invalid" else "2026-12-16"
+        monkeypatch.setattr(
+            policy, "RULES", {policy.SOURCE: replace(t.rule, valid_from=stamp)}
+        )
     elif fault == "expired":
-        end = NOW.isoformat()
+        now = end
     elif fault == "premature":
-        start = (NOW + timedelta(hours=2)).isoformat()
-    elif fault == "too_long":
-        end = (NOW + timedelta(days=90)).isoformat()
+        now = start - timedelta(seconds=1)
+    elif fault == "wrong_cpu":
+        repo = SimpleNamespace(github_repo=policy.APP, publish_platforms="linux/arm64")
     elif fault == "ledger":
         ledger = "c" * 40
     elif fault == "origin":
@@ -253,10 +251,47 @@ def test_build_admission(verified, monkeypatch, fault):
         source["state"]["main_sha"] = "d" * 40
     elif fault == "version":
         source["state"]["version"] = "v1.0.0-aio.1"
-    if fault != "absent":
-        monkeypatch.setattr(policy, "VERIFIERS", {policy.SOURCE: (key, start, end)})
     with pytest.raises(Hold):
-        policy.preflight(t.repo, source, reservation, ledger, NOW)
+        policy.preflight(repo, source, reservation, ledger, now)
+
+
+def test_transition_window():
+    start, end = policy.window(RULE)
+    assert start.isoformat() == "2026-12-30T07:28:01+00:00"
+    assert end - start == timedelta(days=90)
+
+
+def test_payload_cli(verified, tmp_path, capsys):
+    doc = deepcopy(verified.doc)
+    receipt = doc["docker_man"]["receipt"]
+    doc["docker_man"]["receipt"] = None
+    src, out = tmp_path / "reviewed.json", tmp_path / "payload"
+    src.write_bytes(_canonical(doc))
+    dm.main([str(src), str(out), "--payload"])
+    assert out.read_bytes() == _canonical(dm.aggregate(doc))
+    assert capsys.readouterr().out.strip() == f"Replay receipt {receipt}"
+    for old_key in ("signature", "verifier"):
+        bad = deepcopy(doc)
+        bad["docker_man"][old_key] = None
+        src.write_bytes(_canonical(bad))
+        with pytest.raises(Hold):
+            dm.main([str(src), str(tmp_path / old_key), "--payload"])
+
+
+def test_fresh_receipt_cannot_replace_protected_review(verified):
+    t = verified
+    doc = deepcopy(t.doc)
+    doc["docker_man"]["models"]["receipt"] = dm.pin({"changed": True})
+    seal(doc)
+    with pytest.raises(Hold):
+        field.measurements(
+            t.repo,
+            t.source,
+            t.build,
+            doc,
+            NOW,
+            {"review": "registry-publish", "evidence": dm.pin(t.doc)},
+        )
 
 
 @pytest.mark.parametrize(
@@ -274,7 +309,8 @@ def test_build_admission(verified, monkeypatch, fault):
         "profile",
         "traces",
         "conflict",
-        "not_enrolled",
+        "expired_build",
+        "premature_build",
     ],
 )
 def test_no_legacy_fallback(verified, monkeypatch, fault):
@@ -313,8 +349,10 @@ def test_no_legacy_fallback(verified, monkeypatch, fault):
         )
     elif fault == "conflict":
         monkeypatch.setattr(dm, "APPROVALS", {policy.SOURCE: "native"})
-    elif fault == "not_enrolled":
-        monkeypatch.setattr(policy, "VERIFIERS", {})
+    elif fault in ("expired_build", "premature_build"):
+        start, end = policy.window(t.rule)
+        completed = end if fault == "expired_build" else start - timedelta(seconds=1)
+        issuer["completed"] = completed.isoformat()
     with pytest.raises(Hold):
         field.challenge(t.repo, source, build)
 
@@ -330,7 +368,10 @@ def test_no_legacy_fallback(verified, monkeypatch, fault):
         "verifier",
         "signature",
         "namespace",
-        "unsigned",
+        "blank_signature",
+        "absent_receipt",
+        "stale_receipt",
+        "expires",
         "layers",
         "reuse",
         "stateful",
@@ -364,7 +405,7 @@ def test_no_legacy_fallback(verified, monkeypatch, fault):
         "wrong_tag",
     ],
 )
-def test_denies_even_resigned_drift(verified, fault):
+def test_denies_drift_even_with_new_receipt(verified, fault):
     t = verified
     doc = deepcopy(t.doc)
     host = doc["docker_man"]
@@ -373,7 +414,15 @@ def test_denies_even_resigned_drift(verified, fault):
     launch = first["launches"]["fresh"]
     supp = host["observed"]["supplement"]
     results = host["results"]
-    if fault in ("mode", "schema", "controller", "reference", "transition", "verifier"):
+    if fault in (
+        "mode",
+        "schema",
+        "controller",
+        "reference",
+        "transition",
+        "verifier",
+        "expires",
+    ):
         host[fault] = "native"
     elif fault == "layers":
         host["layers"] = "bad"
@@ -439,16 +488,43 @@ def test_denies_even_resigned_drift(verified, fault):
         results["transaction"]["image"] = dm.pin({})
     for k, row in results.items():
         host["supplement"][k] = dm.pin(row)
-    sign(doc, t.signer, dm.REPLAY if fault == "namespace" else policy.DOMAIN)
+    seal(doc)
     if fault == "signature":
         host["signature"] = "invalid"
-    if fault == "unsigned":
+    elif fault == "blank_signature":
         host["signature"] = None
+    elif fault == "namespace":
+        host["receipt"] = dm.pin(
+            {**dm.aggregate(doc), "purpose": "aio-fleet-dind-verified-v1"}
+        )
+    elif fault == "absent_receipt":
+        host["receipt"] = None
+    elif fault == "stale_receipt":
+        host["models"]["receipt"] = dm.pin({"different": True})
     with pytest.raises(Hold):
         reviewed(t, doc)
 
 
+@pytest.mark.parametrize(
+    ("group", "key"),
+    [("checks", k) for k in dm.CHECKS]
+    + [("models", k) for k in ("delayed", "outage", "wrong_width", "retrieval")]
+    + [("restoration", k) for k in ("multi_source", "writers", "mcp")],
+)
+def test_missing_outcome_blocks_review(verified, group, key):
+    doc = deepcopy(verified.doc)
+    doc["docker_man"][group][key] = "pending"
+    seal(doc)
+    with pytest.raises(Hold):
+        reviewed(verified, doc)
+
+
 def test_no_shadow_import(verified, tmp_path):
+    for old_key in ("verifier", "signature"):
+        stale = deepcopy(verified.partial)
+        stale["docker_man"][old_key] = None
+        with pytest.raises(Hold):
+            policy.import_records(stale, verified.folder)
     for p in verified.folder.glob("*.json"):
         (tmp_path / p.name).write_bytes(p.read_bytes())
     for p in verified.folder.glob("*.telemetry"):

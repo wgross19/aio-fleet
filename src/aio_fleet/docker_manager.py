@@ -199,7 +199,7 @@ def _form(build, tree, inventory, facts, ident, traces, decision):
         "checks": dict.fromkeys(CHECKS),
         "supplement": dict.fromkeys(("bridge", "custom_owner", "transaction")),
         "receipt": None,
-        "signature": None,
+        **({"signature": None} if decision["mode"] == "dind_compat" else {}),
     }
 
 
@@ -264,8 +264,9 @@ def verify(report, build, now, provenance, signed):
         payload = aggregate(report)
         require(host["receipt"] == pin(payload))
         if host["mode"] == policy.MODE:
-            key, _, _ = policy.enrollment(build["source"])
-            signed(key, payload, host["signature"], policy.DOMAIN)
+            require("signature" not in host)
+            # The protected review binds the entire report. The receipt
+            # detects drift but does not authenticate the lab operator.
             extra = policy.validate_results(
                 host, build, datetime.fromisoformat(report["measured_at"]), now
             )
@@ -293,15 +294,19 @@ def verify(report, build, now, provenance, signed):
         raise Hold("Invalid Docker Manager replay") from exc
 
 
+def _unsealed(host):
+    require(host.get("mode") in REPLAYS and host["receipt"] is None)
+    if host["mode"] == policy.MODE:
+        require("signature" not in host and "verifier" not in host)
+    else:
+        require(host["signature"] is None)
+
+
 def import_observations(form, raw, config):
     """Fill only measured fields after an offline comparison. Never sign or approve."""
     host = form["docker_man"]
     data = json.loads(raw, object_pairs_hook=_unique)
-    require(
-        host.get("mode") in REPLAYS
-        and host["signature"] is None
-        and host["receipt"] is None
-    )
+    _unsealed(host)
     require(
         set(data) == {"engine", "config", "layers", "cases"}
         and data["engine"] == host["engine"]
@@ -377,7 +382,7 @@ def main(argv=None):
             form, args.observations.read_bytes(), config.read_bytes()
         )
     else:
-        require(host["signature"] is None and host["receipt"] is None)
+        _unsealed(host)
         data = aggregate(form)
     with args.output.open("xb") as output:
         output.write(_canonical(data))
