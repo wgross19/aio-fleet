@@ -1,0 +1,50 @@
+name: GBrain 893 offline shadow trial
+on:
+  push:
+    branches: [test/gbrain-893-dind-shadow]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gbrain-893-shadow
+  cancel-in-progress: false
+jobs:
+  shadow:
+    if: github.repository == 'wgross19/aio-fleet' && github.actor == 'wgross19'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Fetch immutable public inputs
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/shadow"
+          cd "$RUNNER_TEMP/shadow"
+          python3 -IB "$GITHUB_WORKSPACE/infra/isolated-shadow/inputs.py"
+      - name: Read original first-attempt candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/shadow"
+          gh api repos/wgross19/aio-fleet/actions/artifacts/18175010134 --jq '[.name,.expired,.workflow_run.id,.digest] | @tsv' |
+            grep -Ex 'candidate-52589342681-1-gbrain-aio-amd64[[:space:]]false[[:space:]]52589342681[[:space:]]sha256:51e01d0c912f4ca775199a339edf02dbd52ce4f479cb2debf361b25e53b14aa7'
+          gh api repos/wgross19/aio-fleet/actions/artifacts/18175010134/zip >candidate.zip
+          echo '51e01d0c912f4ca775199a339edf02dbd52ce4f479cb2debf361b25e53b14aa7  candidate.zip' | sha256sum -c -
+      - name: Isolated lifecycle and cleanup
+        env:
+          SHADOW_HOST: ${{ runner.environment }}
+        run: bash infra/isolated-shadow/runner.sh
+      - name: Keep only sanitized shadow measurements
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shadow-893-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/shadow/observations.json
+            ${{ runner.temp }}/shadow/telemetry
+          if-no-files-found: error
+          retention-days: 7
