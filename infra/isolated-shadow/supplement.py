@@ -447,8 +447,18 @@ def test(mode):
     quiet()
     assert (docs / "compat-note-0.md").stat().st_uid == 99
     assert "RidgewatchConfirmed" in (docs / "compat-note-0.md").read_text()
-    dx("gosu", "gbrain", "git", "-C", "/source/brain", "fsck", "--full")
-    return pin(
+    # The native default source writes plain files on an empty mount.
+    mark("plain-note-" + mode)
+    assert not os.path.lexists(docs / ".git")
+    note = docs / "compat-note-0.md"
+    assert not note.is_symlink() and note.is_file()
+    st = note.stat()
+    return (
+        hashlib.sha256(note.read_bytes()).hexdigest(),
+        st.st_uid,
+        st.st_gid,
+        st.st_mode,
+    ), pin(
         sql(
             "select system_identifier from pg_control_system();select b.source_id,b.source_incarnation,b.worktree_id,b.relative_path,w.owner_host_id,w.owner_epoch,w.state,s.local_path from persistence_source_bindings b join persistence_worktrees w on w.id=b.worktree_id join sources s on s.id=b.source_id order by 1;select client_id,client_secret_hash,scope,source_id,federated_read from oauth_clients order by client_id"
         )
