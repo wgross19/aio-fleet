@@ -1,7 +1,7 @@
 """Bind independent DockerMan, recovery and workload evidence to the native build.
 
-The publisher uses measurements with a protected GitHub review. Signature
-verification is only for the historical, offline evidence format.
+The publisher uses measurements with a protected GitHub review. The optional
+GBrain replay also requires independent calibration and replay signatures.
 """
 
 import base64
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+from aio_fleet import docker_manager as manager
 from aio_fleet.channel_audit import history_platforms
 from aio_fleet.evidence_store import _canonical
 from aio_fleet.hosted_receipts import (
@@ -364,12 +365,17 @@ def challenge(repo, source, build):
         "origin": digest(_canonical(source)),
         "platforms": matrix,
         "measured_at": None,
-        "docker_man": {
-            "unraid": None,
-            "current": None,
-            "saved": {rev: None for rev in revs},
-            "receipt": None,
-        },
+        "docker_man": manager.challenge(
+            build,
+            revs,
+            {
+                "unraid": None,
+                "current": None,
+                "saved": {rev: None for rev in revs},
+                "receipt": None,
+            },
+            signed,
+        ),
     }
 
 
@@ -407,6 +413,8 @@ def check_assisted_plan(plan, row, host, proof, envelope):
     for tag, entry in row["upgrades"].items():
         if tag != GB_OLD:
             _outcome(entry, ["upgrade", "rollback"])
+    if host != doc["docker_man"]:
+        raise Hold("Changed assisted Docker Manager evidence")
     record = _verify_assisted(row, host)
     _assisted_dates(record, build, doc)
     return record
@@ -436,6 +444,9 @@ def _verify_assisted(row, host):
         raise Hold("Unexpected GBrain refusal")
     seen = {host["receipt"], row["workload"]["receipt"], row["stateful"]["receipt"]}
     seen.update(v["receipt"] for k, v in row["upgrades"].items() if k != GB_OLD)
+    if host.get("mode") == "dind_compat":
+        seen.add(host["reference"])
+        seen.update(host["supplement"].values())
     for part, fields in GB_CHECKS.items():
         result = record[part]
         _outcome(result, fields)
@@ -504,11 +515,17 @@ def measurements(repo, source, build, doc, now, provenance):
     ):
         raise Hold("Stale or premature field evidence")
     host = doc["docker_man"]
-    _outcome(host, ["current"])
-    if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", host["unraid"]) or any(
-        v != "passed" for v in host["saved"].values()
-    ):
-        raise Hold("Incomplete Unraid upgrade matrix")
+    decision = None
+    if host.get("mode") == "dind_compat":
+        decision = manager.verify(doc, build, now, provenance, signed)
+    else:
+        _outcome(host, ["current"])
+        if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", host["unraid"]) or any(
+            v != "passed" for v in host["saved"].values()
+        ):
+            raise Hold("Incomplete Unraid upgrade matrix")
+        if host.get("mode") == "native":
+            decision = {"mode": "native", "receipt": host["receipt"]}
     receipts = {}
     for platform, row in doc["platforms"].items():
         tests = CASES | NATIVE | IMAGE_CASES[repo.name]
@@ -552,6 +569,8 @@ def measurements(repo, source, build, doc, now, provenance):
             "tests": dict.fromkeys(sorted(tests), "passed"),
             **provenance,
         }
+        if decision:
+            receipts[platform]["manager"] = decision
         if "assisted" in row["upgrades"].get(GB_OLD, {}):
             if provenance.get("review") != "registry-publish":
                 raise Hold("Protected review required for assisted migration")
@@ -655,6 +674,7 @@ def verify_retained(store, repo, envelope, proof, attestor):
     # archived Actions metadata to select files.
     state = recheck(repo, source, envelope, proof, attestor)
     build = retained_build(proof)
+    manager.check_layers(store, proof["attestation"]["document"])
     reconstructed, objects = replay_native(store, repo, build)
     if _canonical(reconstructed) != _canonical(build):
         raise Hold("Reconstructed native evidence differs from signed measurements")

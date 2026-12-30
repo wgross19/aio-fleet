@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from aio_fleet import field_evidence as field
-from aio_fleet import previous_image, release_bundle
+from aio_fleet import docker_manager, previous_image, release_bundle
 from aio_fleet import release_chain as chain
 from aio_fleet import release_controller as control
 from aio_fleet import release_gate as guard
@@ -119,6 +119,7 @@ def receipt(store, ledger, policy, fleet, key, report):
         fleet = bound["fleet"]
     build, objects = field.inspect_run(store, repo, source, key, run, fleet)
     state = reviewed_state(repo, source, build, report, recovering=prior is not None)
+    docker_manager.check_layers(store, report)
     envelope, proof, pins = field.bundle(
         store, repo, source, build, objects, {"document": report}, state
     )
@@ -197,6 +198,7 @@ def verify_local(store, repo, key, source, policy, row, report, *, recovering):
         or store.resolve(f"production-{repo.name}-{key}") != tuple(row["envelope"])
     ):
         raise Hold("Staged content differs from the authorized inventory")
+    docker_manager.check_layers(store, report)
     state = reviewed_state(repo, source, build, report, recovering=recovering)
     if (
         row.get("assisted_decision")

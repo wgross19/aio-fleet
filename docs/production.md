@@ -186,6 +186,11 @@ the layout, original ZIPs under `evidence/`, form and output together until
 the new published backup has been verified. Never load the prior build into a user's container.
 If collection stops, discard the incomplete packet and use a new directory.
 
+Follow the [Docker Manager procedure](docker-manager.md) selected by the packet.
+An unversioned form requires native measurements. The GBrain compatibility
+harness is available for isolated shadow trials. Only an explicitly approved
+source with signed native calibration can receive a compatibility challenge.
+
 Exercise the exact images using disposable data and the historical templates.
 Record real measurements and independent evidence hashes in a copy of
 `form.json`. Never put secrets, database content or private diagnostic details

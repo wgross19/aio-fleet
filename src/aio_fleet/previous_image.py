@@ -8,9 +8,13 @@ import io
 import json
 import re
 import shutil
+from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
+from aio_fleet import docker_manager, field_evidence
 from aio_fleet import registry_transport as registry
+from aio_fleet.manifest import load_manifest
 from aio_fleet.archive_audit import MAX_TAR
 from aio_fleet.evidence_store import _canonical
 from aio_fleet.field_evidence import (
@@ -216,6 +220,49 @@ def replay(store, previous, sizes, histories, *, output=None):
     return seen
 
 
+def _manager_replay(store, envelope, proof):
+    """Re-derive the selected form from trusted policy, even on offline rollback."""
+    doc = proof["attestation"]["document"]
+    build = field_evidence.retained_build(proof)
+    saved = envelope["qualification"].get("receipts", {})
+    if not (
+        docker_manager.selection(
+            {
+                "repo": envelope["repo"],
+                "source": envelope["qualification"].get("main_sha"),
+            }
+        )
+        is not None
+        or docker_manager.selection(build) is not None
+        or "mode" in doc.get("docker_man", {})
+        or any("manager" in r for r in saved.values())
+    ):
+        return
+    repo = load_manifest(Path("fleet.yml")).repo("gbrain-aio")
+    if (
+        envelope["repo"] != repo.github_repo
+        or proof["attestation"] != {"document": doc}
+        or proof["measured_at"] != doc["measured_at"]
+        or build["index"] != envelope["index"]
+        or build["reservation"] != envelope["reservation"]
+        or build["build_run"] != envelope["build_run"]
+    ):
+        raise Hold("Changed Docker Manager custody")
+    state = field_evidence.measurements(
+        repo,
+        proof["approved_source"],
+        build,
+        doc,
+        datetime.fromisoformat(proof["measured_at"]),
+        {"review": "registry-publish", "evidence": "sha256:" + transaction(doc)},
+    )
+    if _canonical(state) != _canonical(envelope["qualification"]) or not doc[
+        "docker_man"
+    ].get("mode"):
+        raise Hold("Changed Docker Manager decision")
+    docker_manager.check_layers(store, doc)
+
+
 def from_bundle(store, envelope, proof, pins, *, output=None):
     """Require the previous stable graph, including any manual shipment, in escrow."""
     previous = envelope["previous"]["dockerhub"]
@@ -242,6 +289,7 @@ def from_bundle(store, envelope, proof, pins, *, output=None):
     ):
         raise Hold("Inconsistent previous release history")
     app = envelope["repo"].split("/")[-1]
+    _manager_replay(store, envelope, proof)
     for platform, report in evidence.items():
         plan = upgrade_plan(app, source, platform, expected[platform])
         actual = {tag: row["from"] for tag, row in report["upgrades"].items()}
