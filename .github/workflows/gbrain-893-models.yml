@@ -1,0 +1,52 @@
+name: GBrain .893 isolated models
+on:
+  push:
+    branches: [test/gbrain-52814223612-models-q1]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gbrain-52814223612-models-q1
+  cancel-in-progress: false
+jobs:
+  models:
+    if: github.repository == 'wgross19/aio-fleet' && github.actor == 'wgross19' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Fetch immutable public inputs
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/shadow"
+          cd "$RUNNER_TEMP/shadow"
+          python3 -IB "$GITHUB_WORKSPACE/infra/isolated-shadow/inputs.py"
+      - name: Read original first-attempt candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/shadow"
+          gh api repos/wgross19/aio-fleet/actions/artifacts/18265863951 --jq '[.name,.expired,.workflow_run.id,.digest] | @tsv' |
+            grep -Ex 'candidate-52814223612-1-gbrain-aio-amd64[[:space:]]false[[:space:]]52814223612[[:space:]]sha256:28b1eb5a6cc410aeb6b0e2c5231149813fa0f7493e8e83d968b4d5e5d53bd3a7'
+          gh api repos/wgross19/aio-fleet/actions/artifacts/18265863951/zip >candidate.zip
+          echo '28b1eb5a6cc410aeb6b0e2c5231149813fa0f7493e8e83d968b4d5e5d53bd3a7  candidate.zip' | sha256sum -c -
+      - name: Isolated lifecycle and cleanup
+        env:
+          SHADOW_HOST: ${{ runner.environment }}
+        run: bash infra/isolated-shadow/runner.sh
+      - name: Retain only sanitized models measurements
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: models-893-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/shadow/models.json
+            ${{ runner.temp }}/shadow/outcome.json
+            ${{ runner.temp }}/shadow/telemetry
+          if-no-files-found: error
+          retention-days: 7
