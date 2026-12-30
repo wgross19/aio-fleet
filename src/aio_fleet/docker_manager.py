@@ -5,14 +5,16 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from aio_fleet import dind_policy as policy
 from aio_fleet.evidence_store import _canonical
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST, SHA
 from aio_fleet.qualified_transfer import digest
 from aio_fleet.sealed_transfer import _unique
 
-APP = "wgross19/gbrain-aio"
-CPU = "linux/amd64"
+APP = policy.APP
+CPU = policy.CPU
+REPLAYS = ("dind_compat", policy.MODE)
 ROOT = Path("infra/dind-compat/v1")
 REFERENCE = "aio-fleet-docker-manager-reference-v1"
 REPLAY = "aio-fleet-docker-manager-replay-v1"
@@ -59,10 +61,14 @@ def profile():
 
 def selection(build):
     if build.get("repo") == APP:
-        return APPROVALS.get(build.get("source"))
+        legacy = APPROVALS.get(build.get("source"))
+        if policy.rule_for(build) is not None:
+            require(legacy is None)
+            return policy.MODE
+        return legacy
 
 
-def challenge(build, revs, native, signed):
+def challenge(build, revs, native, signed, *, origin=None):
     """Keep the original unversioned form byte-compatible by default."""
     rule = selection(build)
     if rule is None:
@@ -70,20 +76,18 @@ def challenge(build, revs, native, signed):
     if rule == "native":
         return {**native, "mode": "native", "schema": 2}
     try:
+        if rule == policy.MODE:
+            tree, inventory, facts, ident = _inventory(build, revs)
+            traces, decision = policy.expectations(
+                build, origin, tree, inventory, TRACE
+            )
+            return _form(build, tree, inventory, facts, ident, traces, decision)
         return _compat(build, revs, rule, signed)
-    except (KeyError, ValueError, IndexError, TypeError, OSError) as exc:
+    except (KeyError, ValueError, IndexError, TypeError, OSError, OverflowError) as exc:
         raise Hold("Invalid or missing protected Docker Manager reference") from exc
 
 
-def _compat(build, revs, rule, signed):
-    reference, key, replay_key = rule
-    require(key != replay_key and DIGEST.fullmatch(reference))
-    raw = (ROOT.parent / "references" / (reference[7:] + ".json")).read_bytes()
-    require(digest(raw) == reference)
-    envelope = json.loads(raw, object_pairs_hook=_unique)
-    require(set(envelope) == {"document", "signature"})
-    doc = envelope["document"]
-    signed(key, doc, envelope["signature"], REFERENCE)
+def _inventory(build, revs):
     tree, inventory = profile()
     saved = sorted(row["revision"] for k, row in inventory.items() if k != "00")
     require(saved == revs and len(set(saved)) == 12)
@@ -97,6 +101,19 @@ def _compat(build, revs, rule, signed):
         and facts["subject"] == build["platforms"][CPU]
         and DIGEST.fullmatch(facts["config"])
     )
+    return tree, inventory, facts, ident
+
+
+def _compat(build, revs, rule, signed):
+    reference, key, replay_key = rule
+    require(key != replay_key and DIGEST.fullmatch(reference))
+    raw = (ROOT.parent / "references" / (reference[7:] + ".json")).read_bytes()
+    require(digest(raw) == reference)
+    envelope = json.loads(raw, object_pairs_hook=_unique)
+    require(set(envelope) == {"document", "signature"})
+    doc = envelope["document"]
+    signed(key, doc, envelope["signature"], REFERENCE)
+    tree, inventory, facts, ident = _inventory(build, revs)
     require(
         set(doc)
         == {
@@ -132,24 +149,38 @@ def _compat(build, revs, rule, signed):
             set(trace) == set(TRACE)
             and all(DIGEST.fullmatch(v) for v in trace.values())
         )
+    return _form(
+        build,
+        tree,
+        inventory,
+        facts,
+        ident,
+        doc["cases"],
+        {
+            "schema": 2,
+            "mode": "dind_compat",
+            "reference": reference,
+            "engine": doc["engine"],
+            "expires": doc["expires"],
+            "interface": doc["interface"],
+        },
+    )
+
+
+def _form(build, tree, inventory, facts, ident, traces, decision):
     return {
-        "schema": 2,
-        "mode": "dind_compat",
-        "reference": reference,
+        **decision,
         "harness": tree,
         "controller": ident["fleet"],
         "attempt": 1,
         "config": facts["config"],
-        "engine": doc["engine"],
-        "expires": doc["expires"],
-        "interface": doc["interface"],
         "layers": None,
         "config_size": None,
         "cases": {
             k: {
                 "xml_source": v["source"],
                 "revision": v["revision"] if k != "00" else build["source"],
-                "expected": pin(doc["cases"][k]),
+                "expected": pin(traces[k]),
                 "trace": dict.fromkeys(TRACE),
                 "mutations": None,
                 "launches": {
@@ -175,7 +206,7 @@ def _compat(build, revs, rule, signed):
 def aggregate(report):
     host = report["docker_man"]
     return {
-        "purpose": REPLAY,
+        "purpose": policy.DOMAIN if host.get("mode") == policy.MODE else REPLAY,
         "report": {
             **report,
             "docker_man": {
@@ -232,18 +263,29 @@ def verify(report, build, now, provenance, signed):
         _observe(report, build, now)
         payload = aggregate(report)
         require(host["receipt"] == pin(payload))
-        signed(selection(build)[2], payload, host["signature"], REPLAY)
+        if host["mode"] == policy.MODE:
+            key, _, _ = policy.enrollment(build["source"])
+            signed(key, payload, host["signature"], policy.DOMAIN)
+            extra = policy.validate_results(
+                host, build, datetime.fromisoformat(report["measured_at"]), now
+            )
+        else:
+            signed(selection(build)[2], payload, host["signature"], REPLAY)
+            extra = []
         row = report["platforms"][CPU]
         others = [row["stateful"], row["workload"], *row["upgrades"].values()]
-        supplements = list(host["supplement"].values())
+        supplements = [*host["supplement"].values(), *extra]
         require(all(DIGEST.fullmatch(v) for v in supplements))
         independent = {host["receipt"], host["reference"], *supplements}
+        if host["mode"] == policy.MODE:
+            require(len({part["receipt"] for part in others}) == len(others))
+            require(len(_canonical(report)) <= 48000)
         require(
-            len(independent) == 5
+            len(independent) == 5 + len(extra)
             and all(part.get("receipt") not in independent for part in others)
         )
         return {
-            "mode": "dind_compat",
+            "mode": host["mode"],
             "receipt": host["receipt"],
             "reference": host["reference"],
         }
@@ -256,7 +298,7 @@ def import_observations(form, raw, config):
     host = form["docker_man"]
     data = json.loads(raw, object_pairs_hook=_unique)
     require(
-        host.get("mode") == "dind_compat"
+        host.get("mode") in REPLAYS
         and host["signature"] is None
         and host["receipt"] is None
     )
@@ -293,7 +335,7 @@ def import_observations(form, raw, config):
 def check_layers(store, report):
     """The config digest commits to the ordered diff IDs. Reopen it at custody boundaries."""
     host = report.get("docker_man", {})
-    if host.get("mode") != "dind_compat":
+    if host.get("mode") not in REPLAYS:
         return
     with store.open(host["config"], host["config_size"]) as stream:
         config = json.load(stream, object_pairs_hook=_unique)
@@ -315,16 +357,19 @@ def main(argv=None):
     parser.add_argument("output", type=Path)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--observations", type=Path)
+    group.add_argument("--records", type=Path)
     group.add_argument("--payload", action="store_true")
     args = parser.parse_args(argv)
     form = json.loads(args.form.read_bytes(), object_pairs_hook=_unique)
     host = form["docker_man"]
     require(
-        host.get("mode") == "dind_compat"
-        and host["schema"] == 2
+        host.get("mode") in REPLAYS
+        and host["schema"] == (3 if host["mode"] == policy.MODE else 2)
         and DIGEST.fullmatch(host["config"])
     )
-    if args.observations:
+    if args.records:
+        data = policy.import_records(form, args.records)
+    elif args.observations:
         config = (
             args.form.parent / "candidate" / "blobs" / "sha256" / host["config"][7:]
         )

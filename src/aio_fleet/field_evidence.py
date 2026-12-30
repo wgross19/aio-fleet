@@ -1,7 +1,7 @@
 """Bind independent DockerMan, recovery and workload evidence to the native build.
 
 The publisher uses measurements with a protected GitHub review. The optional
-GBrain replay also requires independent calibration and replay signatures.
+GBrain replay requires a separate verifier and mode-specific evidence.
 """
 
 import base64
@@ -375,6 +375,7 @@ def challenge(repo, source, build):
                 "receipt": None,
             },
             signed,
+            origin=digest(_canonical(source)),
         ),
     }
 
@@ -444,7 +445,7 @@ def _verify_assisted(row, host):
         raise Hold("Unexpected GBrain refusal")
     seen = {host["receipt"], row["workload"]["receipt"], row["stateful"]["receipt"]}
     seen.update(v["receipt"] for k, v in row["upgrades"].items() if k != GB_OLD)
-    if host.get("mode") == "dind_compat":
+    if host.get("mode") in manager.REPLAYS:
         seen.add(host["reference"])
         seen.update(host["supplement"].values())
     for part, fields in GB_CHECKS.items():
@@ -516,7 +517,7 @@ def measurements(repo, source, build, doc, now, provenance):
         raise Hold("Stale or premature field evidence")
     host = doc["docker_man"]
     decision = None
-    if host.get("mode") == "dind_compat":
+    if host.get("mode") in manager.REPLAYS:
         decision = manager.verify(doc, build, now, provenance, signed)
     else:
         _outcome(host, ["current"])

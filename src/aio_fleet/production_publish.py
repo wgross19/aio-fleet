@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aio_fleet import field_evidence as field
 from aio_fleet import docker_manager, previous_image, release_bundle
+from aio_fleet import field_evidence as field
 from aio_fleet import release_chain as chain
 from aio_fleet import release_controller as control
 from aio_fleet import release_gate as guard
@@ -110,6 +110,10 @@ def receipt(store, ledger, policy, fleet, key, report):
     _, source = source_record(ledger, policy, key)
     records = ledger.data["active"]["records"]
     prior = records.get("build")
+    if prior is None and repo.name == "gbrain-aio":
+        from aio_fleet import dind_policy
+
+        dind_policy.preflight(repo, source, key, ledger.head, current_time())
     run = positive(int(report["build_run"]))
     if prior is not None:
         bound = prior["custody"]

@@ -187,9 +187,13 @@ the new published backup has been verified. Never load the prior build into a us
 If collection stops, discard the incomplete packet and use a new directory.
 
 Follow the [Docker Manager procedure](docker-manager.md) selected by the packet.
-An unversioned form requires native measurements. The GBrain compatibility
-harness is available for isolated shadow trials. Only an explicitly approved
-source with signed native calibration can receive a compatibility challenge.
+An unversioned form requires native measurements. GBrain schema 2 compatibility
+requires native calibration. Schema 3 `dind_verified` permits isolated DinD
+without native calibration for an explicitly reviewed source. The
+[.893 transition](docker-manager.md#verified-dind-for-the-reserved-893-source)
+requires separate verifier enrollment, the exact source-only reservation,
+a fresh protected build and new signed measurements. Rehearsal runs grant
+no release authority. Never add a mode to an existing packet.
 
 Exercise the exact images using disposable data and the historical templates.
 Record real measurements and independent evidence hashes in a copy of

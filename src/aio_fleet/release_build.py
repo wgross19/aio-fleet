@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from aio_fleet import candidate_rehearsal as native
@@ -118,6 +119,12 @@ def stable(repo, key, ledger):
         or ledger.head != ledger._remote()
     ):
         raise Hold("Unapproved release source")
+    if repo.name == "gbrain-aio":
+        from aio_fleet import dind_policy
+
+        dind_policy.preflight(
+            repo, records["source"], key, ledger.head, datetime.now(UTC)
+        )
     return state
 
 
