@@ -163,6 +163,8 @@ def packet(store, manifest, app, run, key):
 
     unchanged()
     form = challenge(repo, source, build)
+    if form.get("docker_man", {}).get("mode"):
+        print("Protected Docker Manager evidence mode", form["docker_man"]["mode"])
     output = store.root.parent / "candidate"
     count = materialize(store, repo, build, output, guard=unchanged)
     print("Verified OCI candidate", build["index"], count, "objects")
