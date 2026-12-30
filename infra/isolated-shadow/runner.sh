@@ -31,7 +31,7 @@ DOCKER
 vol=$(docker volume create --label "shadow=$session")
 worker(){
     outer=$(docker run -d --privileged --cgroupns private --network "$1" --memory 9g --memory-swap 9g \
-      -v "$vol:/var/lib/docker" --entrypoint dockerd "worker:$session" \
+      -v "$vol:/var/lib/docker" --entrypoint /usr/local/bin/dind "worker:$session" docker-init -- dockerd \
       --host=unix:///var/run/docker.sock --bridge=none --ip-forward=false --ip-masq=false \
       --iptables=false --ip6tables=false --storage-driver=overlay2 --pidfile=/var/run/docker.pid)
     for i in {1..50}; do
@@ -76,6 +76,14 @@ for i in {1..60};do
     if docker exec "$outer" test -s "$dir/hb"; then break;fi
     sleep 1
 done
+echo 'Checking cgroup delegation and isolated PHP startup'
+docker exec "$outer" cat /sys/fs/cgroup/cgroup.subtree_control
+docker exec "$outer" docker run --rm --pull never --network none --label "org.wg.gbrain.field=$session" \
+    --cpus 1 --memory 4g --memory-swap 4g --cap-drop ALL --security-opt no-new-privileges --read-only \
+    --user 65534:65534 --tmpfs /tmp:size=16m --entrypoint php \
+    php@sha256:6e5bd1f1a3e53becac3e2ed3c268dcfa58d2b490d31385d9bab463872ede46ef \
+    -r 'echo PHP_VERSION, PHP_EOL; exit(class_exists("SimpleXMLElement") && class_exists("DOMDocument") ? 0 : 1);'
+test -z "$(docker exec "$outer" docker ps -aq)"
 echo 'Running disconnected shadow matrix'
 docker exec -w "$dir" "$outer" timeout 2400 bash run.sh >run.private 2>&1 &
 runner=$!
@@ -83,15 +91,22 @@ while kill -0 "$runner" 2>/dev/null;do
     kill -0 "$monitor" || { echo "Monitor failed";exit 1; }
     [[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}} {{.State.OOMKilled}}' "$outer")" == 'true 0 false' ]]
     docker exec -w "$dir" "$outer" sh -ec 'test ! -e ABORT; test $(($(date +%s)-$(cat hb))) -le 5'
+    stage=$(docker exec -w "$dir" "$outer" sh -c 'ls ??.rows 2>/dev/null | wc -l')
+    if [[ "$stage" =~ ^[0-9]+$ && "$stage" != "${prev_stage:-}" ]]; then
+        echo "Completed cases: $stage"
+        prev_stage="$stage"
+    fi
     sleep 1
 done
 rc=0
 wait "$runner" || rc=$?
 if [[ $rc != 0 ]];then
     echo "Trial stopped at status $rc"
+    grep -Eo 'line [0-9]+, in [A-Za-z_]+|[A-Za-z]+Error:|^run.sh: line [0-9]+' run.private | tail -5 || true
     docker exec -w "$dir" "$outer" sh -c 'for f in matrix.private cycles.private ??.private; do
        test -f "$f" || continue
        echo "$f"
+       grep -Eo "^[A-Za-z]+Error:|^docker: Error response from daemon|no space left on device|permission denied|read-only file system|no such file or directory|line [0-9]+, in [A-Za-z_]+" "$f" |tail -4
        awk "/^OBS (php|rendered|argv|verify|parity|source|tested|start|ready|writer|registration|peak|latency|stopped|lifecycle|manual)( |$)/{s=\$2} END{print s}" "$f"
        grep -Eo "File .[^ ]+\.py., line [0-9]+" "$f"|sed -E "s/.*line ([0-9]+)/python-line \\1/"|tail -2
     done'
