@@ -191,8 +191,10 @@ An unversioned form requires native measurements. GBrain schema 2 compatibility
 requires native calibration. Schema 3 `dind_verified` permits isolated DinD
 without native calibration for an explicitly reviewed source. The
 [.893 transition](docker-manager.md#verified-dind-for-the-reserved-893-source)
-requires separate verifier enrollment, the exact source-only reservation,
-a fresh protected build and new signed measurements. Rehearsal runs grant
+requires the exact source-only reservation, a fresh protected build within
+the policy window, both monitored trials and review of the complete report
+against the original evidence. Schema 3 uses a canonical digest and protected
+`registry-publish` review without a separate replay signer. Rehearsal runs grant
 no release authority. Never add a mode to an existing packet.
 
 Exercise the exact images using disposable data and the historical templates.

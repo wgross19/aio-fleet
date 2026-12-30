@@ -1,7 +1,7 @@
 """Bind independent DockerMan, recovery and workload evidence to the native build.
 
 The publisher uses measurements with a protected GitHub review. The optional
-GBrain replay requires a separate verifier and mode-specific evidence.
+Only schema 2 GBrain compatibility replay requires a separate signer.
 """
 
 import base64

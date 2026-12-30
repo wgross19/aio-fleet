@@ -14,7 +14,7 @@ from aio_fleet.qualified_transfer import digest
 from aio_fleet.sealed_transfer import _unique
 
 MODE = "dind_verified"
-DOMAIN = "aio-fleet-dind-verified-v1"
+DOMAIN = "aio-fleet-dind-reviewed-v1"
 APP = "wgross19/gbrain-aio"
 CPU = "linux/amd64"
 SOURCE = "27d08e73d61d0d0bde47d0bdf574b16db7cc68bf"
@@ -23,6 +23,7 @@ SOURCE = "27d08e73d61d0d0bde47d0bdf574b16db7cc68bf"
 @dataclass(frozen=True)
 class Transition:
     version: str
+    valid_from: str
     reservation: str
     ledger: str
     origin: str
@@ -34,11 +35,12 @@ class Transition:
     excluded_controller: str
 
 
-# Append only. Eligibility is distinct from verifier enrollment. Never permit
-# an operator-supplied trust root, source, comparison file or mode.
+# Append only. Never accept a source, time window, comparison file or mode
+# from the operator. The .893 window starts at the original policy merge.
 RULES = {
     SOURCE: Transition(
         version="v0.60.893.0-aio.1",
+        valid_from="2026-12-30T07:28:01+00:00",
         reservation="a7761f7a31feff1500a3a35dfa418abddd987498e028fadcfa55e3e1eb8d36fe",
         ledger="c02ed5439694793e7481f711cd48b1a809c62807",
         origin="sha256:69d32483f4b78eaabd297d87361923c21f9502a1eca5838e5edd5f6c31fa6dae",
@@ -50,9 +52,6 @@ RULES = {
         excluded_controller="6eab5b7a745e598386fe0b6e2751b4bfa39567ce",
     )
 }
-# A separate protected review enrolls an independent verifier by source.
-# Value is (public Ed25519 key, valid_from, valid_until), with UTC offsets.
-VERIFIERS = {}
 
 
 def require(ok):
@@ -72,21 +71,14 @@ def rule_for(build):
     return rule
 
 
-def enrollment(source):
-    if source not in VERIFIERS:
-        raise Hold("Independent DinD verifier requires protected enrollment")
+def window(rule):
+    """Keep the 90-day admission limit independent of signing credentials."""
     try:
-        key, start, end = VERIFIERS[source]
-        first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
-        require(
-            first.tzinfo and last.tzinfo and first < last <= first + timedelta(days=90)
-        )
-        from aio_fleet.field_evidence import check_key
-
-        check_key(key)
-        return key, first, last
+        start = datetime.fromisoformat(rule.valid_from)
+        require(start.tzinfo is not None)
+        return start, start + timedelta(days=90)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise Hold("Invalid protected DinD enrollment") from exc
+        raise Hold("Invalid protected DinD window") from exc
 
 
 def preflight(repo, source, reservation, ledger_head, now):
@@ -109,14 +101,14 @@ def preflight(repo, source, reservation, ledger_head, now):
         and rule.origin == digest(_canonical(source))
         and repo.publish_platforms == CPU
     )
-    _, start, end = enrollment(state["main_sha"])
-    require(start <= now < end)
+    start, end = window(rule)
+    require(now.tzinfo is not None and start <= now < end)
 
 
 def expectations(build, origin, profile, inventory, fields):
     rule = rule_for(build)
     ident = build["identity"]
-    key, begin, expires = enrollment(build["source"])
+    begin, expires = window(rule)
     require(
         build["version"] == rule.version
         and build["reservation"] == rule.reservation
@@ -147,7 +139,6 @@ def expectations(build, origin, profile, inventory, fields):
         "reference": rule.reference,
         "engine": rule.engine,
         "expires": expires.isoformat(),
-        "verifier": digest(key.encode()),
         "transition": digest(_canonical(vars(rule))),
         "monitor": dict.fromkeys(("matrix", "supplement")),
         "observed": dict.fromkeys(("matrix", "supplement")),
@@ -294,7 +285,8 @@ def import_records(form, folder):
         host["mode"] == MODE
         and host["schema"] == 3
         and host["receipt"] is None
-        and host["signature"] is None
+        and "signature" not in host
+        and "verifier" not in host
     )
     require(
         all(
