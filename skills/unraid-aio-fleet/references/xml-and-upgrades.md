@@ -9,6 +9,14 @@ Start from the **installed and publicly distributed contract**. Compare it to th
 - When authorized to inspect an installation, request the minimum fields. Identify image ID and digest separately. Compare target, mount type, writable flag and port mappings privately. Avoid an unfiltered `docker inspect` or environment dump. Confirm the actual source and destination before changing anything.
 - Reproduce the failing behavior in an isolated copy before editing. Determine whether it belongs to upstream, wrapper, saved schema, Fleet test harness or served catalog. Preserve old settings, permissions, data layout and startup order until a tested migration exists.
 
+### Installed settings
+
+Compare the published template, the user's saved XML and the running container separately. Their field counts can legitimately differ. Match by type, target and port protocol. Keep unknown controls, custom parameters, network choices, storage layouts and explicit overrides. Stop on ambiguous matches. When editing, preserve credential values and follow the approved masking flags. Never downgrade an existing mask. Compare privately on the host and report only names and match results. Never echo secrets, including in screenshots or command output.
+
+For a UI-only request stay in the WebUI. Respect a stop before Save or Apply. Check the actual Unraid version and action labels. After a save-only change, reopen the form and compare the saved fields, then check whether the container ID and start time changed. A saved field alone proves nothing about the running process. Treat Apply and an image update as potential recreations. Before relying on an updater, verify its template selection and stop behavior. Publishing `latest` can trigger an existing updater even without touching the host.
+
+For an authorized replacement, check for competing updates and capture a private baseline and follow the app's shutdown and recovery procedure. Prefer a per-container stop allowance where supported. Keep global settings and other workloads unchanged. After replacement check the image digest, actual mounts, ports, network, effective environment delta and service health. Check the stopped state before assuming the updater restarted the service. Keep unconfigured schedules and automatic backup jobs off.
+
 ## 2. Design the v2 form
 
 Read Fleet `src/aio_fleet/validators.py`, `saved_template.py` and `ca_quality.py`. Compare [saved-template guidance](https://github.com/wgross19/aio-fleet/blob/main/docs/saved-templates.md) with the XML at the reviewed revision.
@@ -51,7 +59,8 @@ Cover supported CPUs with exact image identities. Start with the previous two st
 | Interrupted migration | Interrupt at vulnerable boundaries on a copy, verify a single migration owner, safe retry or clear refusal, and preserved original state |
 | Independent restore | Verify backup contents, restore into an empty isolated layout, start with matching credentials, read old records, write a new record and verify independence |
 | Rollback | Restore the exact prior image with its matching pre-upgrade data. Plan how subsequent writes are reconciled. Never start an older database binary on a migrated store. |
-| Actual Unraid | Record Unraid version, effective settings, resolved host mappings, custom ports and outcomes from new install and saved-template update separately. A disposable Docker test leaves this unverified. |
+| Docker Manager compatibility | Use the [packet-selected evidence](release-and-recovery.md#docker-manager-evidence). Report simulated coverage separately from observation on an actual Unraid host. |
+| Actual Unraid, when applicable | Record Unraid version, effective settings, resolved host mappings, custom ports and outcomes from new install and saved-template update separately. |
 
 **Classification matters.** If an older binary never boots, label storage recovery or a sibling-seeded exercise explicitly. A healthy replacement reading a compatible copy cannot establish a direct upgrade from that failed binary. Mark unsupported or manual paths and keep an automatic release held when required evidence is missing.
 
@@ -62,3 +71,22 @@ Cover supported CPUs with exact image identities. Start with the previous two st
 - **Honcho** — PostgreSQL, Redis and application state together, stable JWT and webhook material, sessions, local endpoint precedence, vector width and asynchronous derivation after restart. Prove background completion.
 
 Review the user guide on the same branch. Include who needs action, how to identify the old layout and image, what to back up, numbered update steps, expected results, stop conditions, recovery steps and data written after cutover. Cross-check the [real app CI path](ci-and-debugging.md) before proposing a release.
+
+## GBrain recovery
+
+Use the [upgrade guide](https://github.com/wgross19/gbrain-aio/blob/main/docs/upgrading.md) at the installed and target revisions. Confirm the exact supported schema transition. Check native work before shutdown. A visible page can still have pending embedding, Git or projection work. For .893 allow at least 90 seconds and verify clean PostgreSQL shutdown before copying a stopped cluster.
+
+1. Inspect actual backup coverage. An appdata backup can omit external documents. Protect all roots, hidden writer stamps and parent reservations, Git history, permissions, database, home, TLS state, any anonymous volumes, saved configuration and the matching old image. Verify checksums and distinguish an on-server copy from off-site recovery.
+2. For an authorized private rehearsal restore into empty, disk-backed storage isolated from live writers, clients, remotes and inference. Keep customer data out of public CI and synthetic qualification. Start the old digest with its matching data and record any existing failures. Compare the candidate on a separate copy. Verify original rows and file hashes, source identities, links, vector coverage and dimensions, OAuth records, Git integrity and real reads across restart. Keep the original backup immutable.
+3. Diagnose each source independently. A relocated copy can trigger `recovery_required` through changed filesystem identity. Verify exclusive ownership before any authorized native transfer. A ready primary writer can coexist with held secondary writers. For `legacy_import_pending` inspect historical import state separately on a copy. Preserve markers and avoid blanket sync or reimport. Check `graph_pending`, schedules and backup rotation separately from MCP availability.
+4. Stop before live replacement if data is missing, required access remains unavailable or a working operation regresses. Preserve the old image and its pre-migration data together. Never start the old image on the migrated store. Keep any production repair separate from a transfer needed only by the copy.
+
+## GBrain MCP search
+
+Work from the symptom. Keep the connection, embedding request, vector results and delivered answer as separate checks.
+
+1. **Access.** A 503 calls for readiness and migration checks. OAuth discovery returning 200 and an unauthenticated Bearer challenge returning 401 only establish reachability. Use the owner's existing authorized client for `whoami`, capabilities, exact search and repeat `get_page`. Compare source, identifier and revision privately. A native CLI read cannot verify client permissions.
+2. **Execution.** Pick a known embedded page and several natural paraphrases. Scope `query` to the same source and record mode, expansion, result cache, vector status, attempts, fallback and server duration. Treat missing telemetry as unknown. A successful response can hide `partial_degraded`, `embed_timeout` and keyword fallback. A result-cache miss says nothing about embedding cache or model residency.
+3. **Timeout.** Check the configured endpoint from the app's network, original model identity and vector width. Compare cold and warm latency with the query budget and sanitized provider timings. Avoid evicting a shared model. On .893 a roughly 21-second cold load exceeded the 6-second default. Verify runtime support before considering `GBRAIN_QUERY_EMBED_TIMEOUT_MS=30000`. Keep this override local to installations where measurements justify it. Test the default and proposed budget against the same delayed provider in isolated DinD, then verify real inference separately. A fixture cannot prove model compatibility.
+4. **Retest.** For an authorized change verify the saved field and the HTTP process's effective setting, then repeat the same authenticated queries. Identify warm-only results. Record raw vector rank, pipeline rank, delivered rank and trimming separately. A relevant hit can survive ranking yet disappear during delivery. Compare request budgets without assuming a larger one will help.
+5. **Quality.** If vectors ran and the page ranks poorly, benchmark a fixed set of questions against known pages on an isolated copy. Compare top-five delivery, omissions and latency. Vary one supported setting at a time. Preserve the production model and index. Equal dimensions alone cannot establish compatible weights. Verify model digests and use a separate index for a changed embedding space.

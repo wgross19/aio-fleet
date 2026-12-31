@@ -35,8 +35,10 @@ def test_poll_targets_skip_cross_repository_pull_requests(
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "")
     monkeypatch.setattr(
         poll,
-        "_pull_request_changed_files",
-        lambda _repo, _number: [{"path": ".trunk/trunk.yaml", "status": "modified"}],
+        "_pull_request_changed_files_at_head",
+        lambda _repo, _number, _sha: [
+            {"path": ".trunk/trunk.yaml", "status": "modified"}
+        ],
     )
 
     targets = poll.poll_targets(manifest)
@@ -71,8 +73,10 @@ def test_poll_targets_require_same_repository_pr_identity(
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "")
     monkeypatch.setattr(
         poll,
-        "_pull_request_changed_files",
-        lambda _repo, _number: [{"path": ".trunk/trunk.yaml", "status": "modified"}],
+        "_pull_request_changed_files_at_head",
+        lambda _repo, _number, _sha: [
+            {"path": ".trunk/trunk.yaml", "status": "modified"}
+        ],
     )
 
     targets = poll.poll_targets(manifest)
@@ -102,8 +106,10 @@ def test_poll_targets_enable_configured_submodules_for_same_repo_prs(
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "c" * 40)
     monkeypatch.setattr(
         poll,
-        "_pull_request_changed_files",
-        lambda _repo, _number: [{"path": ".trunk/trunk.yaml", "status": "modified"}],
+        "_pull_request_changed_files_at_head",
+        lambda _repo, _number, _sha: [
+            {"path": ".trunk/trunk.yaml", "status": "modified"}
+        ],
     )
     monkeypatch.setattr(
         poll, "_commit_changed_paths", lambda _repo, _sha: ["Dockerfile"]
@@ -139,8 +145,10 @@ def test_poll_targets_mark_cleanup_prs_fast_path(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "")
     monkeypatch.setattr(
         poll,
-        "_pull_request_changed_files",
-        lambda _repo, _number: [{"path": ".trunk/trunk.yaml", "status": "modified"}],
+        "_pull_request_changed_files_at_head",
+        lambda _repo, _number, _sha: [
+            {"path": ".trunk/trunk.yaml", "status": "modified"}
+        ],
     )
 
     targets = poll.poll_targets(manifest)
@@ -185,7 +193,9 @@ def test_poll_targets_use_file_status_for_retired_cleanup_paths(
     )
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "")
     monkeypatch.setattr(
-        poll, "_pull_request_changed_files", lambda _repo, _number: [changed_file]
+        poll,
+        "_pull_request_changed_files_at_head",
+        lambda _repo, _number, _sha: [changed_file],
     )
 
     targets = poll.poll_targets(manifest)
@@ -219,8 +229,8 @@ def test_poll_targets_keep_required_pr_paths_full(
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "")
     monkeypatch.setattr(
         poll,
-        "_pull_request_changed_files",
-        lambda _repo, _number: [{"path": changed_path, "status": "modified"}],
+        "_pull_request_changed_files_at_head",
+        lambda _repo, _number, _sha: [{"path": changed_path, "status": "modified"}],
     )
 
     targets = poll.poll_targets(manifest)
@@ -249,7 +259,7 @@ def test_poll_targets_fails_closed_when_pr_paths_cannot_be_resolved(
     )
     monkeypatch.setattr(poll, "_main_sha", lambda _repo: "")
     monkeypatch.setattr(
-        poll, "_pull_request_changed_files", lambda _repo, _number: None
+        poll, "_pull_request_changed_files_at_head", lambda _repo, _number, _sha: None
     )
 
     targets = poll.poll_targets(manifest)
@@ -270,9 +280,7 @@ def test_publish_required_ignores_docs_only_main_commits(
         poll, "_commit_changed_paths", lambda _repo, _sha: ["docs/a.md"]
     )
 
-    assert (
-        poll.publish_required(repo, sha="a" * 40, event="push") is False
-    )  # nosec B101
+    assert poll.publish_required(repo, sha="a" * 40, event="push") is False  # nosec B101
 
 
 def test_publish_required_ignores_resolved_empty_commits(
@@ -308,9 +316,7 @@ def test_publish_required_accepts_runtime_and_release_commits(
             lambda _repo, _sha, changed_path=path: [changed_path],
         )
 
-        assert (
-            poll.publish_required(repo, sha="a" * 40, event="push") is True
-        )  # nosec B101
+        assert poll.publish_required(repo, sha="a" * 40, event="push") is True  # nosec B101
 
 
 def test_poll_targets_skip_publish_for_docs_only_main_commits(
@@ -833,3 +839,33 @@ def test_resolve_changed_files_fails_closed_when_pr_head_moves_during_lookup(
         )
         is None
     )
+
+
+def test_sealed_main_does_not_search_legacy_publication_history(monkeypatch):
+    manifest = load_manifest(Path("fleet.yml"))
+    monkeypatch.setattr(poll, "_main_sha", lambda repo: "a" * 40)
+    monkeypatch.setattr(poll, "_commit_changed_paths", lambda *a: ["docs/notes.md"])
+    monkeypatch.setattr(
+        poll, "_recent_main_publish_components", lambda *a: pytest.fail("legacy scan")
+    )
+    targets = poll.poll_targets(manifest, include_prs=False)
+    assert len(targets) == 3
+    assert all(not t.publish and t.check_mode == CHECK_MODE_FULL for t in targets)
+
+
+def test_poll_cannot_classify_docs_after_head_moves(tmp_path, monkeypatch):
+    manifest = load_manifest(_write_manifest(tmp_path))
+    monkeypatch.setattr(
+        poll,
+        "_open_pull_requests",
+        lambda r: [dict(number=42, headRefOid="a" * 40, isCrossRepository=False)],
+    )
+    heads = iter(["a" * 40, "b" * 40])
+    monkeypatch.setattr(poll, "_pull_request_head_sha", lambda *a: next(heads))
+    monkeypatch.setattr(
+        poll,
+        "_pull_request_changed_files",
+        lambda *a: [dict(path="docs/help.md", status="modified")],
+    )
+    (target,) = poll.poll_targets(manifest, include_main=False)
+    assert target.check_mode == CHECK_MODE_FULL and not target.changed_files

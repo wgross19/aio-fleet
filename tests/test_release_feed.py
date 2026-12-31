@@ -146,3 +146,14 @@ def test_old_scan_never_passes_even_for_old_merges():
     data["last_updated_timestamp"] = NOW - 86401
     with pytest.raises(Hold, match="fresh"):
         rf.compare(repo, assets, data, "2020-12-01T12:00:00Z", NOW)
+
+
+@pytest.mark.parametrize(
+    "stamp", [NOW - 11, NOW - 86401, NOW + 301, True, NOW - 0.5, ""]
+)
+def test_only_recent_premerge_scans_are_routine_waits(stamp):
+    repo, assets, data = sample()
+    data["last_updated_timestamp"] = stamp
+    with pytest.raises(Hold) as err:
+        rf.compare(repo, assets, data, MERGED, NOW)
+    assert isinstance(err.value, rf.PendingScan) == (stamp == NOW - 11)

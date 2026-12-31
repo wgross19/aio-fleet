@@ -278,6 +278,26 @@ def validate_results(host, build, when, now):
     ]
 
 
+def telemetry(raw):
+    lines = raw.splitlines()
+    require(
+        len(lines) > 10
+        and all(re.fullmatch(rb"[0-9]{1,12}( [0-9]{1,12}){3}", s) for s in lines)
+    )
+    rows = [list(map(int, line.split())) for line in lines]
+    require(
+        all(d > 2097152 and a > 1572864 and 0 < m < 9 * 2**30 for _, d, a, m in rows)
+    )
+    gaps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
+    require(min(gaps) >= 0 and max(gaps) <= 5)
+    return dict(
+        start=rows[0][0],
+        end=rows[-1][0],
+        samples=len(rows),
+        max_gap=max(gaps),
+    )
+
+
 def import_records(form, folder):
     """Import two monitored lab runs. No signing, upgrading or setting pass flags."""
     host = form["docker_man"]
@@ -308,26 +328,7 @@ def import_records(form, folder):
             and identity["build"] == form["evidence"]
         )
         raw = (folder / (phase + ".telemetry")).read_bytes()
-        lines = raw.splitlines()
-        require(
-            len(lines) > 10
-            and all(re.fullmatch(rb"[0-9]{1,12}( [0-9]{1,12}){3}", s) for s in lines)
-        )
-        rows = [list(map(int, line.split())) for line in lines]
-        require(
-            all(
-                d > 2097152 and a > 1572864 and 0 < m < 9 * 2**30 for _, d, a, m in rows
-            )
-        )
-        gaps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
-        require(min(gaps) >= 0 and max(gaps) <= 5)
-        observed[phase] = dict(
-            identity,
-            start=rows[0][0],
-            end=rows[-1][0],
-            samples=len(rows),
-            max_gap=max(gaps),
-        )
+        observed[phase] = {**identity, **telemetry(raw)}
         monitors[phase] = digest(raw)
     for test in host["results"]:
         row = document(test + ".json")

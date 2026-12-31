@@ -3681,6 +3681,9 @@ def test_latest_main_ci_requires_external_id_bound_check(
                                 "conclusion": "success",
                             },
                             {
+                                "name": "aio-fleet / required",
+                                "head_sha": sha,
+                                "app": {"id": 4643060},
                                 "external_id": expected_external_id,
                                 "status": "completed",
                                 "conclusion": "failure",

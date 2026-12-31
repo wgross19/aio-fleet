@@ -48,7 +48,29 @@ def classify_required_check_scope(
             "changed paths unresolved",
         )
 
+    if (
+        any(path not in normalized for path in changed_paths)
+        or set(statuses).difference(normalized)
+        or list(statuses.values()).count("renamed")
+        != list(statuses.values()).count("renamed-from")
+        or any(
+            status
+            not in {
+                "added",
+                "modified",
+                "removed",
+                "deleted",
+                "renamed",
+                "renamed-from",
+            }
+            for status in statuses.values()
+        )
+    ):
+        return ChangeScope(CHECK_MODE_FULL, normalized, "ambiguous change metadata")
+
     for path in normalized:
+        if any(part in {"", ".", ".."} for part in path.split("/")):
+            return ChangeScope(CHECK_MODE_FULL, normalized, "ambiguous path")
         if _publish_or_catalog_path(repo, path):
             return ChangeScope(
                 CHECK_MODE_FULL,
