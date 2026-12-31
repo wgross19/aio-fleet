@@ -1,0 +1,96 @@
+name: Disposable GBrain .896 isolated rehearsal
+on:
+  push:
+    branches: [rehearsal/gbrain-896-lab]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lab:
+    if: github.repository == 'wgross19/aio-fleet' && github.actor == 'wgross19' && github.run_attempt == 1 && github.event_name == 'push' && github.ref == 'refs/heads/rehearsal/gbrain-896-lab'
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [matrix, supplement, models, history, workload, continuity]
+    name: ${{ matrix.phase }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PYTHONPATH: src
+      PHASE: ${{ matrix.phase }}
+      BUILD_RUN: '52985861250'
+      BUILD_SHA: c1755e0e559f7f888f13e027a69d6d5a029c64ac
+      APP_SHA: aa6db178ba95395a38c7b062378fb0fd80516521
+      APP_DIR: prospective
+      ZIP_ID: '18337857879'
+      ZIP_SIZE: '644612575'
+      ZIP_SHA: sha256:37c14a85fd3a5a404282afc9f15c422fba6e5ccb467b6db206e58d0d36c0534c
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/gbrain-aio
+          ref: aa6db178ba95395a38c7b062378fb0fd80516521
+          path: prospective
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Verify and download shadow archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_ZIP: ${{ runner.temp }}/original.zip
+        run: python -BP .github/download896.py
+      - name: Prepare immutable inputs
+        id: prepare
+        env:
+          IMAGE_ZIP: ${{ runner.temp }}/original.zip
+        run: python -BP .github/prepare896.py
+      - name: Isolated lifecycle and cleanup
+        env:
+          SHADOW_HOST: ${{ runner.environment }}
+        run: bash .github/shadow-worker.sh
+      - name: Retain sanitized results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shadow-${{ github.run_id }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/lab/public/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain inspected metadata
+        if: "!cancelled() && steps.prepare.outcome == 'success' && matrix.phase == 'matrix'"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shadow-${{ github.run_id }}-metadata
+          path: ${{ runner.temp }}/lab/metadata/
+          if-no-files-found: error
+          retention-days: 7
+  simulation:
+    name: Simulated owner decision
+    needs: lab
+    if: success() && github.actor == 'wgross19' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: shadow-${{ github.run_id }}-metadata
+          path: ${{ runner.temp }}/readback
+      - name: Exercise isolated approval and resume with synthetic destinations
+        run: |
+          set -euo pipefail
+          python -I -m pip install --disable-pip-version-check --only-binary=:all: -r .github/production/requirements.txt
+          python -I -m pip install --disable-pip-version-check --only-binary=:all: pytest pytest-timeout
+          mkdir "$RUNNER_TEMP/mock-home"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/mock-home" PYTHONPATH="$PWD/src" GIT_CONFIG_GLOBAL=/dev/null SHADOW_METADATA="$RUNNER_TEMP/readback/build.json" python -B -m aio_fleet.strict_pytest -v tests/test_rehearsal_approval.py tests/test_release_sequence.py

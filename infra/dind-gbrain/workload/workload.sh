@@ -24,10 +24,19 @@ case "$#" in
 esac
 schema=364
 wrapper_file=wrappers
-if [[ "$image" != sha256:@CONFIG@ && "$library" == sha256:5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8 ]]; then
-    [[ "$image" == "$(docker image inspect -f '{{.Id}}' "dub19/gbrain-aio@$library")" ]]
-    schema=362
-    wrapper_file=wrappers-362
+# The restored predecessor can use different wrapper bytes at the same
+# schema. Only a protected file for its exact platform manifest may override
+# the candidate pins. A missing override still requires a byte-for-byte match.
+if [[ "$image" != sha256:@CONFIG@ ]]; then
+    [[ "$image" == "$(docker image inspect -f '{{.Id}}' "dub19/gbrain-aio@$library")" ]] || exit 62
+    prior="wrappers-${library#sha256:}"
+    if [[ "$library" == sha256:5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8 ]]; then
+        schema=362
+        wrapper_file=wrappers-362
+    elif [[ -e "$prior" || -L "$prior" ]]; then
+        [[ -f "$prior" && ! -L "$prior" ]] || exit 62
+        wrapper_file=$prior
+    fi
 fi
 test "$(docker image inspect -f '{{.Id}} {{.Architecture}}' "$image")" = "$image amd64"
 D=$PWD/library-$library
