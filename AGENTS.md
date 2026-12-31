@@ -92,3 +92,11 @@ Maintain the skill source in `skills/unraid-aio-fleet/`. Keep `SKILL.md` short, 
 Use [qualification and recovery](docs/qualification.md) to interpret scope, the promotion summary and delivery checks. Resolve owner authority once per requested scope. Preserve the actual environment decisions and independent evidence review. Never add a release literal to a workflow to handle an ordinary version change. An unsupported profile requires review.
 
 The [main-branch GBrain lab and publication sequence](docs/qualification-sequence.md) are separate review changes. Keep every lab job read-only. Never route the rehearsal report to promotion or enable the continuation adapter by changing an environment check.
+
+## Code Review Rules
+
+Report concrete regressions introduced by the diff. Point to the changed line, describe the affected scenario and explain the impact. Distinguish repository evidence from live Unraid testing.
+
+- Flag validation that trusts a check name alone, a stale SHA or a different producer. Bind the required result to the expected Fleet App and current PR head. Keep untrusted app code and artifacts away from write credentials.
+- Flag paths that turn a registration, preview, retry or green PR into publishing authority. A sealed release must use the approved destination and original qualified artifacts bound to the current ledger and approval. Stop on missing evidence instead of rebuilding.
+- Check both visible dashboard text and decoded hidden state for private metadata. Unless `public` is boolean `true`, expose only the manifest key and a redacted status. Keep secrets out of logs and alerts.
