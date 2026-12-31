@@ -1,0 +1,52 @@
+name: GBrain disposable .896 build
+on:
+  push:
+    branches: [rehearsal/gbrain-896-build]
+permissions:
+  contents: read
+jobs:
+  shadow:
+    name: Build shadow
+    if: github.repository == 'wgross19/aio-fleet' && github.actor == 'wgross19' && github.run_attempt == 1 && github.event_name == 'push' && github.ref == 'refs/heads/rehearsal/gbrain-896-build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: wgross19/gbrain-aio
+          ref: aa6db178ba95395a38c7b062378fb0fd80516521
+          persist-credentials: false
+      - name: Isolate public container reads from runner credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$(mktemp -d "$RUNNER_TEMP/fleet-public.XXXXXXXX")"
+          printf '%s\n' '{"auths":{}}' > "$config/config.json"
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s/config.json\n' "$config" "$config" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
+      - name: Build one native archive with statements
+        env:
+          APP_SHA: aa6db178ba95395a38c7b062378fb0fd80516521
+          VERSION: v0.60.896.0-aio.1
+          ARCH: amd64
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          dir="$RUNNER_TEMP/candidate"
+          mkdir "$dir"
+          docker buildx build --platform "linux/$ARCH" --provenance=mode=max --sbom=true \
+            --output "type=oci,dest=$dir/image.tar" --metadata-file "$RUNNER_TEMP/build.json" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$APP_SHA" \
+            -t factory/candidate:trial .
+          jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json" > "$dir/index"
+          sha256sum "$dir/image.tar" | cut -d' ' -f1 > "$dir/checksum"
+      - name: Retain exact native archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shadow-${{ github.run_id }}-amd64
+          path: ${{ runner.temp }}/candidate/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
