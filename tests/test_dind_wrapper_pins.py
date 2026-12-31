@@ -1,9 +1,14 @@
-"""Exercise only the wrapper selection block with a synthetic image inspector."""
+"""Exercise candidate and predecessor wrapper selection without a live daemon."""
 
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from test_dind_lab import candidate
+
+from aio_fleet import dind_lab as lab
+from aio_fleet.promotion import Hold
 
 ROOT = Path("infra/dind-gbrain")
 EARLIER = "5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8"
@@ -69,3 +74,32 @@ def test_exact_predecessor_wrapper_selection(tmp_path, manifest, scenario, expec
         assert result.returncode != 0 and not result.stdout
     else:
         assert result.returncode == 0 and result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize("fault", ["valid", "missing", "duplicate", "malformed"])
+def test_provider_uses_startup_schema_pin(tmp_path, monkeypatch, fault):
+    build, config = candidate()
+    root = tmp_path / "fixtures"
+    shutil.copytree(lab.ROOT, root)
+    monkeypatch.setattr(lab, "ROOT", root)
+    manifest = root / "app/wrappers"
+    schema = "/usr/local/lib/gbrain_schema.py"
+    lines = [s for s in manifest.read_text().splitlines() if not s.endswith(schema)]
+    pin = lab.digest(b"replacement schema")[7:]
+    row = f"{pin}  {schema}"
+    variants = {
+        "valid": [row],
+        "missing": [],
+        "duplicate": [row, row],
+        "malformed": [f"invalid  {schema}"],
+    }
+    manifest.write_text("\n".join(lines + variants[fault]) + "\n")
+    if fault != "valid":
+        with pytest.raises(Hold, match="schema pin"):
+            lab.render(tmp_path, "models", build, config)
+        return
+    lab.render(tmp_path, "models", build, config)
+    tools = tmp_path / "tools"
+    assert row in (tools / "wrappers").read_text().splitlines()
+    provider = (tools / "provider.mjs").read_text()
+    assert f"hexdigest()=='{pin}'" in provider
