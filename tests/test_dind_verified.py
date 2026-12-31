@@ -534,3 +534,16 @@ def test_no_shadow_import(verified, tmp_path):
         policy.import_records(verified.partial, tmp_path)
     with pytest.raises(Hold):
         policy.import_records(verified.doc, verified.folder)
+
+
+def test_summary_excludes_unsanitized_records(verified):
+    from aio_fleet.release_dispatch import review_summary
+
+    ledger = SimpleNamespace(
+        repo=verified.repo,
+        head=RULE.ledger,
+        data={"active": {"records": {"source": {"floor": "prior"}}}},
+    )
+    text = review_summary(ledger, verified.doc, "a" * 64)
+    assert verified.doc["index"] in text and "13 template cases" in text
+    assert "session_hash" not in text and "latest" in text

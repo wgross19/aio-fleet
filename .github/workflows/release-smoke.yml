@@ -1,4 +1,5 @@
 name: Verify public release pulls
+run-name: Public pulls / ${{ inputs.app || 'trial' }} / ${{ inputs.reservation }}
 on:
   pull_request:
     paths:

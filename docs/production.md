@@ -161,6 +161,8 @@ Fleet targets `linux/amd64` by default for new application releases. Read [fleet
 
 ## Qualify and transfer
 
+See [qualification and recovery](qualification.md) for the scope matrix, optional schema 3 importer, review summary and read-only delivery observation. GBrain .893 has closed. Its following transition requirements describe retained proof only.
+
 Dispatch [native qualification](../.github/workflows/qualified-build.yml) with
 the app and reservation. Download that successful run into a new private
 directory. Use the trusted checkout, its runtime dependencies and a read-only
@@ -369,7 +371,7 @@ checks the app identity, categories, links, settings and field values. It
 downloads the public XML and icon separately and compares the entire files.
 If the feed omits the change notes, the receipt identifies the linked XML
 as their source. A mirror, stale listing or network error leaves the release
-open. Wait for propagation and dispatch `finish` again. A failure in
+open. Check the scheduled delivery observation and use a fresh authorized `finish` when ready. A failure in
 preflight has no writer to recover.
 
 Use `catalog-check` for an independent read-only comparison of the current

@@ -1,4 +1,5 @@
 name: GBrain isolated qualification
+run-name: "DinD ${{ inputs.scope }} / ${{ inputs.build_run }} / ${{ inputs.reservation }}"
 on:
   workflow_dispatch:
     inputs:

@@ -25,7 +25,7 @@ For every interface change, compare effective `Config` entries by type and targe
 
 - Use the exact candidate bytes on every supported architecture. Exercise the previous two stable releases and later public digests with populated, isolated data. Preserve ownership, credentials, hidden files and nonstandard host ports. Never use a customer installation as a test target.
 - Replay [saved settings](saved-templates.md), including missing fields. Verify a functional request, a durable write, restart and recreation. Check that an unsupported input fails before damaging data. Test interrupted migration and an independent restore with the old image and its matching data.
-- Distinguish a test harness from an actual Unraid Docker Manager install and update. Record the Unraid version, resulting mounts, application behavior and manual interventions without disclosing user configuration. Document untested combinations and recovery limitations. Block unattended updates where evidence is incomplete.
+- Distinguish a test harness from an actual Unraid Docker Manager install and update. For a native lab run record the Unraid version, resulting mounts, application behavior and manual interventions without disclosing user configuration. Document untested combinations and recovery limitations. Block unattended updates where evidence is incomplete.
 - Keep original build artifacts, verified identities and independent qualification evidence as required by the selected route. A post-release copy from a registry can help restore an image. It cannot reconstruct missing test receipts or a user's database.
 
 ## Distribution and follow-up
@@ -50,3 +50,7 @@ uv run aio-fleet catalog-audit --catalog-path ../awesome-unraid
 ```
 
 These checks validate source and catalog policy independently. Compare the actual bytes and effective field sets separately. A difference can be intentional while a release is pending.
+
+## Read the packet before booking a lab
+
+Apply the [qualification matrix](qualification.md). The selected native or schema 2 route retains its original requirements. Schema 3 permits monitored isolated compatibility tests within the reviewed model. Escalate unmodeled behavior to a separately approved nonproduction lab. Never use production for qualification.

@@ -61,6 +61,7 @@ from aio_fleet.checks import (
     check_run_payload,
     check_run_satisfied,
     existing_check_run,
+    matches_check,
     upsert_check_run,
 )
 from aio_fleet.cleanup import CleanupFinding, cleanup_findings, remove_cleanup_findings
@@ -3097,7 +3098,7 @@ def _latest_main_ci(repo: RepoConfig) -> dict[str, str]:
         (
             item
             for item in runs
-            if isinstance(item, dict) and item.get("external_id") == external_id
+            if matches_check(item, sha, external_id)
         ),
         None,
     )

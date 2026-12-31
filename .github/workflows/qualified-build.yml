@@ -1,4 +1,5 @@
 name: Qualify reserved images
+run-name: "Qualify ${{ inputs.app }} / ${{ inputs.reservation }}"
 on:
   workflow_dispatch:
     inputs:

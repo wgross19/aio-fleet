@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -219,6 +220,57 @@ def preflight(ledger, doc, fleet, req):
     return control.review_pin(prepared)
 
 
+def review_summary(ledger, report, pin):
+    """Only validated fields, after the preflight head has been rechecked."""
+    host = report["docker_man"]
+    source = ledger.data["active"]["records"]["source"]
+    measured = datetime.fromisoformat(report["measured_at"]).isoformat()
+    lines = [
+        "## Publication review",
+        "Both registries will receive this candidate, including `latest`. "
+        "Automatic updates may start immediately. Catalog delivery is separate.",
+        "",
+        f"- {ledger.repo.name} `{source['floor']}` → `{report['version']}`",
+        f"- App `{report['source']}` • build `{report['build_run']}`",
+        f"- Candidate `{report['index']}`",
+        f"- Evidence `{host.get('mode', 'native')}` • measured `{measured}`",
+    ]
+    for cpu, row in report["platforms"].items():
+        work = row["workload"]
+        lines.append(
+            f"- {cpu} `{row['subject']}` • {work['requests']} requests, "
+            f"{work['errors']} errors • {len(row['upgrades'])} upgrade cases"
+        )
+        for tag, case in row["upgrades"].items():
+            path = "assisted" if "assisted" in case else "upgrade and rollback"
+            lines.append(f"  - `{tag}` • {path}")
+        if "recovery" in row:
+            lines.append(
+                "  - Recovery-only predecessor. Verify separate restore evidence."
+            )
+        if "stateful" in row:
+            lines.append(
+                "  - Interrupted migration, restored credentials, provider and data checks passed."
+            )
+    if host.get("mode") == "dind_verified":
+        lines.append(
+            f"- {len(host['cases'])} template cases • matrix "
+            f"`{host['observed']['matrix']['run']}` • supplemental "
+            f"`{host['observed']['supplement']['run']}`"
+        )
+    lines.extend(
+        [
+            f"- Reservation `{report['reservation']}` • ledger `{ledger.head}`",
+            f"- Report SHA-256 `{transaction(report)}`",
+            f"- Preflight pin `{pin}`",
+            "",
+            "Check original jobs, restore evidence, assisted paths and advisory before approval.",
+            "After a partial transfer keep the exact report and ZIPs. Never replace the bound build.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def public_record(ledger, doc, fleet, req):
     item = public.live(ledger, doc, req.key)
     if "smoke" in ledger.data["active"]["records"]:
@@ -359,6 +411,9 @@ def main(stage):
         pin = preflight(ledger, doc, fleet, req)
         if ledger._remote() != ledger.head:
             raise Hold("Preflight changed before review")
+        if req.op == "promote" and os.getenv("GITHUB_STEP_SUMMARY"):
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
+                print(review_summary(ledger, req.report, pin), file=out)
         print("Review pin", pin)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
             print("head=" + (ledger.head or "empty"), file=out)
