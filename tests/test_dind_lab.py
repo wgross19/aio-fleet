@@ -313,3 +313,42 @@ def test_model_jobs_enforce_cpu_only_before_starting_the_provider():
         ):
             assert "-e " + flag in startup
     assert 'ps[0]["size_vram"] == 0' in (lab.ROOT / "weights/live.py").read_text()
+
+
+def test_reserved_worker_refuses_rehearsals_and_token_leaks(monkeypatch, tmp_path):
+    env = dict(
+        RUNNER_TEMP=str(tmp_path),
+        RUNNER_ENVIRONMENT="github-hosted",
+        PHASE="matrix",
+        GITHUB_SHA=SHA,
+        GITHUB_RUN_ID="1000",
+        BUILD_RUN="941",
+        GITHUB_EVENT_NAME="workflow_dispatch",
+        GITHUB_ACTOR="wgross19",
+        GITHUB_TRIGGERING_ACTOR="wgross19",
+        GITHUB_ACTOR_ID=str(lab.hosted.OWNER),
+        GITHUB_REPOSITORY=lab.REPOSITORY,
+        GITHUB_REPOSITORY_ID=str(lab.hosted.FLEET_ID),
+        GITHUB_REF_PROTECTED="true",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_WORKFLOW_REF=f"{lab.REPOSITORY}/{lab.WORKFLOW}@refs/heads/main",
+    )
+    calls = []
+    monkeypatch.setattr(lab.release_gate, "check_root", lambda: calls.append("checkout"))
+    for key, value in {
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_REF": "refs/heads/rehearsal",
+        "GITHUB_REF_PROTECTED": "false",
+        "GITHUB_WORKFLOW_REF": "other",
+        "GITHUB_TRIGGERING_ACTOR": "other",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "RUNNER_ENVIRONMENT": "self-hosted",
+    }.items():
+        with pytest.raises(Hold, match="worker"):
+            lab.worker("read", {**env, key: value})
+    assert not calls and not (tmp_path / "lab").exists()
+    for token in ("GH_TOKEN", "GITHUB_TOKEN"):
+        with pytest.raises(Hold, match="offline credentials"):
+            lab.worker("prepare", {**env, token: "unexpected"})
+    assert calls == ["checkout", "checkout"]
