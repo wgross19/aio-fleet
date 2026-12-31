@@ -2,8 +2,8 @@
 # Outer worker only. All application execution happens in a second, offline daemon.
 set -euo pipefail
 umask 077
-[[ "$GITHUB_REPOSITORY" == wgross19/aio-fleet && "$GITHUB_REF" == refs/heads/main ]]
-[[ "$GITHUB_ACTOR" == wgross19 && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+[[ "$GITHUB_REPOSITORY" == wgross19/aio-fleet && "$GITHUB_ACTOR" == wgross19 ]]
+[[ "$GITHUB_REF" == refs/heads/qualify/gbrain-dind-lab && "$GITHUB_EVENT_NAME" == push ]]
 [[ "$SHADOW_HOST" == github-hosted && "$RUNNER_ARCH" == X64 && "$RUNNER_OS" == Linux ]]
 [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" -gt "$BUILD_RUN" ]]
 [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
