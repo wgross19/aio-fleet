@@ -50,6 +50,8 @@ git grep -n VALIDATOR_BLOB -- src/aio_fleet/release_catalog.py
 
 ### Interpret missing evidence
 
+If the primary scan predates the merge, preserve the existing release and reservation. Check any deployed Fleet delivery observation before manual polling. Use the feed's modification time as a polling hint, then verify the embedded scan time and full listing. Avoid predicting a fixed refresh interval or rebuilding the image. After `finish`, check the released floor, closed reservation and absence of a writer, then [verify the scheduled image archive](https://github.com/wgross19/aio-fleet/blob/main/docs/unraid-archive.md#close-and-rotate). Track installation data backups separately.
+
 In the current catalog implementation, `scripts/reliability.py` reads `evidence/<app>/stable.json` and `attempt.json` from Fleet main and expects runs of `public-release.yml`. Check this assumption at the pinned and current revisions. These records and that workflow are absent from the Fleet revision reviewed for this guide. The report can show `Unverified` and still succeed. Do not synthesize receipts. Use the current release process and original run evidence.
 
 The catalog's `scripts/ca_feed.py` can fall back to a mirror, emit warnings and compare a subset of field attributes without proving selected values, post-merge freshness or icon bytes. For a discrepancy use Fleet's stricter `release_feed.compare` and `verify` logic. Inspect the reporting workflow's own inputs as well as the actual primary feed.

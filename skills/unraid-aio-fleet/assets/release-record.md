@@ -2,6 +2,10 @@
 
 Copy relevant sections to private working notes. Mark each item **passed**, **failed**, **held**, **untested** or **not applicable** with evidence and reason. Keep private material in the approved evidence store. This worksheet cannot substitute for an official receipt or signature.
 
+## Owner decision
+
+Summarize the requested action, exact image index and predecessor, promotion pin, affected users, recovery exceptions, advisory status and remaining risks. Link the original evidence instead of transcribing it twice. Record registry, GitHub release, catalog, primary delivery and scheduled backup separately.
+
 ## Scope
 
 - Requested result and actions authorized by the owner
@@ -16,7 +20,8 @@ Copy relevant sections to private working notes. Mark each item **passed**, **fa
 | --- | --- | --- | --- |
 | Source PR and push | | | |
 | Release PR and push | | | |
-| Native qualification | | | |
+| Platform build and qualification | | | |
+| Docker Manager packet schema, mode and evidence runs | | | |
 | Recovery and replay | | | |
 | Promotion and public smoke | | | |
 | Catalog PR and push | | | |
@@ -28,12 +33,22 @@ Repeat per platform, starting release, data layout and candidate digest. Record 
 | Exercise | Initial state and exact image | Observed behavior, measurement and evidence | Result |
 | --- | --- | --- | --- |
 | Fresh install and real operation | | | |
-| Saved fields, overrides and secrets | | | |
+| Published vs saved vs effective settings, masks and preserved overrides, no values | | | |
 | Working prior service and populated update | | | |
 | Restart, recreate, read and durable write | | | |
 | Refused input and interrupted migration | | | |
 | Independent restore and old version rollback | | | |
 | Actual Unraid install and update | | | |
+
+### GBrain checks when applicable
+
+- Record schema transition, backup coverage outside appdata, checksum and restore results, file and row differences, and vector coverage. Separate direct upgrade from recovery on a relocated copy.
+- Record primary and secondary writer state, historical import and graph holds, deferred effects and enabled schedules independently.
+- Identify the client and access scope, authenticated page read and repeat revision check. Separate real inference from simulated latency. Keep identifiers and query text private.
+
+| Query case | Model residency, budget and duration | Cache, vector status and fallback | Vector / pipeline / delivered rank | Trimming and top-five result |
+| --- | --- | --- | --- | --- |
+| | | | | |
 
 ## Custody and distribution
 

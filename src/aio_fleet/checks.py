@@ -12,6 +12,7 @@ from aio_fleet.github_app import read_urlopen_with_retry, resolve_token
 from aio_fleet.manifest import RepoConfig
 
 CHECK_NAME = "aio-fleet / required"
+ISSUER = 4643060
 API_VERSION = "2022-11-28"
 
 VALID_STATUSES = {"queued", "in_progress", "completed"}
@@ -193,6 +194,18 @@ def check_run_satisfied(
     )
 
 
+def matches_check(item: Any, sha: str, external_id: str) -> bool:
+    """An external ID is public. Only the expected App can satisfy our check."""
+    return (
+        isinstance(item, dict)
+        and item.get("name") == CHECK_NAME
+        and item.get("head_sha") == sha
+        and isinstance(item.get("app"), dict)
+        and item["app"].get("id") == ISSUER
+        and item.get("external_id") == external_id
+    )
+
+
 def _find_existing_check_run(
     owner: str,
     repo_name: str,
@@ -209,7 +222,7 @@ def _find_existing_check_run(
         method="GET",
     )
     for check_run in response.get("check_runs", []):
-        if isinstance(check_run, dict) and check_run.get("external_id") == external_id:
+        if matches_check(check_run, sha, external_id):
             return check_run
     return None
 

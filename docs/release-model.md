@@ -8,7 +8,7 @@ Start with the app in [fleet.yml](../fleet.yml), its route in [production.json](
 | `hold` | Validation continues. Publication and automatic upstream proposals are blocked for the channel. Reconcile waiting jobs, older workflows and outside writers. |
 | `sealed` | Follow the [protected runbook](production.md) with approved source, independent qualification, recovered artifacts and a reservation bound to the protected ledger. |
 
-All three current app entries select `legacy`. Check the file again at the operation's revision. A policy change, a generated manifest or an environment name alone cannot commission a new channel. For a first product read [enrollment and first-release constraints](../skills/unraid-aio-fleet/references/production-integration.md).
+All three current app entries select `sealed`. Use the [qualification and recovery guide](qualification.md). Check the file again at the operation's revision. A policy change, a generated manifest or an environment name alone cannot commission a new channel. For a first product read [enrollment and first-release constraints](../skills/unraid-aio-fleet/references/production-integration.md).
 
 ## App repos and version selection
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
 from defusedxml.ElementTree import fromstring
 
 from aio_fleet import dind_policy as policy
@@ -38,15 +39,30 @@ def interface(raw):
     return left, right
 
 
-def material(build, baseline, xml):
+def compatible(baseline, xml):
+    """Keep the saved case matrix aligned with the current reviewed inventory."""
     profile, cases = dm.profile()
     reference = policy.RULES[policy.SOURCE]
+    groups = yaml.safe_load(Path("tests/fixtures/catalog-history.yml").read_bytes())[
+        "gbrain-aio"
+    ]["history"]
+    saved = sorted(rev for group in groups for rev in group["revisions"])
     if (
         profile != reference.harness
+        or digest(Path(reference.traces).read_bytes()) != reference.reference
+        or cases["00"]["revision"] != policy.SOURCE
+        or sorted(v["revision"] for k, v in cases.items() if k != "00") != saved
+        or len(set(saved)) != 12
         or digest(baseline) != "sha256:" + cases["00"]["source"]
         or interface(xml) != interface(baseline)
     ):
         raise Hold("Re-review harness or Docker Manager interface")
+    return cases
+
+
+def material(build, baseline, xml):
+    cases = compatible(baseline, xml)
+    reference = policy.RULES[policy.SOURCE]
     ident = build["identity"]
     platforms = build["platforms"]
     cpu = policy.CPU

@@ -167,6 +167,10 @@ def packet(store, manifest, app, run, key):
         print("Protected Docker Manager evidence mode", form["docker_man"]["mode"])
     output = store.root.parent / "candidate"
     count = materialize(store, repo, build, output, guard=unchanged)
+    if form["docker_man"].get("mode") == "dind_verified":
+        for name, record in (("identity", build), ("source", source)):
+            with (store.root.parent / (name + ".json")).open("xb") as stream:
+                stream.write(_canonical(record))
     print("Verified OCI candidate", build["index"], count, "objects")
     for platform, subject in sorted(build["platforms"].items()):
         print(

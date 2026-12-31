@@ -1,7 +1,6 @@
 """Read-only GBrain qualification on Fleet main. Never changes release admission."""
 
 import argparse
-import itertools
 import json
 import os
 import re
@@ -13,12 +12,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aio_fleet import dind_policy as policy
-from aio_fleet import dind_profile, release_build, release_gate
+from aio_fleet import dind_profile, release_build, release_gate, release_origin
 from aio_fleet import docker_manager as dm
 from aio_fleet import hosted_receipts as hosted
 from aio_fleet.archive_audit import checked_zip
-from aio_fleet.evidence_store import EvidenceStore, _canonical
+from aio_fleet.evidence_store import (
+    DIRECTORY,
+    EvidenceStore,
+    _canonical,
+    _publish,
+    _verified,
+)
 from aio_fleet.field_evidence import inspect_run
+from aio_fleet.journal import transaction
 from aio_fleet.manifest import load_manifest
 from aio_fleet.promotion import Hold
 from aio_fleet.public_release import DIGEST
@@ -42,6 +48,10 @@ GROUPS = {"matrix": PHASES[:1], "checks": PHASES[1:]}
 REFERENCE = policy.RULES[policy.SOURCE]
 APP = "gbrain-aio"
 XML = APP + ".xml"
+REVIEW = "gbrain-dind-review-v1"
+VERSION = re.compile(r"v0[.]60[.]([1-9][0-9]{0,5})[.]0-aio[.][1-9][0-9]{0,5}")
+LEGACY = "v0.60.890.0-aio.1"
+LEGACY_PIN = "sha256:5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8"
 
 
 def parse(raw):
@@ -53,17 +63,34 @@ def check(ok, subject):
         raise Hold("Unverified DinD evidence for " + subject)
 
 
+def bound_history(data):
+    """Reconstruct both predecessor manifests from the last closed ledger entry."""
+    active = data["active"]
+    source = active["records"]["source"]
+    closed = release_origin.current(data)
+    check(
+        active["origin"] == {**closed, "base": source["state"]["source_pr"]["base"]}
+        and source == {**active["origin"], "state": source["state"]}
+        and active["claim"]["origin"] == transaction(active["origin"])
+        and active["claim"]["plan"]["previous"] == closed["versions"],
+        "reserved history",
+    )
+    return source
+
+
 def live(store, key, run, fleet):
     repo = load_manifest(Path("fleet.yml")).repo(APP)
     ledger = Ledger(repo)
     state = release_build.stable(repo, key, ledger)
-    source = ledger.data["active"]["records"]["source"]
+    source = bound_history(ledger.data)
     check(
         release_build.policy()["channels"][APP]["route"] == "sealed"
         and repo.publish_platforms == policy.CPU
         and fleet == tip(REPOSITORY),
         "channel",
     )
+    # Reject an unsupported upgrade pair before downloading the native image.
+    profile_plan(state["version"], source)
     build, _ = inspect_run(store, repo, source, key, hosted.positive(run), fleet)
     check(
         build["identity"]["fleet"] == fleet
@@ -138,54 +165,93 @@ def candidate(build):
     return row
 
 
-def direct_seed(tag, pin, build):
-    check(
-        re.fullmatch(r"v0[.]60[.][0-9]{1,6}[.]0-aio[.][1-9][0-9]{0,5}", tag)
-        and DIGEST.fullmatch(pin)
-        and tag != build["version"]
-        and pin != build["platforms"][policy.CPU],
-        "upgrade pair",
-    )
-    if tag == "v0.60.890.0-aio.1":
-        check(
-            pin
-            == "sha256:5c2baaf7ede3f0cd1621b5a812ec1f043eb8bb066fd96abf3c4c98224c7291d8",
-            "historical seed",
-        )
+def seed(tag, pin):
+    check(VERSION.fullmatch(tag) and DIGEST.fullmatch(pin), "upgrade pair")
+    check((tag == LEGACY) == (pin == LEGACY_PIN), "historical seed")
     return f"{tag} {pin}\n"
 
 
-def predecessors(source, build):
-    """The pinned .890 seed additionally has its own schema-362 history trial. Never guess an upgrade edge."""
+def direct_seed(tag, pin, build):
+    check(
+        tag != build["version"] and pin != build["platforms"][policy.CPU],
+        "upgrade pair",
+    )
+    return seed(tag, pin)
+
+
+def pairs(source, version):
     versions = source["versions"]
     history = source["history"]
     check(
         len(versions) == len(set(versions)) == 2
         and versions[0] == source["floor"]
         and set(versions) == set(history)
-        and build["version"] not in history,
+        and version not in history
+        and all(set(history[tag]) == {policy.CPU} for tag in versions),
         "history",
     )
-    pairs = []
-    pins = {build["platforms"][policy.CPU]}
-    for tag in versions:
-        row = history[tag]
-        check(set(row) == {policy.CPU}, "predecessor")
-        pin = row[policy.CPU]
-        check(pin not in pins, "manifest")
-        pins.add(pin)
-        pairs.append(direct_seed(tag, pin, build))
-    check(pairs, "direct upgrade")
-    return "".join(pairs)
+    result = {tag: history[tag][policy.CPU] for tag in versions}
+    check(len(set(result.values())) == 2, "manifest")
+    return result
+
+
+def predecessors(source, build):
+    return "".join(
+        direct_seed(tag, pin, build)
+        for tag, pin in pairs(source, build["version"]).items()
+    )
+
+
+def profile_plan(version, origin):
+    """Select tests only. Ordering excludes downgrades and never proves a schema."""
+
+    def patch(tag):
+        match = VERSION.fullmatch(tag)
+        check(match, "unsupported release line")
+        return int(match[1])
+
+    direct = pairs(origin, version)
+    newest, earlier = direct
+    check(patch(version) > patch(newest) > patch(earlier), "upgrade order")
+    for tag, pin in direct.items():
+        seed(tag, pin)
+        check(tag == LEGACY or patch(tag) >= patch(REFERENCE.version), "unmodeled seed")
+    indexes = origin["indexes"]
+    check(
+        set(indexes) == {newest, earlier, "latest"}
+        and all(DIGEST.fullmatch(v) for v in indexes.values())
+        and indexes["latest"] == indexes[newest] != indexes[earlier]
+        and origin["previous"]
+        == dict.fromkeys(("dockerhub", "ghcr"), indexes["latest"]),
+        "registry baseline",
+    )
+    return {
+        "version": version,
+        "platform": policy.CPU,
+        "manifests": direct,
+        "indexes": indexes,
+        "expected_schema": 364,
+        "harness": REFERENCE.harness,
+        "traces": REFERENCE.reference,
+        "phases": list(PHASES),
+    }
+
+
+def prospective(version, baseline, xml, origin):
+    """Static preview only, before any reservation, build or runtime test."""
+    dind_profile.compatible(baseline, xml)
+    return {
+        "kind": "gbrain-dind-preview-v1",
+        "plan": profile_plan(version, origin),
+        "xml": digest(xml),
+    }
 
 
 def render(root, phase, build, raw, seeds=None):
     """Only typed values enter scripts. No workflow input is a command or path."""
     check(phase in PHASES, "phase")
     facts = build["facts"][policy.CPU]
-    version = re.fullmatch(
-        r"v0\.60\.([0-9]{1,6})\.0-aio\.[1-9][0-9]{0,5}", build["version"]
-    )
+    version = VERSION.fullmatch(build["version"])
     check(
         version
         and digest(raw) == facts["config"]
@@ -356,24 +422,7 @@ def observe(run, fleet, phases, get):
     return hosted.observe(run, WORKFLOW, fleet, jobs, pins, get)
 
 
-def telemetry(raw):
-    lines = raw.splitlines()
-    policy.require(
-        len(lines) > 10
-        and all(re.fullmatch(rb"[0-9]{1,12}( [0-9]{1,12}){3}", s) for s in lines)
-    )
-    rows = [list(map(int, line.split())) for line in lines]
-    policy.require(
-        all(d > 2097152 and a > 1572864 and 0 < m < 9 * 2**30 for _, d, a, m in rows)
-    )
-    gaps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
-    policy.require(min(gaps) >= 0 and max(gaps) <= 5)
-    return {
-        "start": rows[0][0],
-        "end": rows[-1][0],
-        "samples": len(rows),
-        "max_gap": max(gaps),
-    }
+telemetry = policy.telemetry
 
 
 def verify_archive(path, row, root, expected, job, completed, now):
@@ -422,6 +471,30 @@ def verify_archive(path, row, root, expected, job, completed, now):
     return {"observation": result, "monitor": times, "identity": expected}
 
 
+def summary(build, results):
+    """Show the tested coverage without inferring unobserved production fields."""
+    matrix = results["matrix"]["observation"]["observations.json"]["cases"]
+    history = results["history"]["observation"]["outcome.json"]
+    workload = results["workload"]["observation"]["outcome.json"]["metrics"]
+    monitors = [r["monitor"] for r in results.values()]
+    return {
+        "build_run": build["identity"]["id"],
+        "controller": build["identity"]["fleet"],
+        "app_revision": build["source"],
+        "manifest": build["platforms"][policy.CPU],
+        "cases": len(matrix),
+        "launches": sum(len(c["launches"]) for c in matrix.values()),
+        "mutations": sum(c["mutations"] for c in matrix.values()),
+        "recoveries": history["recovered"],
+        "retrievals": history["retrieved"],
+        "requests": workload["requests"],
+        "errors": workload["errors"],
+        "records": workload["final_records"],
+        "max_gap": max(m["max_gap"] for m in monitors),
+        "review_until": min(m["start"] for m in monitors) + 72 * 3600,
+    }
+
+
 def collect(
     store,
     build,
@@ -439,6 +512,17 @@ def collect(
         and len(set(runs.values())) == 2
         and min(runs.values()) > build["identity"]["id"],
         "run pair",
+    )
+    state = source["state"]
+    plan = profile_plan(build["version"], source)
+    check(
+        build["source"] == state["main_sha"]
+        and build["version"] == state["version"]
+        and build["index"] not in plan["indexes"].values()
+        and build["platforms"][policy.CPU] not in plan["manifests"].values()
+        and re.fullmatch("[a-f0-9]{64}", build["reservation"])
+        and re.fullmatch("[a-f0-9]{40}", head),
+        "candidate scope",
     )
     raw = config_bytes(store, build)
     receipts, results = {}, {}
@@ -468,10 +552,20 @@ def collect(
                     datetime.fromisoformat(build["identity"]["completed"]),
                     now,
                 )
-            check(receipt == observe(run, fleet, phases, get), group)
             receipts[group] = receipt
+    check(
+        len({v for r in receipts.values() for v in r["jobs"].values()}) == len(PHASES)
+        and len({v["id"] for r in receipts.values() for v in r["artifacts"].values()})
+        == len(PHASES),
+        "distinct hosted jobs and artifacts",
+    )
+    # Reobserve both scopes only once all six archives have passed.
+    for group, phases in GROUPS.items():
+        check(receipts[group] == observe(runs[group], fleet, phases, get), group)
     return {
-        "kind": "gbrain-dind-review-v1",
+        "kind": REVIEW,
+        "plan": plan,
+        "summary": summary(build, results),
         "build": dm.pin(build),
         "index": build["index"],
         "source": dm.pin(source),
@@ -482,47 +576,143 @@ def collect(
     }
 
 
+def clean(fleet):
+    check(
+        subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        == fleet
+        and not subprocess.check_output(["git", "status", "--porcelain"]),
+        "clean Fleet main checkout",
+    )
+
+
+def retain(store, report, archives):
+    """Keep only sanitized ZIPs, all or none. Never repair a conflicting copy."""
+    check(
+        report["kind"] == REVIEW
+        and not archives.is_symlink()
+        and not archives.resolve().is_relative_to(Path.cwd().resolve()),
+        "archive directory outside Fleet",
+    )
+    pins = {}
+    for group, phases in GROUPS.items():
+        receipt = report["receipts"][group]
+        for phase in phases:
+            row = receipt["artifacts"][f"dind-{receipt['id']}-1-{phase}"]
+            pins[phase + ".zip"] = row["digest"], row["size"]
+    if archives.exists():
+        check(archives.is_dir(), "archive directory")
+        directory = os.open(archives, DIRECTORY)
+        try:
+            check(set(os.listdir(directory)) == set(pins), "retained archive set")
+            for name, pin in pins.items():
+                with _verified(directory, name, *pin):
+                    pass
+        except OSError as exc:
+            raise Hold("Unsafe retained archive") from exc
+        finally:
+            os.close(directory)
+        return
+
+    with tempfile.TemporaryDirectory(dir=archives.parent) as tmp:
+        stage = Path(tmp) / "verified"
+        stage.mkdir(mode=0o700)
+        directory = os.open(stage, DIRECTORY)
+        try:
+            for name, pin in pins.items():
+                with store.open(*pin) as stream:
+                    _publish(directory, name, stream, *pin)
+        finally:
+            os.close(directory)
+        check(not os.path.lexists(archives), "archive destination changed")
+        stage.rename(archives)
+
+
+def review(key, build_run, runs, *, archives=None):
+    """Read only. Reconstruct the evidence against live reservation and registries."""
+    fleet = tip(REPOSITORY)
+    clean(fleet)
+    with tempfile.TemporaryDirectory() as tmp:
+        store = EvidenceStore(Path(tmp) / "evidence")
+        build, source, head = live(store, key, build_run, fleet)
+        report = collect(store, build, source, head, runs, datetime.now(UTC))
+        repo = load_manifest(Path("fleet.yml")).repo(APP)
+        release_origin.validate(repo, source)
+        jobs, artifacts = hosted.requirements(
+            build_run, {repo.name: hosted.platform_names(repo)}
+        )
+        check(
+            hosted.observe(build_run, release_build.WORKFLOW, fleet, jobs, artifacts)
+            == build["identity"],
+            "native build changed while checking lab jobs",
+        )
+        check(
+            tip(REPOSITORY) == fleet
+            and Ledger(repo).head == head
+            and tip(policy.APP) == build["source"]
+            and datetime.now(UTC).timestamp() <= report["summary"]["review_until"],
+            "final heads and freshness",
+        )
+        clean(fleet)
+        if archives is not None:
+            retain(store, report, archives)
+        return report
+
+
+def recheck(raw):
+    """Trust only live observations. Report fields are untrusted selectors."""
+    check(0 < len(raw) <= 16 * 1024**2, "report size")
+    try:
+        doc = parse(raw)
+        check(
+            doc["kind"] == REVIEW
+            and _canonical(doc) == raw
+            and re.fullmatch("[a-f0-9]{64}", doc["reservation"]),
+            "review report",
+        )
+        key = doc["reservation"]
+        build_run = hosted.positive(doc["summary"]["build_run"])
+        runs = {name: hosted.positive(doc["receipts"][name]["id"]) for name in GROUPS}
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise Hold("Malformed DinD review") from exc
+    fresh = review(key, build_run, runs)
+    check(_canonical(fresh) == raw, "review differs from live evidence")
+    return fresh
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="stage", required=True)
     for name in ("read", "prepare"):
         sub.add_parser(name)
-    review = sub.add_parser("collect")
-    review.add_argument("reservation")
+    collect_args = sub.add_parser("collect")
+    collect_args.add_argument("reservation")
     for key in ("build", "matrix", "checks"):
-        review.add_argument(key, type=int)
-    review.add_argument("output", type=Path)
+        collect_args.add_argument(key, type=int)
+    collect_args.add_argument("output", type=Path)
+    collect_args.add_argument("--archives", type=Path)
+    sub.add_parser("recheck").add_argument("report", type=Path)
     args = parser.parse_args()
-    if args.stage != "collect":
+    if args.stage in ("read", "prepare"):
         worker(args.stage, os.environ)
         return
-    fleet = tip(REPOSITORY)
-    if subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], text=True
-    ).strip() != fleet or subprocess.check_output(["git", "status", "--porcelain"]):
-        raise SystemExit("Use a clean checkout of current Fleet main")
-    with tempfile.TemporaryDirectory() as tmp:
-        store = EvidenceStore(Path(tmp) / "evidence")
-        build, source, head = live(store, args.reservation, args.build, fleet)
-        report = collect(
-            store,
-            build,
-            source,
-            head,
+    if args.stage == "collect":
+        report = review(
+            args.reservation,
+            args.build,
             {"matrix": args.matrix, "checks": args.checks},
-            datetime.now(UTC),
-        )
-        check(
-            tip(REPOSITORY) == fleet
-            and Ledger(load_manifest(Path("fleet.yml")).repo(APP)).head == head
-            and tip(policy.APP) == build["source"],
-            "final head",
+            archives=args.archives,
         )
         with args.output.open("xb") as out:
             out.write(_canonical(report))
-        print(
-            "Six monitored jobs verified. Review only.", build["index"], dm.pin(report)
+    else:
+        check(
+            args.report.is_file() and not args.report.is_symlink(),
+            "regular report file",
         )
+        with args.report.open("rb") as stream:
+            report = recheck(stream.read(16 * 1024**2 + 1))
+    print("Six monitored jobs verified. Review only.", report["index"], dm.pin(report))
+    print(json.dumps(report["summary"], sort_keys=True))
 
 
 if __name__ == "__main__":

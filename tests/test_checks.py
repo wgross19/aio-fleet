@@ -78,6 +78,9 @@ def test_upsert_check_run_updates_matching_external_id(monkeypatch) -> None:
                 "check_runs": [
                     {
                         "id": 123,
+                        "name": "aio-fleet / required",
+                        "head_sha": "d" * 40,
+                        "app": {"id": 4643060},
                         "external_id": payload_external_id,
                         "html_url": "https://example.invalid/old",
                     }
@@ -114,6 +117,9 @@ def test_check_run_satisfied_requires_completed_success(monkeypatch) -> None:
             "check_runs": [
                 {
                     "id": 123,
+                    "name": "aio-fleet / required",
+                    "head_sha": "e" * 40,
+                    "app": {"id": 4643060},
                     "external_id": checks.check_external_id(
                         repo, sha="e" * 40, event="pull_request"
                     ),
@@ -125,7 +131,10 @@ def test_check_run_satisfied_requires_completed_success(monkeypatch) -> None:
     )
 
     assert checks.check_run_satisfied(  # nosec B101
-        repo, sha="e" * 40, event="pull_request", token="token"  # nosec B106
+        repo,
+        sha="e" * 40,
+        event="pull_request",
+        token="token",  # nosec B106
     )
 
 
@@ -148,3 +157,31 @@ def test_check_run_forbidden_error_is_concise(monkeypatch) -> None:
             method="POST",
             payload={},
         )
+
+
+def test_copied_external_id_cannot_suppress_poll_or_redirect_update(monkeypatch):
+    repo = load_manifest(FIXTURE).repo("sure-aio")
+    sha = "e" * 40
+    item = {
+        "external_id": checks.check_external_id(repo, sha=sha, event="push"),
+        "name": checks.CHECK_NAME,
+        "app": {"id": checks.ISSUER},
+        "head_sha": sha,
+        "status": "completed",
+        "conclusion": "success",
+    }
+    for change in (
+        {"name": "other"},
+        {"app": None},
+        {"app": {"id": 1}},
+        {"head_sha": "b" * 40},
+    ):
+        rows = [{**item, **change}]
+        monkeypatch.setattr(
+            checks, "_github_request", lambda *a, **kw: {"check_runs": rows}
+        )
+        assert (
+            checks.existing_check_run(repo, sha=sha, event="push", token="test") is None
+        )
+        rows.append(item)
+        assert checks.check_run_satisfied(repo, sha=sha, event="push", token="test")

@@ -52,7 +52,9 @@ def poll_targets(
                 number = str(pull_request.get("number") or "")
                 if sha:
                     changed_files = (
-                        _pull_request_changed_files(repo, number) if number else None
+                        _pull_request_changed_files_at_head(repo, number, sha)
+                        if number
+                        else None
                     )
                     changed_paths = _changed_file_paths(changed_files)
                     changed_file_statuses = _changed_file_statuses(changed_files)
@@ -87,7 +89,8 @@ def poll_targets(
                     else _commit_changed_paths(repo, sha)
                 )
                 changed_file_statuses: dict[str, str] = {}
-                if changed_paths is None:
+                isolated = repo.name in APPS and not legacy(repo.name)
+                if isolated or changed_paths is None:
                     components = []
                 else:
                     components = publish_components_for_changed_paths(
@@ -95,9 +98,6 @@ def poll_targets(
                     )
                     if not components:
                         components = _recent_main_publish_components(repo)
-                isolated = repo.name in APPS and not legacy(repo.name)
-                if isolated:
-                    components = []
                 scope = classify_required_check_scope(
                     repo,
                     changed_paths,
@@ -230,9 +230,15 @@ def _pull_request_changed_files(
         if not line.strip():
             continue
         payload = json.loads(line)
-        if isinstance(payload, dict):
-            files.extend(_changed_file_entries(payload))
-    return files
+        if (
+            not isinstance(payload, dict)
+            or not payload.get("path")
+            or not payload.get("status")
+        ):
+            return None
+        files.extend(_changed_file_entries(payload))
+    # Never classify a possibly truncated listing as a narrow change.
+    return files if len(files) < 3000 else None
 
 
 def _pull_request_changed_files_at_head(

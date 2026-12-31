@@ -9,13 +9,13 @@ import base64
 import json
 from pathlib import Path
 
-from aio_fleet.checks import CHECK_NAME, check_external_id
+from aio_fleet.checks import CHECK_NAME, check_external_id, matches_check
+from aio_fleet.checks import ISSUER as ISSUER
 from aio_fleet.manifest import load_manifest
 from aio_fleet.source_preview import PINS, SHA, verify
 from aio_fleet.upstream import http_json
 
 BOT = 318441918
-ISSUER = 4643060
 
 
 def bot(user):
@@ -34,9 +34,7 @@ def verified_check(repo, sha, event, read):
         raise ValueError("Incomplete or ambiguous check evidence")
     check = checks[0]
     if (
-        check["app"]["id"] != ISSUER
-        or check["head_sha"] != sha
-        or check.get("external_id") != check_external_id(repo, sha=sha, event=event)
+        not matches_check(check, sha, check_external_id(repo, sha=sha, event=event))
         or type(check.get("id")) is not int
         or check["id"] <= 0
         or check["status"] != "completed"

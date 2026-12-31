@@ -86,6 +86,10 @@ def field(attributes, value):
     )
 
 
+class PendingScan(Hold):
+    """A valid timestamp predates the merge. Never accept this as delivery."""
+
+
 def compare(repo, assets, feed, merged_at, now):
     name = repo.name
     docker, _ = destinations(name)
@@ -108,15 +112,17 @@ def compare(repo, assets, feed, merged_at, now):
         or root.findtext("Icon") != "https://" + RAW + PREFIX + icon
     ):
         raise Hold("Unexpected raw template or icon link")
-    timestamp = int(feed["last_updated_timestamp"])
+    raw = feed["last_updated_timestamp"]
+    if type(raw) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,11}", str(raw)):
+        raise Hold("Invalid primary scan timestamp")
+    timestamp = int(raw)
     merged = datetime.fromisoformat(merged_at)
-    if (
-        not merged.tzinfo
-        or timestamp < merged.timestamp()
-        or timestamp > now + 300
-        or now - timestamp > 86400
-    ):
+    if not merged.tzinfo or timestamp > now + 300 or now - timestamp > 86400:
         raise Hold("Primary feed is pending a fresh scan after this catalog merge")
+    if timestamp < merged.timestamp():
+        raise PendingScan(
+            "Primary feed is pending a fresh scan after this catalog merge"
+        )
     apps = feed["applist"]
     if isinstance(apps, dict):
         apps = list(apps.values())

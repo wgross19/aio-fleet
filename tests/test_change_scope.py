@@ -198,3 +198,23 @@ repos:
     pytest_image_tag: example-aio:pytest
 """)
     return manifest
+
+
+@pytest.mark.parametrize(
+    "paths,statuses",
+    [
+        (["docs/../Dockerfile"], {}),
+        (["docs/note.md", ""], {}),
+        (["docs/note.md"], {"docs/note.md": "renamed"}),
+        (["docs/note.md"], {"docs/note.md": "unknown"}),
+        (["docs/note.md"], {"rootfs/init": "removed"}),
+    ],
+)
+def test_ambiguous_scope_never_reduces_checks(tmp_path, paths, statuses):
+    repo = load_manifest(_write_manifest(tmp_path)).repo("example-aio")
+    assert (
+        classify_required_check_scope(
+            repo, paths, changed_file_statuses=statuses
+        ).check_mode
+        == CHECK_MODE_FULL
+    )
