@@ -277,6 +277,24 @@ def identity(root, phase, run, build, source, ledger, raw, kit):
     }
 
 
+def stage_inputs(root, store, build, source, head):
+    row = candidate(build)
+    os.link(store.verify(row["digest"], row["size"]), root / "candidate.zip")
+    (root / "config").write_bytes(config_bytes(store, build))
+    (root / "input").write_bytes(
+        _canonical({"build": build, "source": source, "head": head})
+    )
+
+
+def staged_inputs(root):
+    data = parse((root / "input").read_bytes())
+    check(
+        isinstance(data, dict) and set(data) == {"build", "source", "head"},
+        "staged inputs",
+    )
+    return data["build"], data["source"], data["head"]
+
+
 def worker(stage, env):
     root = Path(env["RUNNER_TEMP"]) / "lab"
     phase, fleet = env["PHASE"], env["GITHUB_SHA"]
@@ -304,16 +322,13 @@ def worker(stage, env):
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             store = EvidenceStore(Path(tmp) / "objects")
             build, source, head = live(store, env["RESERVATION"], build_run, fleet)
-            row = candidate(build)
-            os.link(store.verify(row["digest"], row["size"]), root / "candidate.zip")
-            (root / "config").write_bytes(config_bytes(store, build))
-            (root / "input").write_bytes(_canonical([build, source, head]))
+            stage_inputs(root, store, build, source, head)
     else:
         check(
             not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN"),
             "offline credentials",
         )
-        build, source, head = parse((root / "input").read_bytes())
+        build, source, head = staged_inputs(root)
         kit = fixtures(build, source, root)
         ident = identity(
             root, phase, run, build, source, head, (root / "config").read_bytes(), kit

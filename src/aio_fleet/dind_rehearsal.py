@@ -62,17 +62,15 @@ def main(stage, env):
                 and build["version"] == lab.REFERENCE.version,
                 "original bytes",
             )
-            row = lab.candidate(build)
-            os.link(store.verify(row["digest"], row["size"]), root / "candidate.zip")
-            (root / "config").write_bytes(lab.config_bytes(store, build))
-            (root / "input").write_bytes(lab._canonical([build, source]))
+            lab.stage_inputs(root, store, build, source, HEAD)
         print("Verified original archive and closed index", build["index"])
         return
     lab.check(
         stage == "prepare" and not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN"),
         "prepare",
     )
-    build, source = lab.parse((root / "input").read_bytes())
+    build, source, head = lab.staged_inputs(root)
+    lab.check(head == HEAD, "ledger")
     kit = lab.fixtures(build, source, root)
     # Only the immediate historical predecessor in this calibration. No .881 claim.
     tag = source["floor"]

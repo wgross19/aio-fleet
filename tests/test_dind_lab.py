@@ -274,3 +274,24 @@ def test_recheck_archive(tmp_path, fault):
             ]["samples"]
             == 20
         )
+
+
+def test_credentialed_step_hands_off_only_verified_inputs(tmp_path):
+    from io import BytesIO
+    from tempfile import TemporaryDirectory
+
+    build, config = candidate()
+    inputs = source()
+    head = "b" * 40
+    with TemporaryDirectory(dir=tmp_path) as tmp:
+        store = lab.EvidenceStore(Path(tmp) / "store")
+        for raw in (b"original", config):
+            store.ingest(BytesIO(raw), lab.digest(raw), len(raw))
+        lab.stage_inputs(tmp_path, store, build, inputs, head)
+    assert lab.staged_inputs(tmp_path) == (build, inputs, head)
+    assert (tmp_path / "config").read_bytes() == config
+    assert (tmp_path / "candidate.zip").read_bytes() == b"original"
+    assert {p.name for p in tmp_path.iterdir()} == {"config", "input", "candidate.zip"}
+    (tmp_path / "input").write_bytes(b"[]")
+    with pytest.raises(Hold):
+        lab.staged_inputs(tmp_path)
