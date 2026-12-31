@@ -85,3 +85,11 @@ Treat the entire Fleet Update Dashboard issue, including hidden Base64 state, as
 ## Finish the change
 
 Maintain the skill source in `skills/unraid-aio-fleet/`. Keep `SKILL.md` short, select procedures by task, and update the linked references, assets and examples with the code they describe. Use [the field guide](README.md#use-the-agent-field-guide) directly if a personal copy lags the checkout. Verify links from each file and exercise new examples in a disposable checkout. Report affected repos and full revisions, tests executed and skipped, checks and issuers, functional evidence, changes to live state, outstanding gates and the next safe action. State explicitly which of build, promotion, listing and user upgrade were verified.
+
+## Code Review Rules
+
+Report concrete regressions introduced by the diff. Point to the changed line, describe the affected scenario and explain the impact. Distinguish repository evidence from live Unraid testing.
+
+- Flag validation that trusts a check name alone, a stale SHA or a different producer. Bind the required result to the expected Fleet App and current PR head. Keep untrusted app code and artifacts away from write credentials.
+- Flag paths that turn a registration, preview, retry or green PR into publishing authority. A sealed release must use the approved destination and original qualified artifacts bound to the current ledger and approval. Stop on missing evidence instead of rebuilding.
+- Check both visible dashboard text and decoded hidden state for private metadata. Unless `public` is boolean `true`, expose only the manifest key and a redacted status. Keep secrets out of logs and alerts.
