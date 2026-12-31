@@ -1,0 +1,65 @@
+name: GBrain isolated qualification
+on:
+  workflow_dispatch:
+    inputs:
+      reservation:
+        required: true
+        type: string
+        description: Active GBrain source reservation
+      build_run:
+        required: true
+        type: string
+        description: Completed qualified build run ID
+      scope:
+        type: choice
+        required: true
+        options: [matrix, checks]
+        description: Run both scopes separately for independent lab observations
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gbrain-lab-${{ inputs.scope }}
+  cancel-in-progress: false
+jobs:
+  lab:
+    if: github.repository == 'wgross19/aio-fleet' && github.ref == 'refs/heads/main' && github.actor == 'wgross19' && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: ${{ fromJSON(inputs.scope == 'matrix' && '["matrix"]' || '["supplement","models","history","workload","continuity"]') }}
+    name: ${{ matrix.phase }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PYTHONPATH: src
+      PHASE: ${{ matrix.phase }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      RESERVATION: ${{ inputs.reservation }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.13"
+      - name: Install hash-pinned runtime only
+        run: >-
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r .github/production/requirements.txt
+      - name: Verify reserved candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -P -m aio_fleet.dind_lab read
+      - name: Prepare immutable inputs
+        run: python -P -m aio_fleet.dind_lab prepare
+      - name: Isolated lifecycle and cleanup
+        env:
+          SHADOW_HOST: ${{ runner.environment }}
+        run: bash infra/dind-gbrain/worker.sh
+      - name: Retain sanitized results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dind-${{ github.run_id }}-1-${{ matrix.phase }}
+          path: ${{ runner.temp }}/lab/public/
+          if-no-files-found: error
+          retention-days: 7
