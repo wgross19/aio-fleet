@@ -48,7 +48,7 @@ async function deny(dimensions){
 const wrapper=String.raw`
 import sys,hashlib
 root='/usr/local/lib'
-assert hashlib.sha256(open(root+'/gbrain_schema.py','rb').read()).hexdigest()=='73a296fcc594c87b9005d9efb9fa4fcbbd285c876e4d3ca07057df87981a512a'
+assert hashlib.sha256(open(root+'/gbrain_schema.py','rb').read()).hexdigest()=='174d48f7cc1eb836a0cc3ac26058754c837e380e1fd294ba13169ccdca8c049e'
 sys.path.insert(0,root)
 import gbrain_schema as schema, gbrain_settings as settings
 model='ollama:embeddinggemma-2:740m'
