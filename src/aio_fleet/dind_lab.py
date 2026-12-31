@@ -294,7 +294,10 @@ def render(root, phase, build, raw, seeds=None):
         check(seeds, "predecessors")
         (tools / "predecessors").write_text(seeds)
         folders.extend(["app", "workload"])
-    if phase in ("history", "models", "workload"):
+    if phase == "models":
+        # Render the reviewed startup manifest before the provider consumes it.
+        folders.insert(1, "app")
+    elif phase in ("history", "workload"):
         folders.append("app")
     if phase in ("history", "models"):
         folders.append("weights")
@@ -308,6 +311,17 @@ def render(root, phase, build, raw, seeds=None):
                 continue
             check(path.is_file() and not path.is_symlink(), phase)
             data = path.read_text()
+            if phase == "models" and path.name == "provider.mjs":
+                rows = (tools / "wrappers").read_text().splitlines()
+                schema = "/usr/local/lib/gbrain_schema.py"
+                matches = [row for row in rows if schema in row.split()]
+                check(
+                    len(matches) == 1
+                    and re.fullmatch(r"[a-f0-9]{64}  " + re.escape(schema), matches[0])
+                    and data.count("@SCHEMA@") == 1,
+                    "provider schema pin",
+                )
+                data = data.replace("@SCHEMA@", matches[0][:64])
             for key, value in values.items():
                 data = data.replace("@" + key + "@", value)
             check(not re.search("@[A-Z]+@", data.replace("@SESSION@", "")), phase)
