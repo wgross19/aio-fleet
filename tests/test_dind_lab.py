@@ -295,3 +295,21 @@ def test_credentialed_step_hands_off_only_verified_inputs(tmp_path):
     (tmp_path / "input").write_bytes(b"[]")
     with pytest.raises(Hold):
         lab.staged_inputs(tmp_path)
+
+
+def test_model_jobs_enforce_cpu_only_before_starting_the_provider():
+    for phase in ("history", "models"):
+        script = (lab.ROOT / phase / "trial.sh").read_text()
+        startup = script.split("start_ai(){", 1)[1].split("\n}", 1)[0]
+        for device in ("dri", "kfd", "nvidiactl", "nvidia0"):
+            assert startup.index("test ! -e /dev/" + device) < startup.index(
+                "ollama serve"
+            )
+        for flag in (
+            "CUDA_VISIBLE_DEVICES=-1",
+            "ROCR_VISIBLE_DEVICES=-1",
+            "OLLAMA_VULKAN=false",
+            "OLLAMA_NO_CLOUD=1",
+        ):
+            assert "-e " + flag in startup
+    assert 'ps[0]["size_vram"] == 0' in (lab.ROOT / "weights/live.py").read_text()

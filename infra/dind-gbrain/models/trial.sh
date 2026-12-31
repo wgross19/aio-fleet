@@ -113,7 +113,8 @@ CACHE=/public
 CPU=/public/cpu
 start_ai(){
  guard
- docker exec -d -u 99:100 -e HOME=/tmp -e OLLAMA_MODELS=/models -e OLLAMA_HOST=127.0.0.1:11434 -e OLLAMA_NO_CLOUD=1 -e OLLAMA_NOPRUNE=true -e OLLAMA_CONTEXT_LENGTH=2048 -e OLLAMA_KEEP_ALIVE=15m -e OLLAMA_NUM_PARALLEL=1 -e OLLAMA_MAX_LOADED_MODELS=1 -e OMP_NUM_THREADS=1 -e GOMAXPROCS=1 "$cid" sh -c 'exec /opt/field-ollama/bin/ollama serve >/tmp/field-ollama.log 2>&1'
+ dx sh -ec 'test ! -e /dev/dri && test ! -e /dev/kfd && test ! -e /dev/nvidiactl && test ! -e /dev/nvidia0'
+ docker exec -d -u 99:100 -e CUDA_VISIBLE_DEVICES=-1 -e ROCR_VISIBLE_DEVICES=-1 -e OLLAMA_VULKAN=false -e HOME=/tmp -e OLLAMA_MODELS=/models -e OLLAMA_HOST=127.0.0.1:11434 -e OLLAMA_NO_CLOUD=1 -e OLLAMA_NOPRUNE=true -e OLLAMA_CONTEXT_LENGTH=2048 -e OLLAMA_KEEP_ALIVE=15m -e OLLAMA_NUM_PARALLEL=1 -e OLLAMA_MAX_LOADED_MODELS=1 -e OMP_NUM_THREADS=1 -e GOMAXPROCS=1 "$cid" sh -c 'exec /opt/field-ollama/bin/ollama serve >/tmp/field-ollama.log 2>&1'
  for i in $(seq 1 25);do
   if dx curl -q -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1;then echo CHECK-ollama;return;fi
   sleep 1

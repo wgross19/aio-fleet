@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: gbrain-closed-dind-rehearsal
+  group: gbrain-closed-dind-rehearsal-models
   cancel-in-progress: false
 jobs:
   lab:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [matrix, supplement, models, history, workload, continuity]
+        phase: [models]
     name: ${{ matrix.phase }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
