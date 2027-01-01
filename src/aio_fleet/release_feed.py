@@ -93,7 +93,6 @@ class PendingScan(Hold):
 def compare(repo, assets, feed, merged_at, now):
     name = repo.name
     docker, _ = destinations(name)
-    xml = name + ".xml"
     icon = (
         "icons/"
         + {
@@ -103,6 +102,12 @@ def compare(repo, assets, feed, merged_at, now):
         }[name]
         + ".png"
     )
+    return compare_listing(name, docker, icon, assets, feed, merged_at, now)
+
+
+def compare_listing(name, docker, icon, assets, feed, merged_at, now):
+    """Compare data only. Production resolves the destination and paths above."""
+    xml = name + ".xml"
     if set(assets) != {xml, icon} or not assets[icon].startswith(b"\x89PNG\r\n\x1a\n"):
         raise Hold("Unexpected catalog file set")
     root = fromstring(assets[xml], forbid_dtd=True)

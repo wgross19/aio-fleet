@@ -2,6 +2,8 @@
 
 Use [production.json](../production.json), the [protected runbook](production.md) and the packet from the exact controller. All three current channels are sealed. The approval and evidence rules in the checked-out code still apply. No simulation, receipt importer, classification or scheduled observation grants permission.
 
+For a read-only source review, passive evidence collection or a package check without enrollment, see the [Factory commands](factory.md). The standalone exercise uses only synthetic fixtures.
+
 ## Decide the scope
 
 Use the union of all applicable rows. Inspect the upstream diff and dependency changes as well as the wrapper diff. A pin-only wrapper change can hide a new database migration. Apply lighter coverage only after reviewed enrollment. Current sealed main, candidate and publication checks remain mandatory. A documentation PR may use the existing narrow path only when the complete diff qualifies.

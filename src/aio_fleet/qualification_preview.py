@@ -64,7 +64,11 @@ SPECIFIC = {
 
 
 def coverage(app, history, paths):
-    """Never reduce a release gate because of a filename or an upstream claim."""
+    return release_checks(history, paths, extra=SPECIFIC[app])
+
+
+def release_checks(history, paths, *, extra=()):
+    """Shared image baseline. An enrolled profile may add checks, never remove them."""
     risks = set()
     for item in history:
         for signal in item["signals"]:
@@ -98,7 +102,7 @@ def coverage(app, history, paths):
             "independent restore",
             "negative cases",
             "cleanup",
-            *SPECIFIC[app],
+            *extra,
         ],
         "review": sorted(risks),
         "extended": sorted(

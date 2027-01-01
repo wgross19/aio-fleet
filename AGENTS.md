@@ -10,6 +10,19 @@ Fleet owns shared policy, CI and release orchestration for Unraid AIO packages. 
 4. Start with the [read-only preview](docs/qualification.md#preview-without-opening-a-release) for prospective releases. A reservation, qualification dispatch, production admission, policy activation and publication each have distinct scopes. The [publication adapter](docs/qualification-sequence.md) is inactive.
 5. Keep changes scoped. Use reviewed PRs and report the checks and remaining uncertainty. A documentation or validation task grants no authority to change protection, grant package access, issue keys, cancel runs, sign evidence, approve deployments or publish.
 
+## Choose a read-only Factory command
+
+Use the [Factory guide](docs/factory.md) for examples and the [repo skill](skills/unraid-aio-fleet/references/release-and-recovery.md#shared-factory-checks) for result handling. Pick the command that answers the question. These are independent inspections.
+
+| Question | Command | Boundary |
+| --- | --- | --- |
+| Do these local receipts match this image index? | `aio-fleet factory check` | Supply independent expected pins and all required CPUs and checks. Works offline without registration. |
+| What would change? | `aio-fleet factory preview` | Review both patches and risk coverage before a reservation. Keep extended coverage when scope is uncertain. |
+| Did existing qualification jobs finish? | `aio-fleet factory collect` | Use the existing source-bound reservation and clean Fleet main. Preserve original evidence on conflict. Never dispatch to fill a gap. |
+| Where did a release stop? | `aio-fleet factory status` | Inspect the ledger first when resuming. Respect writer holds and pending catalog scans. Delivery alone cannot authorize closure. |
+
+For shared platform work use `PYTHONPATH=src python -m aio_fleet.strict_pytest -q tests/test_factory.py` and the fictional offline example. No app checkout, enrollment or live release is needed. Keep the commands free of remote writes and reuse the existing validators. Protect local reports and patches outside the checkout.
+
 ## Where changes belong
 
 | Work | Start with | Verify alongside it |
