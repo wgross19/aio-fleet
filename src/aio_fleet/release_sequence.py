@@ -325,6 +325,21 @@ def request(plan, step, report=None):
     )
 
 
+def record_stage(records):
+    """Identify a contiguous checkpoint without accepting gaps or extra operations."""
+    phases = [
+        "source",
+        "build",
+        "evidence",
+        "distribution",
+        "smoke",
+        "github_release",
+        "listing",
+    ]
+    require(bool(records) and set(records) == set(phases[: len(records)]))
+    return phases[len(records) - 1]
+
+
 def reconcile(ledger, doc, plan, report, smoke=None):
     """Never use a caller's phase, check result, tag, PR number or closure flag."""
     key = plan["reservation"]
@@ -367,16 +382,7 @@ def reconcile(ledger, doc, plan, report, smoke=None):
         and plan["index"] == report["index"]
     )
     records = active["records"]
-    phases = [
-        "source",
-        "build",
-        "evidence",
-        "distribution",
-        "smoke",
-        "github_release",
-        "listing",
-    ]
-    require(bool(records) and set(records) == set(phases[: len(records)]))
+    record_stage(records)
     if "build" not in records:
         require(
             ledger.head == plan["head"]

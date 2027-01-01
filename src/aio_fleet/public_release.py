@@ -56,6 +56,24 @@ class Decision:
     key: str = ""
 
 
+def receipt_problem(receipt, repository, sha, version, platform, digest, extra):
+    """Compare a platform receipt with independently supplied expectations."""
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("tests"), dict):
+        return "malformed receipt"
+    if (
+        receipt.get("source") != sha
+        or receipt.get("digest") != digest
+        or receipt.get("platform") != platform
+        or receipt.get("valid") is not True
+        or receipt.get("version") != version
+        or receipt.get("repo") != repository
+    ):
+        return "receipt identity or validity"
+    if any(receipt.get("tests", {}).get(t) != "passed" for t in COMMON | extra):
+        return "required test missing, skipped or failed"
+    return None
+
+
 def decide(repo: RepoConfig, state: dict) -> Decision:
     """Advance at most one step. Missing evidence cannot produce a pass."""
     identity = [repo.github_repo, state.get("upstream_sha"), state.get("version")]
@@ -150,22 +168,17 @@ def decide(repo: RepoConfig, state: dict) -> Decision:
         receipt = state.get("receipts", {}).get(platform)
         if receipt is None:
             return Decision("qualify", platform)
-        if not isinstance(receipt, dict) or not isinstance(receipt.get("tests"), dict):
-            return end("malformed receipt")
-        if (
-            receipt.get("source") != sha
-            or receipt.get("digest") != digest
-            or receipt.get("platform") != platform
-            or receipt.get("valid") is not True
-            or receipt.get("version") != state["version"]
-            or receipt.get("repo") != repo.github_repo
-        ):
-            return end("receipt identity or validity")
-        if any(
-            receipt.get("tests", {}).get(t) != "passed"
-            for t in COMMON | APP_TESTS[repo.name]
-        ):
-            return end("required test missing, skipped or failed")
+        problem = receipt_problem(
+            receipt,
+            repo.github_repo,
+            sha,
+            state["version"],
+            platform,
+            digest,
+            APP_TESTS[repo.name],
+        )
+        if problem:
+            return end(problem)
     for registry in ("dockerhub", "ghcr"):
         actual = state.get(registry)
         if actual is None:

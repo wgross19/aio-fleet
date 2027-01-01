@@ -5959,6 +5959,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", default="fleet.yml")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    from aio_fleet.factory import register
+
+    register(sub)
     doctor = sub.add_parser("doctor")
     doctor.add_argument("--repo", action="append")
     doctor.add_argument("--github", action="store_true")

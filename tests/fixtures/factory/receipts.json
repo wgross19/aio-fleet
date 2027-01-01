@@ -1,0 +1,32 @@
+{
+  "linux/amd64": {
+    "digest": "sha256:ff2ecef2859b47535e2ca7f1d89ba34a70de750af539613c19dfad256024b558",
+    "platform": "linux/amd64",
+    "repo": "example/parcel-aio",
+    "source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tests": {
+      "backup": "passed",
+      "credentials": "passed",
+      "diagnostic_redaction": "passed",
+      "doctor": "passed",
+      "first_install": "passed",
+      "historical_templates": "passed",
+      "image_identity": "passed",
+      "interrupted_migration": "passed",
+      "provenance": "passed",
+      "read_after_restart": "passed",
+      "read_previous": "passed",
+      "resource_limits": "passed",
+      "restart": "passed",
+      "restore": "passed",
+      "saved_settings": "passed",
+      "sbom": "passed",
+      "search": "passed",
+      "service": "passed",
+      "upgrade_matrix": "passed",
+      "write_new": "passed"
+    },
+    "valid": true,
+    "version": "v1.2.4-aio.1"
+  }
+}

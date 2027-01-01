@@ -271,6 +271,29 @@ def save_report(output, raw):
         staged.unlink()
 
 
+def private_folder(path):
+    folder = path.resolve()
+    if folder.is_relative_to(Path.cwd()):
+        raise Hold("Keep qualification state outside the checkout")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if (
+        not folder.is_dir()
+        or folder.stat().st_uid != os.getuid()
+        or folder.stat().st_mode & 0o077
+    ):
+        raise Hold("Require a private operator directory")
+    return folder
+
+
+def save_review(target, verified, report, folder):
+    guard(target)
+    output = folder / f"{target.app}-{verified}.json"
+    raw = _canonical(report)
+    save_report(output, raw)
+    print("Review only", output, lab.digest(raw))
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=sorted(APPS))
@@ -297,17 +320,8 @@ def main():
             raise Hold("A retry needs explicit qualification scope")
         for run in args.retry_failed:
             hosted.positive(run)
-    folder = args.folder.resolve()
-    if folder.is_relative_to(Path.cwd()):
-        raise Hold("Keep qualification state outside the checkout")
     os.umask(0o077)
-    folder.mkdir(mode=0o700, exist_ok=True)
-    if (
-        not folder.is_dir()
-        or folder.stat().st_uid != os.getuid()
-        or folder.stat().st_mode & 0o077
-    ):
-        raise Hold("Require a private operator directory")
+    folder = private_folder(args.folder)
     end = time.monotonic() + 3 * 3600
     verified = None
     while True:
@@ -319,11 +333,7 @@ def main():
             verified=verified,
         )
         if report is not None:
-            guard(target)
-            output = folder / f"{target.app}-{verified}.json"
-            raw = _canonical(report)
-            save_report(output, raw)
-            print("Review only", output, lab.digest(raw))
+            save_review(target, verified, report, folder)
             return
         if not args.dispatch:
             return
