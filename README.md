@@ -25,6 +25,10 @@ New application releases target **Linux AMD64** for 64-bit Intel and AMD systems
 
 Check [each channel's route](production.json) before acting. A hold pauses publishing. The [protected controller](docs/production.md) requires separate enrollment and approval. The [daily preview](docs/daily-release-preview.md) and qualification trials provide evidence for review.
 
+## Review a release
+
+Run `aio-fleet factory --help` for offline package checks, source previews, evidence collection and recovery status. The [standalone example](docs/factory.md) uses a synthetic package and needs no application checkout, Docker daemon or credentials.
+
 ## Work on Fleet
 
 Use a trusted clone with Git and Python 3.11 or newer. CI uses Python 3.13. From the repository root, set up an isolated environment and check the local policy files.

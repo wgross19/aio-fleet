@@ -2,6 +2,26 @@
 
 Use the [release record](../assets/release-record.md) as a private working copy. Work from actual run inputs, tags and ledger state. The [production runbook](https://github.com/wgross19/aio-fleet/blob/main/docs/production.md) and the code at the active Fleet revision control the operation. A request for diagnosis permits inspection. A dispatch, approval, signature or write needs authority for that operation.
 
+## Shared Factory checks
+
+Choose one inspection. Check `aio-fleet factory --help` against the trusted revision. If the installed CLI lags, run `PYTHONPATH=src python -m aio_fleet factory` from that checkout. For a platform-only exercise use the fictional example in `aio-fleet/docs/factory.md` and `tests/test_factory.py`. No online steps are needed.
+
+**Check a local package offline.** Use the exact index bytes and a JSON mapping of platform to receipt. Get expected values independently from the reviewed build. Never copy expectations from the receipts under review.
+
+```sh
+aio-fleet factory check INDEX RECEIPTS --repo OWNER/REPO --version VERSION --source COMMIT --digest sha256:HEX --platform linux/amd64
+```
+
+Replace placeholders. Use the full source commit and index digest. Repeat `--platform` for every required platform and `--require TEST` for each additional check. Keep the default stateful checks unless the reviewed package genuinely has no persistent state. A match proves consistency only. Verify issuer, actual execution and authorization separately.
+
+**Inspect a sealed channel.** Run from trusted Fleet source with read access and the default manifest. Replace APP with the enrolled key. Use private output directories outside Fleet.
+
+- `aio-fleet factory status APP --json` answers where to resume. Read `stage`, `next` and any `warning`. Preserve a writer fence, original image and receipts. A recent scheduled run cannot prove catalog delivery. Recheck pending scans later.
+- `aio-fleet factory preview APP VERSION NEW_DIRECTORY [--upstream BARE_REPO]` is for an idle channel before reservation. Use a fresh directory. Review `review.md`, `preview.json`, `source.patch` and `release.patch` together. Missing comparison data keeps extended checks. Repeat after pin or base changes.
+- `aio-fleet factory collect APP RESERVATION PRIVATE_DIRECTORY` checks existing runs once on clean, current Fleet main. Use the exact source-bound reservation. Keep the JSON and Markdown report together. If jobs are pending, inspect run history and repeat with the same directory when results arrive. Preserve conflicts and investigate. A native build alone leaves field qualification open.
+
+Exit 0 means the inspection succeeded and may still show pending delivery. Exit 1 means hold. Exit 2 means a usage error or an incomplete collection. Check the message before retrying. No result authorizes a dispatch, release, recovery write or closure.
+
 ## Establish the route
 
 1. Record Fleet main, the app main and PR heads, `production.json`, the actual image behind `latest`, prior versions, rollout owner and pending approvals. Check for a manual shipment in `docs/legacy-channels.json`. A changelog, release page or local tag can trail what users actually run.
